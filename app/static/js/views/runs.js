@@ -49,7 +49,7 @@ async function refreshRunsList(pid) {
           <td>
             <div class="btn-row">
               <button class="btn-secondary btn-sm" onclick="openRunDetail(${pid}, ${r.id})">View</button>
-              ${r.status === "pending" ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${r.id})">Run</button>` : ""}
+              ${r.status !== "running" ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${r.id})">Run</button>` : ""}
               ${r.status === "completed" ? `<button class="btn-secondary btn-sm" onclick="startEvaluation(${pid}, ${r.id})">Evaluate</button>` : ""}
               <button class="btn-danger btn-sm" onclick="deleteRun(${pid}, ${r.id})">✕</button>
             </div>
@@ -229,7 +229,7 @@ async function openRunDetail(pid, rid) {
   const wrap = document.getElementById("run-detail-wrap");
 
   const hasEvals = results.some(r => r.answer_correctness != null);
-  const isRunning = ["pending", "running"].includes(run.status);
+  const isRunning = run.status === "running";
   const isComplete = run.status === "completed";
 
   wrap.innerHTML = `
@@ -241,7 +241,7 @@ async function openRunDetail(pid, rid) {
         </div>
         <div class="btn-row">
           ${isComplete ? `<button class="btn-secondary btn-sm" onclick="startEvaluation(${pid}, ${rid})">▶ Evaluate</button>` : ""}
-          ${isRunning ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${rid})">▶ Execute</button>` : ""}
+          ${!isRunning ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${rid})">▶ Execute</button>` : ""}
           <button class="btn-secondary btn-sm" onclick="exportRunData(${pid}, ${rid}, false)">Export</button>
           ${hasEvals ? `<button class="btn-secondary btn-sm" onclick="exportRunData(${pid}, ${rid}, true)">Export+Eval</button>` : ""}
         </div>
