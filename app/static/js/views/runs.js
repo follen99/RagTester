@@ -1,5 +1,15 @@
 /* Runs tab: create/execute/evaluate runs, live progress, results */
 
+function getIcon(status, type) {
+  const icons = {
+    success: `<span class="status-icon success" title="Success"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg></span>`,
+    pending: `<span class="status-icon pending" title="Pending"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 4"><circle cx="12" cy="12" r="10"></circle></svg></span>`,
+    error: `<span class="status-icon error" title="Error"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></span>`,
+    running: `<span class="status-icon running" title="Running"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"></line><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"></line><line x1="2" y1="12" x2="6" y2="12"></line><line x1="18" y1="12" x2="22" y2="12"></line><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"></line><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"></line></svg></span>`
+  };
+  return icons[status] || icons.pending;
+}
+
 let _runPollHandle = null;
 
 async function renderRunsTab(pid) {
@@ -38,6 +48,8 @@ async function refreshRunsList(pid) {
     <tbody>
       ${runs.map(r => {
         const avgScore = r.evaluated_count > 0 ? "—" : "—";
+        const askBtnText = r.success_count > 0 ? "Re-Ask" : "Ask";
+        const evalBtnText = r.evaluated_count > 0 ? "Re-Evaluate" : "Evaluate";
         return `<tr>
           <td><b>${esc(r.name)}</b></td>
           <td class="text-mono" style="font-size:11px">${esc(r.rag_model || "—")}</td>
@@ -49,8 +61,8 @@ async function refreshRunsList(pid) {
           <td>
             <div class="btn-row">
               <button class="btn-secondary btn-sm" onclick="openRunDetail(${pid}, ${r.id})">View</button>
-              ${r.status !== "running" ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${r.id})">Run</button>` : ""}
-              ${r.status === "completed" ? `<button class="btn-secondary btn-sm" onclick="startEvaluation(${pid}, ${r.id})">Evaluate</button>` : ""}
+              ${r.status !== "running" ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${r.id})">${askBtnText}</button>` : ""}
+              ${r.status === "completed" ? `<button class="btn-secondary btn-sm" onclick="startEvaluation(${pid}, ${r.id})">${evalBtnText}</button>` : ""}
               <button class="btn-danger btn-sm" onclick="deleteRun(${pid}, ${r.id})">✕</button>
             </div>
           </td>
@@ -119,12 +131,12 @@ async function executeRun(pid, rid, overrideMode = null) {
     
     if (hasResults && run.status !== 'running') {
       openModal(`
-        <div class="modal-title">Riprendi Run</div>
+        <div class="modal-title">Ask RAG: Vuoi riprendere, aggiungere o sovrascrivere?</div>
         <p style="font-size: 14px; margin-bottom: 20px;">Questa run contiene già dei risultati. Cosa vuoi fare?</p>
         <div class="btn-row" style="flex-direction: column; gap: 10px;">
-          <button class="btn-primary" style="width:100%" onclick="executeRun(${pid}, ${rid}, 'resume'); closeModal();">Riprendi (esegui solo i pending)</button>
-          <button class="btn-secondary" style="width:100%" onclick="executeRun(${pid}, ${rid}, 'append'); closeModal();">Aggiungi Mancanti (allinea al nuovo golden dataset)</button>
-          <button class="btn-danger" style="width:100%" onclick="if(confirm('Vuoi davvero sovrascrivere tutto perdendo i vecchi risultati?')) { executeRun(${pid}, ${rid}, 'overwrite'); closeModal(); }">Sovrascrivi Tutto</button>
+          <button class="btn-primary" style="width:100%" onclick="executeRun(${pid}, ${rid}, 'resume'); closeModal();">Resume (esegui solo i pending)</button>
+          <button class="btn-secondary" style="width:100%" onclick="executeRun(${pid}, ${rid}, 'append'); closeModal();">Append (aggiungi nuovi dal dataset)</button>
+          <button class="btn-danger" style="width:100%" onclick="if(confirm('Vuoi davvero sovrascrivere tutto perdendo i vecchi risultati?')) { executeRun(${pid}, ${rid}, 'overwrite'); closeModal(); }">Overwrite (cancella e rifai tutto)</button>
         </div>
       `);
       return;
@@ -145,9 +157,31 @@ async function executeRun(pid, rid, overrideMode = null) {
   } catch (e) { toast("Failed to execute run", "error"); }
 }
 
-async function startEvaluation(pid, rid) {
+async function startEvaluation(pid, rid, overrideMode = null) {
+  if (!overrideMode) {
+    const runData = await API.getRun(pid, rid);
+    const hasEvals = runData.results.some(r => r.answer_correctness != null);
+    
+    if (hasEvals) {
+      openModal(`
+        <div class="modal-title">Re-Evaluate: Vuoi riprendere o sovrascrivere?</div>
+        <p style="font-size: 14px; margin-bottom: 20px;">Questa run ha già delle valutazioni. Cosa vuoi fare?</p>
+        <div class="btn-row" style="flex-direction: column; gap: 10px;">
+          <button class="btn-primary" style="width:100%" onclick="startEvaluation(${pid}, ${rid}, 'resume'); closeModal();">Resume (valuta i mancanti)</button>
+          <button class="btn-danger" style="width:100%" onclick="if(confirm('Vuoi davvero sovrascrivere tutte le valutazioni?')) { startEvaluation(${pid}, ${rid}, 'overwrite'); closeModal(); }">Overwrite (cancella e rivaluta tutto)</button>
+        </div>
+      `);
+      return;
+    }
+    overrideMode = 'resume';
+  }
+
   try {
-    await API.evaluateRun(pid, rid);
+    await fetch(`/api/projects/${pid}/runs/${rid}/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: overrideMode })
+    });
     toast("Evaluation started", "info");
     _startEvalPolling(pid, rid);
   } catch (e) { toast(e.message, "error"); }
@@ -231,6 +265,9 @@ async function openRunDetail(pid, rid) {
   const hasEvals = results.some(r => r.answer_correctness != null);
   const isRunning = run.status === "running";
   const isComplete = run.status === "completed";
+  
+  const askBtnText = results.some(r => r.status !== 'pending') ? "Re-Ask" : "Ask";
+  const evalBtnText = hasEvals ? "Re-Evaluate" : "Evaluate";
 
   wrap.innerHTML = `
     <div class="card">
@@ -240,8 +277,8 @@ async function openRunDetail(pid, rid) {
           <span style="margin-left:10px">${statusBadge(run.status)}</span>
         </div>
         <div class="btn-row">
-          ${isComplete ? `<button class="btn-secondary btn-sm" onclick="startEvaluation(${pid}, ${rid})">▶ Evaluate</button>` : ""}
-          ${!isRunning ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${rid})">▶ Execute</button>` : ""}
+          ${!isRunning ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${rid})">▶ ${askBtnText}</button>` : ""}
+          ${isComplete ? `<button class="btn-secondary btn-sm" onclick="startEvaluation(${pid}, ${rid})">▶ ${evalBtnText}</button>` : ""}
           <button class="btn-secondary btn-sm" onclick="exportRunData(${pid}, ${rid}, false)">Export</button>
           ${hasEvals ? `<button class="btn-secondary btn-sm" onclick="exportRunData(${pid}, ${rid}, true)">Export+Eval</button>` : ""}
         </div>
@@ -308,27 +345,21 @@ function _renderResultsTable(results, hasEvals) {
   return `<table class="data-table">
     <thead>
       <tr>
-        <th>#</th><th>Query</th><th>Status</th><th>Latency</th>
-        ${hasEvals ? "<th>Correct</th><th>Faith.</th><th>Rel.</th>" : ""}
-        <th></th>
+        <th>#</th><th>Query</th><th>Ask</th><th>Eval</th><th>Latency</th><th>Actions</th>
       </tr>
     </thead>
     <tbody>
       ${results.map((r, i) => `
         <tr>
           <td class="text-mono text-muted">${i + 1}</td>
-          <td class="col-query"><span class="truncate" style="max-width:260px">${esc(r.query)}</span></td>
-          <td>${statusBadge(r.status)}</td>
+          <td class="col-query"><span class="truncate" style="max-width:260px" title="${esc(r.query)}">${esc(r.query)}</span></td>
+          <td>${getIcon(r.status, 'ask')}</td>
+          <td>${getIcon(r.answer_correctness != null ? 'success' : 'pending', 'eval')}</td>
           <td class="text-mono">${r.latency_sec != null ? r.latency_sec.toFixed(2) + "s" : "—"}</td>
-          ${hasEvals ? `
-            <td>${scorePill(r.answer_correctness)}</td>
-            <td>${scorePill(r.faithfulness)}</td>
-            <td>${scorePill(r.answer_relevance)}</td>
-          ` : ""}
           <td><button class="btn-secondary btn-sm" onclick="toggleResultDetail(${r.id})">Detail</button></td>
         </tr>
         <tr id="detail-${r.id}" style="display:none">
-          <td colspan="${hasEvals ? 8 : 5}" style="padding:0">
+          <td colspan="6" style="padding:0">
             ${_renderResultDetail(r, hasEvals)}
           </td>
         </tr>
@@ -339,29 +370,51 @@ function _renderResultsTable(results, hasEvals) {
 
 function _renderResultDetail(r, hasEvals) {
   const contexts = Array.isArray(r.retrieved_contexts) ? r.retrieved_contexts : [];
+  
+  const getBarColor = (val) => {
+    if (val <= 40) return 'var(--red)';
+    if (val <= 75) return 'var(--yellow)';
+    return 'var(--green)';
+  };
+
+  const renderBar = (label, val) => {
+    if (val == null) return "";
+    const color = getBarColor(val);
+    return `
+      <div class="bar-row">
+        <div class="bar-label">${label}</div>
+        <div class="bar-track"><div class="bar-fill" style="width:${val}%; background:${color}"></div></div>
+        <div class="bar-val">${Math.round(val)}</div>
+      </div>
+    `;
+  };
+
   return `<div class="result-row-expanded">
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:12px">
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-bottom:16px">
       <div>
         <div class="label">Expected Answer</div>
-        <div class="value">${esc(r.expected_answer)}</div>
+        <div class="value" style="font-size:13px; line-height:1.5">${esc(r.expected_answer)}</div>
       </div>
       <div>
         <div class="label">Generated Answer</div>
-        <div class="value">${esc(r.generated_answer || "—")}</div>
+        <div class="value" style="font-size:13px; line-height:1.5">${esc(r.generated_answer || "—")}</div>
       </div>
     </div>
-    <div style="margin-bottom:10px">
-      <div class="label">Retrieved Contexts (${contexts.length})</div>
-      ${contexts.length ? contexts.map(c => `<div class="value" style="margin-top:4px;padding:6px 8px;background:var(--bg-3);border-radius:4px;font-size:11px">${esc(c)}</div>`).join("") : '<span class="text-muted">None</span>'}
+    
+    <div style="margin-top:16px; border-top: 1px solid var(--border); padding-top:12px">
+      <div class="label" style="margin-bottom:2px">Retrieved Contexts: ${contexts.length}</div>
+      <div class="text-muted" style="font-style:italic; font-size:11px">Per i dettagli dei contesti e raw data, usa l'Export JSON</div>
     </div>
+
     ${hasEvals && r.answer_correctness != null ? `
-      <div class="scores-row">
-        <span class="text-muted" style="font-size:11px">Scores:</span>
-        <span class="chip">correctness ${r.answer_correctness}</span>
-        <span class="chip">ctx_rel ${r.context_relevance}</span>
-        <span class="chip">faithful ${r.faithfulness}</span>
-        <span class="chip">ans_rel ${r.answer_relevance}</span>
-        <span class="chip">model: ${esc(r.evaluator_model || "—")}</span>
+      <div class="eval-bars-grid">
+        ${renderBar("Correctness", r.answer_correctness)}
+        ${renderBar("Ctx Relevance", r.context_relevance)}
+        ${renderBar("Faithfulness", r.faithfulness)}
+        ${renderBar("Ans Relevance", r.answer_relevance)}
+      </div>
+      <div style="margin-top:8px; font-size:10px; color:var(--text-3); font-family:var(--mono);">
+        Evaluated by: ${esc(r.evaluator_model || "—")}
       </div>` : ""}
   </div>`;
 }

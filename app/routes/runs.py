@@ -150,6 +150,13 @@ def evaluate(project_id: int, run_id: int):
     if _run_progress.get(eval_key, {}).get("status") == "running":
         return jsonify({"error": "Evaluation already in progress"}), 409
 
+    data = request.json or {}
+    mode = data.get("mode", "resume")
+
+    with get_db() as conn:
+        if mode == "overwrite":
+            conn.execute("DELETE FROM evaluations WHERE result_id IN (SELECT id FROM run_results WHERE run_id = ?)", (run_id,))
+
     settings = _get_settings()
     _run_progress[eval_key] = {"total": 0, "done": 0, "status": "starting", "cancel_requested": False}
 

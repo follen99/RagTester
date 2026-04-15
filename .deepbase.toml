@@ -1,5 +1,5 @@
 # Escludiamo le cartelle pesanti o puramente grafiche
-ignore_dirs = [
+# ignore_dirs = [
     "data", 
     "app/templates", 
     "app/static/css",
@@ -7,10 +7,17 @@ ignore_dirs = [
 ]
 
 # Escludiamo tutti i file che non riguardano i job, le run o il dataset
-ignore_files = [
+# ignore_files = [
     ".gitignore", "README.md", "requirements.txt", "run.py", "rag_tester.db",
     "app/__init__.py", "app/routes/projects.py", "app/routes/settings.py",
     "app/services/doc_parser.py", "app/services/exporter.py", "app/services/llm_client.py",
     "app/static/js/api.js", "app/static/js/app.js", "app/static/js/ui.js",
     "app/static/js/views/projects.js", "app/static/js/views/settings.js", "where2find.md", "RagTester-full.md", "RagTester-light.md", "tree_structure.md"
+]
+
+# Vogliamo solo questi 3 file specifici
+focus_files = [
+    "app/static/js/views/runs.js",
+    "app/routes/runs.py",
+    "app/static/css/main.css"
 ]

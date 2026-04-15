@@ -611,3 +611,24 @@ select.form-control { cursor: pointer; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--border-light); }
+
+/* ── Nuova UI Evaluate ──────────────────────────────────────────────────────── */
+.status-icon { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; }
+.status-icon svg { width: 14px; height: 14px; }
+.status-icon.success { background: var(--green-dim); color: var(--green); }
+.status-icon.pending { background: var(--bg-3); color: var(--text-3); }
+.status-icon.error { background: var(--red-dim); color: var(--red); }
+.status-icon.running { background: var(--accent-dim); color: var(--accent); animation: pulse 1.5s infinite; }
+
+.eval-bars-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--border); }
+.bar-row { display: flex; align-items: center; gap: 10px; font-size: 11px; font-family: var(--mono); }
+.bar-label { width: 90px; color: var(--text-3); }
+.bar-track { flex: 1; height: 6px; background: var(--bg-3); border-radius: 3px; overflow: hidden; }
+.bar-fill { height: 100%; border-radius: 3px; }
+.bar-val { width: 24px; text-align: right; color: var(--text); }
+
+@keyframes pulse {
+  0% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.15); opacity: 0.7; }
+  100% { transform: scale(1); opacity: 1; }
+}
