@@ -125,28 +125,20 @@ async def run_tests_for_run(run_id: int, progress_callback=None) -> None:
         with get_db() as conn:
             conn.execute(
                 """UPDATE run_results SET
-                    generated_answer = ?,
-                    retrieved_contexts = ?,
-                    latency_sec = ?,
-                    status = ?,
-                    n_retrieved = ?,
-                    retrieval_scores = ?,
-                    output_token_count = ?
+                    generated_answer = ?, retrieved_contexts = ?, latency_sec = ?,
+                    status = ?, n_retrieved = ?, retrieval_scores = ?, output_token_count = ?
                 WHERE id = ?""",
-                (
-                    answer,
-                    json.dumps(contexts, ensure_ascii=False),
-                    latency,
-                    status,
-                    len(contexts),
-                    json.dumps(scores),
-                    token_count,
-                    row["id"],
-                ),
+                (answer, json.dumps(contexts, ensure_ascii=False), latency, status,
+                 len(contexts), json.dumps(scores), token_count, row["id"])
             )
 
         if progress_callback:
-            progress_callback(i + 1, total, row["query"], status)
+            # Se la callback restituisce False, interrompiamo l'esecuzione
+            should_continue = progress_callback(i + 1, total, row["query"], status)
+            if should_continue is False:
+                logger.info("Run %d cancelled by user", run_id)
+                _set_run_status(run_id, "cancelled")
+                return
 
     _mark_run_complete(run_id)
     logger.info("Run %d complete", run_id)

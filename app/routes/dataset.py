@@ -163,25 +163,21 @@ def generate_questions(project_id: int):
         total_added = 0
         try:
             for doc in docs:
+                # Controlla se è stata richiesta la cancellazione prima del prossimo doc
+                if _gen_jobs.get(job_key, {}).get("cancel_requested"):
+                    _gen_jobs[job_key]["status"] = "cancelled"
+                    return
+
                 items = generate_questions_from_document(
-                    content=doc["content"],
-                    source_file=doc["filename"],
-                    settings=settings,
-                    n_questions=n_questions,
+                    content=doc["content"], source_file=doc["filename"],
+                    settings=settings, n_questions=n_questions
                 )
                 with get_db() as conn:
                     for item in items:
                         conn.execute(
-                            """INSERT INTO golden_items
-                               (project_id, query, expected_answer, source_file, category)
+                            """INSERT INTO golden_items (project_id, query, expected_answer, source_file, category)
                                VALUES (?, ?, ?, ?, ?)""",
-                            (
-                                project_id,
-                                item["query"],
-                                item["expected_answer"],
-                                item["source_file"],
-                                item["category"],
-                            ),
+                            (project_id, item["query"], item["expected_answer"], item["source_file"], item["category"])
                         )
                         total_added += 1
             _gen_jobs[job_key] = {"status": "done", "added": total_added, "error": None}
@@ -191,6 +187,12 @@ def generate_questions(project_id: int):
     threading.Thread(target=_run, daemon=True).start()
     return jsonify({"job_key": job_key, "status": "running"}), 202
 
+@bp.post("/generate/cancel/<path:job_key>")
+def cancel_generation(project_id: int, job_key: str):
+    if job_key in _gen_jobs:
+        _gen_jobs[job_key]["cancel_requested"] = True
+        return jsonify({"status": "cancelling"})
+    return jsonify({"error": "Job not found"}), 404
 
 @bp.get("/generate/status/<path:job_key>")
 def generation_status(project_id: int, job_key: str):

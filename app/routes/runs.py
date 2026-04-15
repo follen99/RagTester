@@ -100,23 +100,49 @@ def execute_run(project_id: int, run_id: int):
     if _run_progress.get(run_id, {}).get("status") == "running":
         return jsonify({"error": "Run already in progress"}), 409
 
-    _run_progress[run_id] = {"total": 0, "done": 0, "current_query": "", "status": "starting"}
+    data = request.json or {}
+    mode = data.get("mode", "resume") # 'resume', 'append', o 'overwrite'
+
+    with get_db() as conn:
+        if mode == "overwrite":
+            # Elimina le valutazioni esistenti e resetta lo stato dei risultati
+            conn.execute("DELETE FROM evaluations WHERE result_id IN (SELECT id FROM run_results WHERE run_id = ?)", (run_id,))
+            conn.execute("""UPDATE run_results SET status = 'pending', generated_answer = NULL, 
+                            retrieved_contexts = NULL, latency_sec = NULL, retrieval_scores = NULL WHERE run_id = ?""", (run_id,))
+            conn.execute("UPDATE runs SET status = 'pending' WHERE id = ?", (run_id,))
+        elif mode == "append":
+            # Aggiunge le domande mancanti dal golden dataset
+            conn.execute("""
+                INSERT INTO run_results (run_id, golden_item_id, category, query, expected_answer)
+                SELECT ?, id, category, query, expected_answer FROM golden_items
+                WHERE project_id = ? AND id NOT IN (SELECT golden_item_id FROM run_results WHERE run_id = ?)
+            """, (run_id, project_id, run_id))
+            conn.execute("UPDATE runs SET status = 'pending' WHERE id = ?", (run_id,))
+
+    _run_progress[run_id] = {"total": 0, "done": 0, "current_query": "", "status": "starting", "cancel_requested": False}
 
     def _progress(done, total, query, status):
-        _run_progress[run_id] = {
-            "total": total, "done": done, "current_query": query, "status": "running"
-        }
+        _run_progress[run_id].update({"total": total, "done": done, "current_query": query, "status": "running"})
+        return not _run_progress[run_id].get("cancel_requested", False)
 
     def _run():
         try:
             asyncio.run(run_tests_for_run(run_id, progress_callback=_progress))
-            _run_progress[run_id]["status"] = "done"
+            if not _run_progress[run_id].get("cancel_requested"):
+                _run_progress[run_id]["status"] = "done"
+            else:
+                _run_progress[run_id]["status"] = "cancelled"
         except Exception as exc:
             _run_progress[run_id] = {"status": "error", "error": str(exc)}
 
     threading.Thread(target=_run, daemon=True).start()
     return jsonify({"status": "started"}), 202
 
+@bp.post("/<int:run_id>/execute/cancel")
+def cancel_run(project_id: int, run_id: int):
+    if run_id in _run_progress:
+        _run_progress[run_id]["cancel_requested"] = True
+    return jsonify({"status": "cancelling"})
 
 @bp.post("/<int:run_id>/evaluate")
 def evaluate(project_id: int, run_id: int):
@@ -125,20 +151,31 @@ def evaluate(project_id: int, run_id: int):
         return jsonify({"error": "Evaluation already in progress"}), 409
 
     settings = _get_settings()
-    _run_progress[eval_key] = {"total": 0, "done": 0, "status": "starting"}
+    _run_progress[eval_key] = {"total": 0, "done": 0, "status": "starting", "cancel_requested": False}
 
     def _progress(done, total, query):
-        _run_progress[eval_key] = {"total": total, "done": done, "status": "running"}
+        _run_progress[eval_key].update({"total": total, "done": done, "status": "running"})
+        return not _run_progress[eval_key].get("cancel_requested", False)
 
     def _run():
         try:
             evaluate_run(run_id, settings, progress_callback=_progress)
-            _run_progress[eval_key]["status"] = "done"
+            if not _run_progress[eval_key].get("cancel_requested"):
+                _run_progress[eval_key]["status"] = "done"
+            else:
+                _run_progress[eval_key]["status"] = "cancelled"
         except Exception as exc:
             _run_progress[eval_key] = {"status": "error", "error": str(exc)}
 
     threading.Thread(target=_run, daemon=True).start()
     return jsonify({"status": "started"}), 202
+
+@bp.post("/<int:run_id>/evaluate/cancel")
+def cancel_evaluate(project_id: int, run_id: int):
+    eval_key = f"eval_{run_id}"
+    if eval_key in _run_progress:
+        _run_progress[eval_key]["cancel_requested"] = True
+    return jsonify({"status": "cancelling"})
 
 
 @bp.get("/<int:run_id>/progress")

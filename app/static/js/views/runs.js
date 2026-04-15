@@ -110,14 +110,39 @@ async function submitNewRun(pid) {
   } catch (e) { toast(e.message, "error"); }
 }
 
-async function executeRun(pid, rid) {
+async function executeRun(pid, rid, overrideMode = null) {
+  // Se non specifichiamo il mode, controlliamo lo stato della run prima
+  if (!overrideMode) {
+    const runData = await API.getRun(pid, rid);
+    const run = runData.run;
+    const hasResults = runData.results.some(r => r.status !== 'pending');
+    
+    if (hasResults && run.status !== 'running') {
+      openModal(`
+        <div class="modal-title">Riprendi Run</div>
+        <p style="font-size: 14px; margin-bottom: 20px;">Questa run contiene già dei risultati. Cosa vuoi fare?</p>
+        <div class="btn-row" style="flex-direction: column; gap: 10px;">
+          <button class="btn-primary" style="width:100%" onclick="executeRun(${pid}, ${rid}, 'resume'); closeModal();">Riprendi (esegui solo i pending)</button>
+          <button class="btn-secondary" style="width:100%" onclick="executeRun(${pid}, ${rid}, 'append'); closeModal();">Aggiungi Mancanti (allinea al nuovo golden dataset)</button>
+          <button class="btn-danger" style="width:100%" onclick="if(confirm('Vuoi davvero sovrascrivere tutto perdendo i vecchi risultati?')) { executeRun(${pid}, ${rid}, 'overwrite'); closeModal(); }">Sovrascrivi Tutto</button>
+        </div>
+      `);
+      return;
+    }
+    overrideMode = 'resume';
+  }
+
   try {
-    await API.executeRun(pid, rid);
+    await fetch(`/api/projects/${pid}/runs/${rid}/execute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: overrideMode })
+    });
     toast("Run started", "info");
     await refreshRunsList(pid);
     await openRunDetail(pid, rid);
     _startRunPolling(pid, rid);
-  } catch (e) { toast(e.message, "error"); }
+  } catch (e) { toast("Failed to execute run", "error"); }
 }
 
 async function startEvaluation(pid, rid) {
@@ -174,12 +199,23 @@ function _updateProgressUI(rid, prog, type) {
   if (!el) return;
   const pct = prog.total > 0 ? Math.round((prog.done / prog.total) * 100) : 0;
   el.innerHTML = `
-    <div style="display:flex;justify-content:space-between;margin-bottom:4px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
       <span class="text-muted" style="font-size:11px">${prog.current_query ? esc(prog.current_query.slice(0, 60)) + "…" : prog.status}</span>
-      <span class="text-mono" style="font-size:11px">${prog.done || 0}/${prog.total || "?"}</span>
+      <div>
+        <span class="text-mono" style="font-size:11px; margin-right: 8px;">${prog.done || 0}/${prog.total || "?"}</span>
+        ${(prog.status === 'running' || prog.status === 'starting') ? `<button class="btn-danger btn-sm" onclick="cancelJob(${rid}, '${type}')">Stop</button>` : ''}
+      </div>
     </div>
     <div class="progress-wrap"><div class="progress-bar" style="width:${pct}%"></div></div>
   `;
+}
+
+async function cancelJob(rid, type) {
+  const endpoint = type === 'run' ? `/api/projects/${_currentPid}/runs/${rid}/execute/cancel` : `/api/projects/${_currentPid}/runs/${rid}/evaluate/cancel`;
+  try {
+    await fetch(endpoint, { method: 'POST' });
+    toast("Stopping...", "info");
+  } catch(e) {}
 }
 
 // ── Run detail ────────────────────────────────────────────────────────────────

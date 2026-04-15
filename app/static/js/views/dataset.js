@@ -116,6 +116,11 @@ async function startGeneration(pid) {
       throw new Error("Missing job key from generation response");
     }
 
+    statusEl.innerHTML = `
+      <span class="spinner"></span> Generating… 
+      <button class="btn-danger btn-sm" style="margin-left:10px" onclick="cancelGeneration(${pid}, '${jobKey}')">Stop</button>
+    `;
+
     let attempts = 0;
     const maxAttempts = 120; // ~3 minutes at 1.5s interval
     _genPollHandle = poll(async () => {
@@ -278,4 +283,14 @@ async function deleteItem(pid, iid) {
 async function exportDataset(pid) {
   const data = await API.exportDataset(pid);
   downloadJson(data, `golden_dataset_project_${pid}.json`);
+}
+
+// Aggiungi questa funzione alla fine del file:
+async function cancelGeneration(pid, jobKey) {
+  try {
+    await fetch(`/api/projects/${pid}/dataset/generate/cancel/${jobKey}`, { method: 'POST' });
+    toast("Cancellation requested. Finishing current document...", "info");
+  } catch (e) {
+    toast("Failed to cancel", "error");
+  }
 }

@@ -145,7 +145,10 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None) 
             )
 
         if progress_callback:
-            progress_callback(i + 1, total, row["query"])
+            should_continue = progress_callback(i + 1, total, row["query"])
+            if should_continue is False:
+                logger.info("Evaluation for run %d cancelled by user", run_id)
+                return
 
         # Small delay to avoid rate-limiting on cloud providers
         if provider == "google":
