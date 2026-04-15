@@ -1,57 +1,62 @@
 # Project Context: RagTester
 
-> **[LIGHT MODE]** Questo file è stato generato in modalità risparmio token: vengono incluse solo le firme dei metodi/funzioni e i commenti iniziali dei file. Il corpo del codice è omesso. Se hai bisogno di approfondire un file, una classe o un metodo specifico, chiedi all'utente di fornire la porzione di codice completa.
+================================================================================
+### PROJECT STRUCTURE ###
+================================================================================
 
-### PROJECT STRUCTURE
-
-> Total Size (raw): 81.38 KB | Est. Tokens (light): ~20,834
+> Total Size: 398.73 KB | Est. Tokens: ~102,076
 📁 RagTester/
-├── 📄 .gitignore (0.2% | ~50t)
-├── 📄 README.md (0.4% | ~89t)
-├── 📁 app/ (144.6% | ~30.1k t)
-│   ├── 📄 __init__.py (2.3% | ~483t)
-│   ├── 📄 database.py (5.8% | ~1.2k t)
-│   ├── 📁 routes/ (27.9% | ~5.8k t)
-│   │   ├── 📄 dataset.py (9.4% | ~2.0k t)
-│   │   ├── 📄 projects.py (3.7% | ~771t)
-│   │   ├── 📄 runs.py (12.0% | ~2.5k t)
-│   │   └── 📄 settings.py (2.8% | ~580t)
-│   ├── 📁 services/ (27.4% | ~5.7k t)
-│   │   ├── 📄 doc_parser.py (1.9% | ~403t)
-│   │   ├── 📄 evaluator.py (6.4% | ~1.3k t)
-│   │   ├── 📄 exporter.py (4.6% | ~956t)
-│   │   ├── 📄 llm_client.py (3.8% | ~799t)
-│   │   ├── 📄 question_gen.py (3.9% | ~814t)
-│   │   └── 📄 runner.py (6.7% | ~1.4k t)
-│   ├── 📁 static/ (78.5% | ~16.4k t)
-│   │   ├── 📁 css/ (21.0% | ~4.4k t)
-│   │   │   └── 📄 main.css (21.0% | ~4.4k t)
-│   │   └── 📁 js/ (57.5% | ~12.0k t)
-│   │       ├── 📄 api.js (3.8% | ~791t)
-│   │       ├── 📄 app.js (6.6% | ~1.4k t)
-│   │       ├── 📄 ui.js (4.2% | ~872t)
-│   │       └── 📁 views/ (42.9% | ~8.9k t)
-│   │           ├── 📄 dataset.js (12.9% | ~2.7k t)
-│   │           ├── 📄 projects.js (2.5% | ~523t)
-│   │           ├── 📄 runs.js (18.7% | ~3.9k t)
-│   │           └── 📄 settings.js (8.9% | ~1.9k t)
-│   └── 📁 templates/ (2.6% | ~544t)
-│       └── 📄 index.html (2.6% | ~544t)
-├── 📁 data/ (78.6% | ~16.4k t)
-│   └── 🗄️ rag_tester.db (78.6% | ~16.4k t)
-├── 📁 doc/ (201.3% | ~41.9k t)
-│   ├── 📄 RagTester-full.md (155.4% | ~32.4k t)
-│   ├── 📄 RagTester-light.md (21.4% | ~4.5k t)
-│   ├── 📄 patch.md (2.7% | ~569t)
-│   ├── 📄 tree_structure.md (17.0% | ~3.5k t)
-│   └── 📄 where2find.md (4.8% | ~994t)
-├── 📄 requirements.txt (0.1% | ~18t)
-└── 📄 run.py (0.1% | ~17t)
+├── 📄 .gitignore (0.1% | ~91t)
+├── 📄 README.md (0.8% | ~799t)
+├── 📁 app/ (34.2% | ~34.9k t)
+│   ├── 📄 __init__.py (0.5% | ~483t)
+│   ├── 📄 database.py (1.4% | ~1.5k t)
+│   ├── 📁 routes/ (6.6% | ~6.8k t)
+│   │   ├── 📄 dataset.py (2.2% | ~2.3k t)
+│   │   ├── 📄 projects.py (0.8% | ~771t)
+│   │   ├── 📄 runs.py (2.5% | ~2.6k t)
+│   │   └── 📄 settings.py (1.1% | ~1.1k t)
+│   ├── 📁 services/ (6.2% | ~6.4k t)
+│   │   ├── 📄 doc_parser.py (0.4% | ~403t)
+│   │   ├── 📄 evaluator.py (1.3% | ~1.3k t)
+│   │   ├── 📄 exporter.py (1.4% | ~1.4k t)
+│   │   ├── 📄 llm_client.py (0.8% | ~799t)
+│   │   ├── 📄 question_gen.py (1.0% | ~990t)
+│   │   └── 📄 runner.py (1.4% | ~1.4k t)
+│   ├── 📁 static/ (18.9% | ~19.3k t)
+│   │   ├── 📁 css/ (4.6% | ~4.7k t)
+│   │   │   └── 📄 main.css (4.6% | ~4.7k t)
+│   │   └── 📁 js/ (14.2% | ~14.5k t)
+│   │       ├── 📄 api.js (0.9% | ~869t)
+│   │       ├── 📄 app.js (1.3% | ~1.4k t)
+│   │       ├── 📄 ui.js (1.1% | ~1.2k t)
+│   │       └── 📁 views/ (10.9% | ~11.1k t)
+│   │           ├── 📄 dataset.js (3.9% | ~4.0k t)
+│   │           ├── 📄 projects.js (0.5% | ~523t)
+│   │           ├── 📄 runs.js (4.6% | ~4.7k t)
+│   │           └── 📄 settings.js (1.8% | ~1.9k t)
+│   └── 📁 templates/ (0.5% | ~544t)
+│       └── 📄 index.html (0.5% | ~544t)
+├── 📁 data/ (22.1% | ~22.5k t)
+│   └── 🗄️ rag_tester.db (22.1% | ~22.5k t)
+├── 📁 doc/ (42.8% | ~43.6k t)
+│   ├── 📄 RagTester-full.md (31.7% | ~32.4k t)
+│   ├── 📄 RagTester-light.md (4.4% | ~4.5k t)
+│   ├── 📄 guidelines.md (1.0% | ~990t)
+│   ├── 📄 patch.md (0.7% | ~695t)
+│   ├── 📄 todos.md (0.6% | ~587t)
+│   ├── 📄 tree_structure.md (3.5% | ~3.5k t)
+│   └── 📄 where2find.md (1.0% | ~994t)
+├── 📄 requirements.txt (0.0% | ~42t)
+└── 📄 run.py (0.1% | ~93t)
 
 
-### FILE CONTENTS (LIGHT — signatures only)
+================================================================================
+### FILE CONTENTS ###
+================================================================================
 
-> FILE: .gitignore
+--- START OF FILE: .gitignore ---
+
 # Virtual Environments
 .venv/
 venv/
@@ -101,7 +106,12 @@ Thumbs.db
 .DS_Store
 *.log
 
-> FILE: README.md
+
+--- END OF FILE: .gitignore ---
+----------------------------------------
+
+--- START OF FILE: README.md ---
+
 # RAG Tester
 
 Framework web per testare sistemi RAG in modo metodologico e riproducibile.
@@ -196,7 +206,12 @@ Il parser è già implementato in `app/services/doc_parser.py`.
 - **Nuovi provider LLM**: estendi `llm_client.py` con una nuova classe e aggiornala in `get_llm_client()`
 - **Script di confronto run**: file di confronto già implementato ma non integrato: l'integrazione avviene in `services/` senza toccare il resto
 
-> FILE: requirements.txt
+
+--- END OF FILE: README.md ---
+----------------------------------------
+
+--- START OF FILE: requirements.txt ---
+
 flask>=3.0
 python-dotenv>=1.0
 httpx>=0.27
@@ -206,7 +221,12 @@ google-genai>=1.0
 # PDF support (optional — install if you need .pdf uploads)
 # pypdf>=4.0
 
-> FILE: run.py
+
+--- END OF FILE: requirements.txt ---
+----------------------------------------
+
+--- START OF FILE: run.py ---
+
 #!/usr/bin/env python3
 """Entry point — run with: python run.py"""
 import os
@@ -220,7 +240,12 @@ if __name__ == "__main__":
     print(f"\n  RAG Tester  →  http://localhost:{port}\n")
     app.run(host="0.0.0.0", port=port, debug=debug)
 
-> FILE: app/__init__.py
+
+--- END OF FILE: run.py ---
+----------------------------------------
+
+--- START OF FILE: app/__init__.py ---
+
 from __future__ import annotations
 
 import os
@@ -286,7 +311,12 @@ def _seed_settings_from_env() -> None:
                     (db_key, val),
                 )
 
-> FILE: app/database.py
+
+--- END OF FILE: app/__init__.py ---
+----------------------------------------
+
+--- START OF FILE: app/database.py ---
+
 """
 SQLite database layer — zero-ORM, just sqlite3 + a thin context manager.
 All schema migrations live in SCHEMA_SQL at the bottom of this file.
@@ -423,9 +453,27 @@ INSERT OR IGNORE INTO settings (key, value) VALUES
     ('default_top_k',       '8'),
     ('eval_temperature',    '0.2'),
     ('eval_top_p',          '0.95');
+
+CREATE TABLE IF NOT EXISTS question_categories (
+    name            TEXT PRIMARY KEY,
+    description     TEXT NOT NULL,
+    prompt_template TEXT NOT NULL,
+    is_builtin      INTEGER DEFAULT 0
+);
+
+INSERT OR IGNORE INTO question_categories (name, description, prompt_template, is_builtin) VALUES
+    ('standard', 'Domande dirette e chiare basate sui fatti principali.', 'Genera domande fattuali e dirette sulle informazioni principali del testo.', 1),
+    ('edge_case', 'Domande su dettagli minori o casi limite.', 'Genera domande su eccezioni, note a piè di pagina, limiti o casi particolari menzionati nel testo.', 1),
+    ('adversarial', 'Domande trabocchetto o che richiedono deduzione logica.', 'Genera domande complesse, che richiedono ragionamento multi-step o che sfidano apparenti contraddizioni nel testo.', 1),
+    ('factual', 'Estrazione di dati esatti, numeri o date.', 'Genera domande la cui risposta è un numero esatto, una data, un nome proprio o una statistica precisa.', 1);
 """
 
-> FILE: app/services/doc_parser.py
+
+--- END OF FILE: app/database.py ---
+----------------------------------------
+
+--- START OF FILE: app/services/doc_parser.py ---
+
 """
 Document parser.
 Currently supports Markdown and plain text.
@@ -486,7 +534,12 @@ PARSERS: dict[str, callable] = {
 
 SUPPORTED_EXTENSIONS = list(PARSERS.keys())
 
-> FILE: app/services/evaluator.py
+
+--- END OF FILE: app/services/doc_parser.py ---
+----------------------------------------
+
+--- START OF FILE: app/services/evaluator.py ---
+
 """
 Evaluator service.
 Uses an LLM-as-judge to score run results on 4 metrics (0-100 each).
@@ -645,15 +698,74 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None) 
 
     logger.info("Evaluation complete for run %d", run_id)
 
-> FILE: app/services/exporter.py
+
+--- END OF FILE: app/services/evaluator.py ---
+----------------------------------------
+
+--- START OF FILE: app/services/exporter.py ---
+
 """
 Export service.
 Converts DB records to the original JSON format used by run_tests.py / evaluate_tests.py.
 """
 from __future__ import annotations
 
+
 import json
+import os
+import platform
+import subprocess
+import re
 from datetime import datetime, timezone
+def _get_hardware_info() -> dict:
+    info = {
+        "os": platform.system(),
+        "kernel": platform.release(),
+        "cpu_model": platform.processor() or "Unknown",
+        "cpu_cores": os.cpu_count() or "Unknown",
+        "ram_total": "Unknown",
+        "gpu_model": "Unknown",
+        "gpu_driver": "Unknown",
+        "gpu_vram": "Unknown",
+        "cuda_version": "Unknown"
+    }
+
+    if platform.system() == "Linux":
+        try:
+            with open("/etc/os-release") as f:
+                lines = dict(l.strip().split("=", 1) for l in f if "=" in l)
+                if "PRETTY_NAME" in lines:
+                    info["os"] = lines["PRETTY_NAME"].strip('"')
+            with open("/proc/meminfo") as f:
+                for line in f:
+                    if line.startswith("MemTotal:"):
+                        kb = int(line.split()[1])
+                        info["ram_total"] = f"{kb // 1024 // 1024}Gi"
+                        break
+            with open("/proc/cpuinfo") as f:
+                for line in f:
+                    if line.startswith("model name"):
+                        info["cpu_model"] = line.split(":", 1)[1].strip()
+                        break
+        except Exception:
+            pass
+
+    # Try to fetch NVIDIA GPU data
+    try:
+        smi = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=name,driver_version,memory.total", "--format=csv,noheader"],
+            text=True, timeout=2
+        ).strip().split(', ')
+        info["gpu_model"], info["gpu_driver"], info["gpu_vram"] = smi[0], smi[1], smi[2]
+        
+        smi_full = subprocess.check_output(["nvidia-smi"], text=True, timeout=2)
+        match = re.search(r"CUDA Version:\s*([\d\.]+)", smi_full)
+        if match:
+            info["cuda_version"] = match.group(1)
+    except Exception:
+        pass
+
+    return info
 
 from ..database import get_db
 
@@ -690,7 +802,7 @@ def export_run_json(run_id: int, include_evaluations: bool = False) -> dict:
         "embedding_model": run_dict.get("embedding_model", ""),
         "retriever_config": {"top_k": run_dict.get("top_k", 8)},
         "evaluator_model": None,
-        "hardware_info": {},
+        "hardware_info": _get_hardware_info(),
     }
 
     items = []
@@ -758,7 +870,12 @@ def export_golden_dataset_json(project_id: int) -> list[dict]:
         for row in items
     ]
 
-> FILE: app/services/llm_client.py
+
+--- END OF FILE: app/services/exporter.py ---
+----------------------------------------
+
+--- START OF FILE: app/services/llm_client.py ---
+
 """
 LLM client abstraction.
 Supports: Ollama (local) and Google Gemini (cloud).
@@ -859,7 +976,12 @@ def get_llm_client(settings: dict[str, str], role: str = "default") -> OllamaCli
             model=model,
         )
 
-> FILE: app/services/question_gen.py
+
+--- END OF FILE: app/services/llm_client.py ---
+----------------------------------------
+
+--- START OF FILE: app/services/question_gen.py ---
+
 """
 Generates question/answer pairs from document content using an LLM.
 Returns a list of dicts: {query, expected_answer, source_file, category}.
@@ -878,6 +1000,10 @@ _GENERATION_PROMPT = """Sei un esperto nella creazione di dataset di valutazione
 
 Dato il seguente testo estratto dal documento "{source_file}", genera esattamente {n} domande e risposte.
 
+{category_prompt}
+
+{existing_queries_text}
+
 Le domande devono:
 - Essere specifiche e basate sul contenuto del testo
 - Avere una risposta verificabile nel testo
@@ -889,7 +1015,7 @@ Rispondi SOLO con un array JSON valido, nessun testo prima o dopo:
   {{
     "query": "...",
     "expected_answer": "...",
-    "category": "standard"
+    "category": "{category_name}"
   }}
 ]
 
@@ -919,6 +1045,9 @@ def generate_questions_from_document(
     source_file: str,
     settings: dict[str, str],
     n_questions: int = 5,
+    category_name: str = "standard",
+    category_prompt: str = "Genera domande fattuali e dirette sulle informazioni principali del testo.",
+    existing_queries: list[str] = [],
 ) -> list[dict]:
     """
     Generate n_questions QA pairs from document content.
@@ -931,10 +1060,22 @@ def generate_questions_from_document(
         logger.info("Document truncated to 3000 words for question generation")
 
     client = get_llm_client(settings, role="question_gen")
+
+    existing_queries_text = ""
+    if existing_queries:
+        truncated = [q[:80] + "..." if len(q) > 80 else q for q in existing_queries]
+        existing_queries_text = (
+            "Per evitare di ripetere argomenti, NON generare domande simili a queste già presenti nel dataset:\n- " 
+            + "\n- ".join(truncated)
+        )
+
     prompt = _GENERATION_PROMPT.format(
         source_file=source_file,
         n=n_questions,
         text=content,
+        category_prompt=category_prompt,
+        category_name=category_name,
+        existing_queries_text=existing_queries_text,
     )
 
     try:
@@ -967,7 +1108,12 @@ def generate_questions_from_document(
     logger.info("Generated %d questions from %s", len(results), source_file)
     return results
 
-> FILE: app/services/runner.py
+
+--- END OF FILE: app/services/question_gen.py ---
+----------------------------------------
+
+--- START OF FILE: app/services/runner.py ---
+
 """
 RAG runner service.
 Queries a RAG endpoint (OpenAI-compatible /v1/chat/completions or custom /api/chat)
@@ -1128,7 +1274,12 @@ def _set_run_status(run_id: int, status: str) -> None:
 def _mark_run_complete(run_id: int) -> None:
     _set_run_status(run_id, "completed")
 
-> FILE: app/templates/index.html
+
+--- END OF FILE: app/services/runner.py ---
+----------------------------------------
+
+--- START OF FILE: app/templates/index.html ---
+
 <!DOCTYPE html>
 <html lang="it">
 <head>
@@ -1196,7 +1347,12 @@ def _mark_run_complete(run_id: int) -> None:
 </body>
 </html>
 
-> FILE: app/routes/dataset.py
+
+--- END OF FILE: app/templates/index.html ---
+----------------------------------------
+
+--- START OF FILE: app/routes/dataset.py ---
+
 from __future__ import annotations
 
 import threading
@@ -1336,21 +1492,40 @@ def generate_questions(project_id: int):
     data = request.json or {}
     doc_id = data.get("doc_id")
     n_questions = int(data.get("n_questions", 5))
+    category_name = data.get("category_name", "standard")
     doc_scope = doc_id if doc_id is not None else "all"
     job_key = f"{project_id}_{doc_scope}_{uuid4().hex[:8]}"
 
     with get_db() as conn:
+        # Get category template
+        cat_row = conn.execute(
+            "SELECT prompt_template FROM question_categories WHERE name = ?",
+            (category_name,)
+        ).fetchone()
+        category_prompt = cat_row["prompt_template"] if cat_row else "Genera domande fattuali e dirette sulle informazioni principali del testo."
+
+        # Get existing queries to avoid duplicates
         if doc_id:
-            doc = conn.execute(
+            existing_rows = conn.execute(
+                "SELECT query FROM golden_items WHERE project_id = ? AND source_file = (SELECT filename FROM documents WHERE id = ?)",
+                (project_id, doc_id)
+            ).fetchall()
+            doc_row = conn.execute(
                 "SELECT * FROM documents WHERE id = ? AND project_id = ?",
                 (doc_id, project_id),
             ).fetchone()
-            docs = [doc] if doc else []
+            docs = [doc_row] if doc_row else []
         else:
+            existing_rows = conn.execute(
+                "SELECT query FROM golden_items WHERE project_id = ?",
+                (project_id,)
+            ).fetchall()
             docs = conn.execute(
                 "SELECT * FROM documents WHERE project_id = ?",
                 (project_id,),
             ).fetchall()
+
+    existing_queries = [r["query"] for r in existing_rows]
 
     if not docs:
         return jsonify({"error": "No documents found"}), 404
@@ -1368,8 +1543,13 @@ def generate_questions(project_id: int):
                     return
 
                 items = generate_questions_from_document(
-                    content=doc["content"], source_file=doc["filename"],
-                    settings=settings, n_questions=n_questions
+                    content=doc["content"], 
+                    source_file=doc["filename"],
+                    settings=settings, 
+                    n_questions=n_questions,
+                    category_name=category_name,
+                    category_prompt=category_prompt,
+                    existing_queries=existing_queries
                 )
                 with get_db() as conn:
                     for item in items:
@@ -1379,6 +1559,8 @@ def generate_questions(project_id: int):
                             (project_id, item["query"], item["expected_answer"], item["source_file"], item["category"])
                         )
                         total_added += 1
+                        # Update existing queries to avoid duplicates within the same job run
+                        existing_queries.append(item["query"])
             _gen_jobs[job_key] = {"status": "done", "added": total_added, "error": None}
         except Exception as exc:
             _gen_jobs[job_key] = {"status": "error", "added": total_added, "error": str(exc)}
@@ -1408,7 +1590,12 @@ def export_dataset(project_id: int):
     data = export_golden_dataset_json(project_id)
     return jsonify(data)
 
-> FILE: app/routes/projects.py
+
+--- END OF FILE: app/routes/dataset.py ---
+----------------------------------------
+
+--- START OF FILE: app/routes/projects.py ---
+
 from __future__ import annotations
 
 from flask import Blueprint, jsonify, request
@@ -1503,7 +1690,12 @@ def add_version(project_id: int):
         )
     return jsonify({"id": cur.lastrowid}), 201
 
-> FILE: app/routes/runs.py
+
+--- END OF FILE: app/routes/projects.py ---
+----------------------------------------
+
+--- START OF FILE: app/routes/runs.py ---
+
 from __future__ import annotations
 
 import asyncio
@@ -1656,6 +1848,13 @@ def evaluate(project_id: int, run_id: int):
     if _run_progress.get(eval_key, {}).get("status") == "running":
         return jsonify({"error": "Evaluation already in progress"}), 409
 
+    data = request.json or {}
+    mode = data.get("mode", "resume")
+
+    with get_db() as conn:
+        if mode == "overwrite":
+            conn.execute("DELETE FROM evaluations WHERE result_id IN (SELECT id FROM run_results WHERE run_id = ?)", (run_id,))
+
     settings = _get_settings()
     _run_progress[eval_key] = {"total": 0, "done": 0, "status": "starting", "cancel_requested": False}
 
@@ -1757,7 +1956,12 @@ def delete_run(project_id: int, run_id: int):
         conn.execute("DELETE FROM runs WHERE id = ? AND project_id = ?", (run_id, project_id))
     return jsonify({"ok": True})
 
-> FILE: app/routes/settings.py
+
+--- END OF FILE: app/routes/runs.py ---
+----------------------------------------
+
+--- START OF FILE: app/routes/settings.py ---
+
 from __future__ import annotations
 
 from flask import Blueprint, jsonify, request
@@ -1829,7 +2033,74 @@ def ollama_status():
         ok = False
     return jsonify({"online": ok, "url": base_url})
 
-> FILE: app/static/js/api.js
+
+# ---------------------------------------------------------------------------
+# Question Categories API
+# ---------------------------------------------------------------------------
+
+@bp.get("/categories")
+def get_categories():
+    with get_db() as conn:
+        rows = conn.execute("SELECT * FROM question_categories").fetchall()
+    return jsonify([dict(r) for r in rows])
+
+
+@bp.post("/categories")
+def create_category():
+    data = request.json or {}
+    name = data.get("name", "").strip()
+    description = data.get("description", "").strip()
+    prompt_template = data.get("prompt_template", "").strip()
+
+    if not name or not prompt_template:
+        return jsonify({"error": "Name and prompt template are required"}), 400
+
+    with get_db() as conn:
+        conn.execute(
+            "INSERT INTO question_categories (name, description, prompt_template, is_builtin) VALUES (?, ?, ?, 0)",
+            (name, description, prompt_template),
+        )
+    return jsonify({"ok": True}), 201
+
+
+@bp.put("/categories/<name>")
+def update_category(name: str):
+    data = request.json or {}
+    description = data.get("description", "").strip()
+    prompt_template = data.get("prompt_template", "").strip()
+
+    with get_db() as conn:
+        row = conn.execute("SELECT is_builtin FROM question_categories WHERE name = ?", (name,)).fetchone()
+        if not row:
+            return jsonify({"error": "Category not found"}), 404
+        if row["is_builtin"]:
+            return jsonify({"error": "Cannot modify builtin categories"}), 403
+
+        conn.execute(
+            "UPDATE question_categories SET description = ?, prompt_template = ? WHERE name = ?",
+            (description, prompt_template, name),
+        )
+    return jsonify({"ok": True})
+
+
+@bp.delete("/categories/<name>")
+def delete_category(name: str):
+    with get_db() as conn:
+        row = conn.execute("SELECT is_builtin FROM question_categories WHERE name = ?", (name,)).fetchone()
+        if not row:
+            return jsonify({"error": "Category not found"}), 404
+        if row["is_builtin"]:
+            return jsonify({"error": "Cannot delete builtin categories"}), 403
+
+        conn.execute("DELETE FROM question_categories WHERE name = ?", (name,))
+    return jsonify({"ok": True})
+
+
+--- END OF FILE: app/routes/settings.py ---
+----------------------------------------
+
+--- START OF FILE: app/static/js/api.js ---
+
 /* Thin API wrapper over fetch */
 const API = {
   async _req(method, url, body, isForm) {
@@ -1893,9 +2164,20 @@ const API = {
   saveSettings:   (data) => API.put("/api/settings/", data),
   ollamaModels:   () => API.get("/api/settings/ollama/models"),
   ollamaStatus:   () => API.get("/api/settings/ollama/status"),
+
+  // Categories
+  getCategories:  () => API.get("/api/settings/categories"),
+  createCategory: (data) => API.post("/api/settings/categories", data),
+  updateCategory: (name, data) => API.put(`/api/settings/categories/${name}`, data),
+  deleteCategory: (name) => API.delete(`/api/settings/categories/${name}`),
 };
 
-> FILE: app/static/js/app.js
+
+--- END OF FILE: app/static/js/api.js ---
+----------------------------------------
+
+--- START OF FILE: app/static/js/app.js ---
+
 /* App entry point */
 
 let _currentProjectId = null;
@@ -2032,8 +2314,18 @@ async function confirmDeleteProject(pid) {
   await loadProjects();
 }
 
-> FILE: app/static/js/ui.js
+
+--- END OF FILE: app/static/js/app.js ---
+----------------------------------------
+
+--- START OF FILE: app/static/js/ui.js ---
+
 /* UI utilities: toasts, modals, generic helpers */
+
+// ── Icons ─────────────────────────────────────────────────────────────────────
+function getIconSettings(size = 14) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-settings"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>`;
+}
 
 // ── Toast ────────────────────────────────────────────────────────────────────
 function toast(msg, type = "info", duration = 3500) {
@@ -2105,7 +2397,12 @@ function poll(fn, intervalMs = 1500) {
   return { stop: () => { stopped = true; } };
 }
 
-> FILE: app/static/js/views/dataset.js
+
+--- END OF FILE: app/static/js/ui.js ---
+----------------------------------------
+
+--- START OF FILE: app/static/js/views/dataset.js ---
+
 /* Dataset tab: documents, question generation, golden items CRUD */
 
 let _currentPid = null;
@@ -2135,12 +2432,17 @@ async function renderDatasetTab(pid) {
           <span class="panel-title">Auto-generate Questions</span>
         </div>
         <div class="btn-row" style="margin-bottom:12px">
-          <select id="gen-doc-select" class="form-control" style="max-width:280px">
+          <select id="gen-doc-select" class="form-control" style="max-width:200px">
             <option value="">All documents</option>
           </select>
-          <input id="gen-n" type="number" class="form-control" style="max-width:80px" value="5" min="1" max="20" />
-          <button class="btn-primary btn-sm" onclick="startGeneration(${pid})">Generate</button>
+          <select id="gen-category" class="form-control" style="max-width:180px" onchange="updateCatDesc()"></select>
+          <button class="btn-secondary" onclick="openManageCategoriesModal()" title="Gestisci Categorie" style="padding: 0 16px; font-size: 13px; height: 32px; display: flex; align-items: center; gap: 6px;">
+            ${getIconSettings(15)} Categorie
+          </button>
+          <input id="gen-n" type="number" class="form-control" style="max-width:65px" value="5" min="1" max="20" />
+          <button class="btn-primary" onclick="startGeneration(${pid})" style="padding: 0 18px; font-size: 13px; height: 32px; display: flex; align-items: center;">Generate</button>
         </div>
+        <div id="gen-cat-desc" class="text-muted small" style="margin-bottom:8px"></div>
         <div id="gen-status" class="text-muted"></div>
       </div>
     </div>
@@ -2161,7 +2463,26 @@ async function renderDatasetTab(pid) {
   `;
 
   await refreshDocList(pid);
+  await refreshCategoryList();
   await refreshDatasetTable(pid);
+}
+
+let _categories = [];
+async function refreshCategoryList() {
+  _categories = await API.getCategories();
+  const sel = document.getElementById("gen-category");
+  if (sel) {
+    sel.innerHTML = _categories.map(c => `<option value="${c.name}">${esc(c.name)}</option>`).join("");
+    updateCatDesc();
+  }
+}
+
+function updateCatDesc() {
+  const sel = document.getElementById("gen-category");
+  const descEl = document.getElementById("gen-cat-desc");
+  if (!sel || !descEl) return;
+  const cat = _categories.find(c => c.name === sel.value);
+  descEl.textContent = cat ? cat.description : "";
 }
 
 async function refreshDocList(pid) {
@@ -2214,11 +2535,16 @@ async function startGeneration(pid) {
   if (_genPollHandle) _genPollHandle.stop();
   const docId = document.getElementById("gen-doc-select")?.value || null;
   const n = parseInt(document.getElementById("gen-n")?.value || "5");
+  const categoryName = document.getElementById("gen-category")?.value || "standard";
   const statusEl = document.getElementById("gen-status");
   statusEl.innerHTML = '<span class="spinner"></span> Generating…';
 
   try {
-    const res = await API.generateQs(pid, { doc_id: docId || undefined, n_questions: n });
+    const res = await API.generateQs(pid, { 
+      doc_id: docId || undefined, 
+      n_questions: n, 
+      category_name: categoryName 
+    });
     const jobKey = res.job_key;
     if (!jobKey) {
       throw new Error("Missing job key from generation response");
@@ -2307,6 +2633,11 @@ async function refreshDatasetTable(pid) {
 }
 
 function _itemModalHtml(title, item = {}) {
+  // Use current categories for the dropdown
+  const catOptions = _categories.map(c => 
+    `<option value="${c.name}" ${item.category === c.name ? "selected" : ""}>${c.name}</option>`
+  ).join("");
+
   return `
     <div class="modal-title">${title}</div>
     <div class="form-group">
@@ -2324,9 +2655,7 @@ function _itemModalHtml(title, item = {}) {
     <div class="form-group">
       <label>CATEGORY</label>
       <select id="mi-category" class="form-control">
-        ${["standard","edge_case","adversarial","factual"].map(c =>
-          `<option value="${c}" ${item.category === c ? "selected" : ""}>${c}</option>`
-        ).join("")}
+        ${catOptions}
       </select>
     </div>
   `;
@@ -2353,6 +2682,104 @@ async function submitAddItem(pid) {
     closeModal();
     toast("Item added", "success");
     await refreshDatasetTable(pid);
+  } catch (e) { toast(e.message, "error"); }
+}
+
+// --- Categories management ---
+
+function openManageCategoriesModal() {
+  const listHtml = _categories.map(c => `
+    <div style="border-bottom: 1px solid var(--bg-3); padding: 10px 0; display: flex; justify-content: space-between; align-items: center;">
+      <div style="flex: 1">
+        <div style="font-weight: bold">${esc(c.name)} ${c.is_builtin ? '<span class="chip">Built-in</span>' : ''}</div>
+        <div class="text-muted small">${esc(c.description)}</div>
+      </div>
+      <div class="btn-row">
+        ${!c.is_builtin ? `
+          <button class="btn-secondary btn-sm" onclick="openEditCategoryModal('${c.name}')">Edit</button>
+          <button class="btn-danger btn-sm" onclick="handleDeleteCategory('${c.name}')">Delete</button>
+        ` : ''}
+      </div>
+    </div>
+  `).join("");
+
+  openModal(`
+    <div class="modal-title">Gestione Categorie</div>
+    <div style="max-height: 300px; overflow-y: auto; margin-bottom: 20px;">
+      ${listHtml || '<div class="empty-state">Nessuna categoria personalizzata</div>'}
+    </div>
+    <hr class="divider" />
+    <div class="modal-title" style="font-size: 1.1em; margin-top: 10px;">Nuova Categoria</div>
+    <div class="form-group">
+      <label>NAME (No spaces)</label>
+      <input id="cat-name" class="form-control" placeholder="es. deep_analysis" />
+    </div>
+    <div class="form-group">
+      <label>DESCRIPTION</label>
+      <input id="cat-desc" class="form-control" placeholder="Breve descrizione..." />
+    </div>
+    <div class="form-group">
+      <label>LLM PROMPT</label>
+      <textarea id="cat-prompt" class="form-control" rows="3" placeholder="Istruzioni per l'LLM..."></textarea>
+    </div>
+    <div class="btn-row">
+      <button class="btn-primary" onclick="submitCreateCategory()">Create</button>
+      <button class="btn-secondary" onclick="closeModal()">Close</button>
+    </div>
+  `);
+}
+
+async function submitCreateCategory() {
+  const name = document.getElementById("cat-name").value.trim();
+  const description = document.getElementById("cat-desc").value.trim();
+  const prompt_template = document.getElementById("cat-prompt").value.trim();
+  if (!name || !prompt_template) { toast("Name and prompt required", "error"); return; }
+  try {
+    await API.createCategory({ name, description, prompt_template });
+    toast("Category created", "success");
+    await refreshCategoryList();
+    openManageCategoriesModal(); // Reopen to show list
+  } catch (e) { toast(e.message, "error"); }
+}
+
+function openEditCategoryModal(name) {
+  const cat = _categories.find(c => c.name === name);
+  if (!cat) return;
+  openModal(`
+    <div class="modal-title">Modifica Categoria: ${esc(name)}</div>
+    <div class="form-group">
+      <label>DESCRIPTION</label>
+      <input id="cat-edit-desc" class="form-control" value="${esc(cat.description)}" />
+    </div>
+    <div class="form-group">
+      <label>LLM PROMPT</label>
+      <textarea id="cat-edit-prompt" class="form-control" rows="5">${esc(cat.prompt_template)}</textarea>
+    </div>
+    <div class="btn-row">
+      <button class="btn-primary" onclick="submitUpdateCategory('${name}')">Update</button>
+      <button class="btn-secondary" onclick="openManageCategoriesModal()">Back</button>
+    </div>
+  `);
+}
+
+async function submitUpdateCategory(name) {
+  const description = document.getElementById("cat-edit-desc").value.trim();
+  const prompt_template = document.getElementById("cat-edit-prompt").value.trim();
+  try {
+    await API.updateCategory(name, { description, prompt_template });
+    toast("Category updated", "success");
+    await refreshCategoryList();
+    openManageCategoriesModal();
+  } catch (e) { toast(e.message, "error"); }
+}
+
+async function handleDeleteCategory(name) {
+  if (!confirm(`Sei sicuro di voler eliminare la categoria "${name}"?`)) return;
+  try {
+    await API.deleteCategory(name);
+    toast("Category deleted", "info");
+    await refreshCategoryList();
+    openManageCategoriesModal();
   } catch (e) { toast(e.message, "error"); }
 }
 
@@ -2403,7 +2830,12 @@ async function cancelGeneration(pid, jobKey) {
   }
 }
 
-> FILE: app/static/js/views/projects.js
+
+--- END OF FILE: app/static/js/views/dataset.js ---
+----------------------------------------
+
+--- START OF FILE: app/static/js/views/projects.js ---
+
 /* Projects: sidebar list + new project modal */
 
 async function loadProjects() {
@@ -2463,8 +2895,23 @@ async function submitNewProject() {
   } catch (e) { toast(e.message, "error"); }
 }
 
-> FILE: app/static/js/views/runs.js
+
+--- END OF FILE: app/static/js/views/projects.js ---
+----------------------------------------
+
+--- START OF FILE: app/static/js/views/runs.js ---
+
 /* Runs tab: create/execute/evaluate runs, live progress, results */
+
+function getIcon(status, type) {
+  const icons = {
+    success: `<span class="status-icon success" title="Success"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg></span>`,
+    pending: `<span class="status-icon pending" title="Pending"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 4"><circle cx="12" cy="12" r="10"></circle></svg></span>`,
+    error: `<span class="status-icon error" title="Error"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></span>`,
+    running: `<span class="status-icon running" title="Running"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"></line><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"></line><line x1="2" y1="12" x2="6" y2="12"></line><line x1="18" y1="12" x2="22" y2="12"></line><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"></line><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"></line></svg></span>`
+  };
+  return icons[status] || icons.pending;
+}
 
 let _runPollHandle = null;
 
@@ -2504,6 +2951,8 @@ async function refreshRunsList(pid) {
     <tbody>
       ${runs.map(r => {
         const avgScore = r.evaluated_count > 0 ? "—" : "—";
+        const askBtnText = r.success_count > 0 ? "Re-Ask" : "Ask";
+        const evalBtnText = r.evaluated_count > 0 ? "Re-Evaluate" : "Evaluate";
         return `<tr>
           <td><b>${esc(r.name)}</b></td>
           <td class="text-mono" style="font-size:11px">${esc(r.rag_model || "—")}</td>
@@ -2515,8 +2964,8 @@ async function refreshRunsList(pid) {
           <td>
             <div class="btn-row">
               <button class="btn-secondary btn-sm" onclick="openRunDetail(${pid}, ${r.id})">View</button>
-              ${r.status !== "running" ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${r.id})">Run</button>` : ""}
-              ${r.status === "completed" ? `<button class="btn-secondary btn-sm" onclick="startEvaluation(${pid}, ${r.id})">Evaluate</button>` : ""}
+              ${r.status !== "running" ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${r.id})">${askBtnText}</button>` : ""}
+              ${r.status === "completed" ? `<button class="btn-secondary btn-sm" onclick="startEvaluation(${pid}, ${r.id})">${evalBtnText}</button>` : ""}
               <button class="btn-danger btn-sm" onclick="deleteRun(${pid}, ${r.id})">✕</button>
             </div>
           </td>
@@ -2585,12 +3034,12 @@ async function executeRun(pid, rid, overrideMode = null) {
     
     if (hasResults && run.status !== 'running') {
       openModal(`
-        <div class="modal-title">Riprendi Run</div>
+        <div class="modal-title">Ask RAG: Vuoi riprendere, aggiungere o sovrascrivere?</div>
         <p style="font-size: 14px; margin-bottom: 20px;">Questa run contiene già dei risultati. Cosa vuoi fare?</p>
         <div class="btn-row" style="flex-direction: column; gap: 10px;">
-          <button class="btn-primary" style="width:100%" onclick="executeRun(${pid}, ${rid}, 'resume'); closeModal();">Riprendi (esegui solo i pending)</button>
-          <button class="btn-secondary" style="width:100%" onclick="executeRun(${pid}, ${rid}, 'append'); closeModal();">Aggiungi Mancanti (allinea al nuovo golden dataset)</button>
-          <button class="btn-danger" style="width:100%" onclick="if(confirm('Vuoi davvero sovrascrivere tutto perdendo i vecchi risultati?')) { executeRun(${pid}, ${rid}, 'overwrite'); closeModal(); }">Sovrascrivi Tutto</button>
+          <button class="btn-primary" style="width:100%" onclick="executeRun(${pid}, ${rid}, 'resume'); closeModal();">Resume (esegui solo i pending)</button>
+          <button class="btn-secondary" style="width:100%" onclick="executeRun(${pid}, ${rid}, 'append'); closeModal();">Append (aggiungi nuovi dal dataset)</button>
+          <button class="btn-danger" style="width:100%" onclick="if(confirm('Vuoi davvero sovrascrivere tutto perdendo i vecchi risultati?')) { executeRun(${pid}, ${rid}, 'overwrite'); closeModal(); }">Overwrite (cancella e rifai tutto)</button>
         </div>
       `);
       return;
@@ -2611,9 +3060,31 @@ async function executeRun(pid, rid, overrideMode = null) {
   } catch (e) { toast("Failed to execute run", "error"); }
 }
 
-async function startEvaluation(pid, rid) {
+async function startEvaluation(pid, rid, overrideMode = null) {
+  if (!overrideMode) {
+    const runData = await API.getRun(pid, rid);
+    const hasEvals = runData.results.some(r => r.answer_correctness != null);
+    
+    if (hasEvals) {
+      openModal(`
+        <div class="modal-title">Re-Evaluate: Vuoi riprendere o sovrascrivere?</div>
+        <p style="font-size: 14px; margin-bottom: 20px;">Questa run ha già delle valutazioni. Cosa vuoi fare?</p>
+        <div class="btn-row" style="flex-direction: column; gap: 10px;">
+          <button class="btn-primary" style="width:100%" onclick="startEvaluation(${pid}, ${rid}, 'resume'); closeModal();">Resume (valuta i mancanti)</button>
+          <button class="btn-danger" style="width:100%" onclick="if(confirm('Vuoi davvero sovrascrivere tutte le valutazioni?')) { startEvaluation(${pid}, ${rid}, 'overwrite'); closeModal(); }">Overwrite (cancella e rivaluta tutto)</button>
+        </div>
+      `);
+      return;
+    }
+    overrideMode = 'resume';
+  }
+
   try {
-    await API.evaluateRun(pid, rid);
+    await fetch(`/api/projects/${pid}/runs/${rid}/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: overrideMode })
+    });
     toast("Evaluation started", "info");
     _startEvalPolling(pid, rid);
   } catch (e) { toast(e.message, "error"); }
@@ -2697,6 +3168,9 @@ async function openRunDetail(pid, rid) {
   const hasEvals = results.some(r => r.answer_correctness != null);
   const isRunning = run.status === "running";
   const isComplete = run.status === "completed";
+  
+  const askBtnText = results.some(r => r.status !== 'pending') ? "Re-Ask" : "Ask";
+  const evalBtnText = hasEvals ? "Re-Evaluate" : "Evaluate";
 
   wrap.innerHTML = `
     <div class="card">
@@ -2706,8 +3180,8 @@ async function openRunDetail(pid, rid) {
           <span style="margin-left:10px">${statusBadge(run.status)}</span>
         </div>
         <div class="btn-row">
-          ${isComplete ? `<button class="btn-secondary btn-sm" onclick="startEvaluation(${pid}, ${rid})">▶ Evaluate</button>` : ""}
-          ${!isRunning ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${rid})">▶ Execute</button>` : ""}
+          ${!isRunning ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${rid})">▶ ${askBtnText}</button>` : ""}
+          ${isComplete ? `<button class="btn-secondary btn-sm" onclick="startEvaluation(${pid}, ${rid})">▶ ${evalBtnText}</button>` : ""}
           <button class="btn-secondary btn-sm" onclick="exportRunData(${pid}, ${rid}, false)">Export</button>
           ${hasEvals ? `<button class="btn-secondary btn-sm" onclick="exportRunData(${pid}, ${rid}, true)">Export+Eval</button>` : ""}
         </div>
@@ -2774,27 +3248,21 @@ function _renderResultsTable(results, hasEvals) {
   return `<table class="data-table">
     <thead>
       <tr>
-        <th>#</th><th>Query</th><th>Status</th><th>Latency</th>
-        ${hasEvals ? "<th>Correct</th><th>Faith.</th><th>Rel.</th>" : ""}
-        <th></th>
+        <th>#</th><th>Query</th><th>Ask</th><th>Eval</th><th>Latency</th><th>Actions</th>
       </tr>
     </thead>
     <tbody>
       ${results.map((r, i) => `
         <tr>
           <td class="text-mono text-muted">${i + 1}</td>
-          <td class="col-query"><span class="truncate" style="max-width:260px">${esc(r.query)}</span></td>
-          <td>${statusBadge(r.status)}</td>
+          <td class="col-query"><span class="truncate" style="max-width:260px" title="${esc(r.query)}">${esc(r.query)}</span></td>
+          <td>${getIcon(r.status, 'ask')}</td>
+          <td>${getIcon(r.answer_correctness != null ? 'success' : 'pending', 'eval')}</td>
           <td class="text-mono">${r.latency_sec != null ? r.latency_sec.toFixed(2) + "s" : "—"}</td>
-          ${hasEvals ? `
-            <td>${scorePill(r.answer_correctness)}</td>
-            <td>${scorePill(r.faithfulness)}</td>
-            <td>${scorePill(r.answer_relevance)}</td>
-          ` : ""}
           <td><button class="btn-secondary btn-sm" onclick="toggleResultDetail(${r.id})">Detail</button></td>
         </tr>
         <tr id="detail-${r.id}" style="display:none">
-          <td colspan="${hasEvals ? 8 : 5}" style="padding:0">
+          <td colspan="6" style="padding:0">
             ${_renderResultDetail(r, hasEvals)}
           </td>
         </tr>
@@ -2805,29 +3273,51 @@ function _renderResultsTable(results, hasEvals) {
 
 function _renderResultDetail(r, hasEvals) {
   const contexts = Array.isArray(r.retrieved_contexts) ? r.retrieved_contexts : [];
+  
+  const getBarColor = (val) => {
+    if (val <= 40) return 'var(--red)';
+    if (val <= 75) return 'var(--yellow)';
+    return 'var(--green)';
+  };
+
+  const renderBar = (label, val) => {
+    if (val == null) return "";
+    const color = getBarColor(val);
+    return `
+      <div class="bar-row">
+        <div class="bar-label">${label}</div>
+        <div class="bar-track"><div class="bar-fill" style="width:${val}%; background:${color}"></div></div>
+        <div class="bar-val">${Math.round(val)}</div>
+      </div>
+    `;
+  };
+
   return `<div class="result-row-expanded">
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:12px">
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-bottom:16px">
       <div>
         <div class="label">Expected Answer</div>
-        <div class="value">${esc(r.expected_answer)}</div>
+        <div class="value" style="font-size:13px; line-height:1.5">${esc(r.expected_answer)}</div>
       </div>
       <div>
         <div class="label">Generated Answer</div>
-        <div class="value">${esc(r.generated_answer || "—")}</div>
+        <div class="value" style="font-size:13px; line-height:1.5">${esc(r.generated_answer || "—")}</div>
       </div>
     </div>
-    <div style="margin-bottom:10px">
-      <div class="label">Retrieved Contexts (${contexts.length})</div>
-      ${contexts.length ? contexts.map(c => `<div class="value" style="margin-top:4px;padding:6px 8px;background:var(--bg-3);border-radius:4px;font-size:11px">${esc(c)}</div>`).join("") : '<span class="text-muted">None</span>'}
+    
+    <div style="margin-top:16px; border-top: 1px solid var(--border); padding-top:12px">
+      <div class="label" style="margin-bottom:2px">Retrieved Contexts: ${contexts.length}</div>
+      <div class="text-muted" style="font-style:italic; font-size:11px">Per i dettagli dei contesti e raw data, usa l'Export JSON</div>
     </div>
+
     ${hasEvals && r.answer_correctness != null ? `
-      <div class="scores-row">
-        <span class="text-muted" style="font-size:11px">Scores:</span>
-        <span class="chip">correctness ${r.answer_correctness}</span>
-        <span class="chip">ctx_rel ${r.context_relevance}</span>
-        <span class="chip">faithful ${r.faithfulness}</span>
-        <span class="chip">ans_rel ${r.answer_relevance}</span>
-        <span class="chip">model: ${esc(r.evaluator_model || "—")}</span>
+      <div class="eval-bars-grid">
+        ${renderBar("Correctness", r.answer_correctness)}
+        ${renderBar("Ctx Relevance", r.context_relevance)}
+        ${renderBar("Faithfulness", r.faithfulness)}
+        ${renderBar("Ans Relevance", r.answer_relevance)}
+      </div>
+      <div style="margin-top:8px; font-size:10px; color:var(--text-3); font-family:var(--mono);">
+        Evaluated by: ${esc(r.evaluator_model || "—")}
       </div>` : ""}
   </div>`;
 }
@@ -2843,7 +3333,12 @@ async function exportRunData(pid, rid, withEval) {
   downloadJson(data, `run_${rid}${withEval ? "_evaluated" : ""}.json`);
 }
 
-> FILE: app/static/js/views/settings.js
+
+--- END OF FILE: app/static/js/views/runs.js ---
+----------------------------------------
+
+--- START OF FILE: app/static/js/views/settings.js ---
+
 /* Settings view */
 
 async function renderSettingsView() {
@@ -3017,7 +3512,12 @@ async function saveSettings() {
   }
 }
 
-> FILE: app/static/css/main.css
+
+--- END OF FILE: app/static/js/views/settings.js ---
+----------------------------------------
+
+--- START OF FILE: app/static/css/main.css ---
+
 /* ── Variables ──────────────────────────────────────────────────────────────── */
 :root {
   --bg: #0e0f11;
@@ -3632,7 +4132,32 @@ select.form-control { cursor: pointer; }
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--border-light); }
 
-> FILE: doc/RagTester-full.md
+/* ── Nuova UI Evaluate ──────────────────────────────────────────────────────── */
+.status-icon { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; }
+.status-icon svg { width: 14px; height: 14px; }
+.status-icon.success { background: var(--green-dim); color: var(--green); }
+.status-icon.pending { background: var(--bg-3); color: var(--text-3); }
+.status-icon.error { background: var(--red-dim); color: var(--red); }
+.status-icon.running { background: var(--accent-dim); color: var(--accent); animation: pulse 1.5s infinite; }
+
+.eval-bars-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--border); }
+.bar-row { display: flex; align-items: center; gap: 10px; font-size: 11px; font-family: var(--mono); }
+.bar-label { width: 90px; color: var(--text-3); }
+.bar-track { flex: 1; height: 6px; background: var(--bg-3); border-radius: 3px; overflow: hidden; }
+.bar-fill { height: 100%; border-radius: 3px; }
+.bar-val { width: 24px; text-align: right; color: var(--text); }
+
+@keyframes pulse {
+  0% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.15); opacity: 0.7; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+--- END OF FILE: app/static/css/main.css ---
+----------------------------------------
+
+--- START OF FILE: doc/RagTester-full.md ---
+
 # Project Context: RagTester
 
 ================================================================================
@@ -7425,7 +7950,12 @@ select.form-control { cursor: pointer; }
 ----------------------------------------
 
 
-> FILE: doc/RagTester-light.md
+
+--- END OF FILE: doc/RagTester-full.md ---
+----------------------------------------
+
+--- START OF FILE: doc/RagTester-light.md ---
+
 # Project Context: RagTester
 
 > **[LIGHT MODE]** Questo file è stato generato in modalità risparmio token: vengono incluse solo le firme dei metodi/funzioni e i commenti iniziali dei file. Il corpo del codice è omesso. Se hai bisogno di approfondire un file, una classe o un metodo specifico, chiedi all'utente di fornire la porzione di codice completa.
@@ -7866,53 +8396,192 @@ T: run_results(id:INTEGER[PK], run_id:INTEGER[NN], golden_item_id:INTEGER, categ
 T: evaluations(id:INTEGER[PK], result_id:INTEGER[NN], evaluator_model:TEXT[NN], answer_correctness:INTEGER, context_relevance:INTEGER, faithfulness:INTEGER, answer_relevance:INTEGER, evaluated_at:TEXT[NN]) | FK: result_id→run_results.id
 T: settings(key:TEXT[PK], value:TEXT[NN], updated_at:TEXT[NN])
 
-> FILE: doc/patch.md
-Il backend che abbiamo implementato nello step precedente è **già in grado** di gestire la riesecuzione, l'aggiunta o la sovrascrittura su run già completate. Il problema è puramente di frontend: l'interfaccia attuale nasconde il bottone "Run" / "Execute" appena la run passa allo stato "completed". 
 
-Dobbiamo semplicemente sbloccare quei bottoni in modo che appaiano sempre (a meno che la run non stia attivamente girando).
+--- END OF FILE: doc/RagTester-light.md ---
+----------------------------------------
 
-Ecco le due modifiche al file **`app/static/js/views/runs.js`**:
+--- START OF FILE: doc/guidelines.md ---
 
-### Modifica 1: Sbloccare il bottone nella lista delle run
-Cerca la funzione `refreshRunsList`. Trova questa riga (circa a metà del map della tabella):
+# 🧭 RagTester — AI Agent Developer Guidelines
 
-```javascript
-// TROVA:
-${r.status === "pending" ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${r.id})">Run</button>` : ""}
+Questo documento contiene le regole architetturali e stilistiche del progetto RagTester. **Tutti gli AI Agent devono leggere e rispettare rigorosamente queste linee guida** prima di proporre o scrivere codice.
+
+## 1. Stack Tecnologico & Architettura
+- **Backend:** Python + Flask. Pattern a Blueprint (es. `app/routes/`).
+- **Database:** SQLite3 puro. **Nessun ORM** (NO SQLAlchemy). Utilizziamo query SQL grezze e un context manager custom (`get_db()`). Lo schema si trova in fondo a `app/database.py`.
+- **Frontend:** Vanilla JavaScript (ES6+), Vanilla CSS. **Nessun framework frontend** (NO React, Vue, Svelte, TailwindCSS). È un'architettura SPA (Single Page Application) gestita tramite manipolazione diretta del DOM.
+- **Dipendenze:** Zero-dependency policy per il frontend. Nessun `npm install` o build step.
+
+## 2. UI/UX & Stili CSS
+Il progetto ha un tema scuro predefinito. L'Agent NON deve inventare nuovi colori esadecimali, ma **deve sempre usare le variabili CSS** definite in `main.css`:
+- Sfondi: `var(--bg)`, `var(--bg-1)`, `var(--bg-2)`, `var(--bg-3)`
+- Testi: `var(--text)`, `var(--text-2)`, `var(--text-3)`
+- Colori semantici: `var(--accent)`, `var(--green)`, `var(--red)`, `var(--yellow)`
+- Tipografia: `var(--sans)` per il testo normale, `var(--mono)` per dati tecnici, ID, o metriche.
+- Componenti riutilizzabili: Usa le classi `.card`, `.btn-primary`, `.btn-secondary`, `.btn-danger`, `.data-table`, `.chip`.
+
+## 3. Gestione Icone (Lucide Icons)
+Il pacchetto ufficiale del progetto è **Lucide Icons**, ma **non deve mai essere importato tramite CDN o librerie esterne**.
+- **Regola:** Le icone devono essere inserite come **SVG inline puri** (stringhe HTML) all'interno di helper JavaScript.
+- Esempio corretto:
+  ```javascript
+  function getIconCheck() {
+      return `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
+  }
+  ```
+
+## 4. Componenti di Sistema (Modali e Toast)
+L'Agent non deve creare codice per modali o alert personalizzati. Devono essere usate le funzioni globali presenti in `app/static/js/ui.js`:
+- Notifiche: `toast("Messaggio", "success" | "error" | "info")`
+- Modali: `openModal('<html string>')` e `closeModal()`
+
+## 5. Chiamate API (Frontend)
+Non usare `fetch()` direttamente nei file di view (es. `runs.js`, `dataset.js`). Aggiungere sempre i metodi al wrapper globale in `app/static/js/api.js`.
+
+## 6. Gestione LLM (Backend)
+- RagTester supporta più provider (Ollama, Gemini).
+- Non inizializzare mai client LLM diretti. Utilizza sempre la factory `get_llm_client(settings, role)` da `app/services/llm_client.py`.
+- Quando chiedi JSON a un LLM, utilizza sempre logiche robuste di estrazione tramite Regex (es. rimozione dei backtick Markdown ` ```json `), come presente in `_extract_json_array()`.
+
+## 7. Formato delle Patch (Istruzioni per l'AI)
+- Quando ti viene richiesto di modificare il codice, **non riscrivere l'intero file** a meno che non sia strettamente necessario (risparmia token).
+- Fornisci blocchi di codice specificando chiaramente in quale file incollarli e quale funzione/riga sostituire.
+
+## 8. Formato Export (JSON Compatibility)
+Il formato di export JSON del sistema (`exporter.py`) deve essere trattato come una API pubblica ed essere strettamente retrocompatibile con gli script di legacy evaluation.
+- La radice del JSON deve contenere esattamente due chiavi: `"run_metadata"` e `"results"`.
+- `"run_metadata"` deve sempre includere il dizionario `"hardware_info"` autocompilato.
+- L'array `"results"` contiene l'output del RAG.
+- **Importante:** Le metriche di valutazione non devono MAI essere esportate come un array separato. Devono essere sempre nidificate all'interno del singolo oggetto risultato sotto la chiave `"evaluation": { ... }`.
+
+
+--- END OF FILE: doc/guidelines.md ---
+----------------------------------------
+
+--- START OF FILE: doc/patch.md ---
+
+# TASK: Fix Export JSON Format (Hardware Info)
+
+## Obiettivo
+Popolare l'oggetto `hardware_info` nell'esportazione JSON usando la libreria standard di Python, senza aggiungere dipendenze esterne.
+
+### 1. `app/services/exporter.py`
+Aggiungi le seguenti importazioni in cima al file, subito sotto `import json`:
+```python
+import os
+import platform
+import subprocess
+import re
 ```
 
-Sostituiscila in modo che il bottone appaia sempre se non è in esecuzione:
-```javascript
-// SOSTITUISCI CON:
-${r.status !== "running" ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${r.id})">Run</button>` : ""}
+Aggiungi questa funzione helper subito prima di `def export_run_json`:
+```python
+def _get_hardware_info() -> dict:
+    info = {
+        "os": platform.system(),
+        "kernel": platform.release(),
+        "cpu_model": platform.processor() or "Unknown",
+        "cpu_cores": os.cpu_count() or "Unknown",
+        "ram_total": "Unknown",
+        "gpu_model": "Unknown",
+        "gpu_driver": "Unknown",
+        "gpu_vram": "Unknown",
+        "cuda_version": "Unknown"
+    }
+
+    if platform.system() == "Linux":
+        try:
+            with open("/etc/os-release") as f:
+                lines = dict(l.strip().split("=", 1) for l in f if "=" in l)
+                if "PRETTY_NAME" in lines:
+                    info["os"] = lines["PRETTY_NAME"].strip('"')
+            with open("/proc/meminfo") as f:
+                for line in f:
+                    if line.startswith("MemTotal:"):
+                        kb = int(line.split()[1])
+                        info["ram_total"] = f"{kb // 1024 // 1024}Gi"
+                        break
+            with open("/proc/cpuinfo") as f:
+                for line in f:
+                    if line.startswith("model name"):
+                        info["cpu_model"] = line.split(":", 1)[1].strip()
+                        break
+        except Exception:
+            pass
+
+    # Try to fetch NVIDIA GPU data
+    try:
+        smi = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=name,driver_version,memory.total", "--format=csv,noheader"],
+            text=True, timeout=2
+        ).strip().split(', ')
+        info["gpu_model"], info["gpu_driver"], info["gpu_vram"] = smi[0], smi[1], smi[2]
+        
+        smi_full = subprocess.check_output(["nvidia-smi"], text=True, timeout=2)
+        match = re.search(r"CUDA Version:\s*([\d\.]+)", smi_full)
+        if match:
+            info["cuda_version"] = match.group(1)
+    except Exception:
+        pass
+
+    return info
 ```
 
-### Modifica 2: Sbloccare il bottone nel dettaglio della run
-Cerca la funzione `openRunDetail`. Trova la definizione della variabile `isRunning` e l'HTML del bottone:
-
-```javascript
-// TROVA:
-  const isRunning = ["pending", "running"].includes(run.status);
-  const isComplete = run.status === "completed";
-  
-  // ... (poco sotto nell'HTML) ...
-  ${isRunning ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${rid})">▶ Execute</button>` : ""}
+Sostituisci la definizione della variabile `metadata` all'interno di `export_run_json` con:
+```python
+    metadata = {
+        "timestamp": run_dict.get("started_at") or run_dict.get("created_at"),
+        "rag_model": run_dict.get("rag_model", ""),
+        "embedding_model": run_dict.get("embedding_model", ""),
+        "retriever_config": {"top_k": run_dict.get("top_k", 8)},
+        "evaluator_model": None,
+        "hardware_info": _get_hardware_info(),
+    }
 ```
 
-Cambia la logica per mostrare il bottone in qualsiasi stato diverso da "running":
-```javascript
-// SOSTITUISCI IL BLOCCO CON:
-  const isRunning = run.status === "running";
-  const isComplete = run.status === "completed";
-  
-  // ... (poco sotto nell'HTML, aggiorna la riga del bottone Execute) ...
-  ${!isRunning ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${rid})">▶ Execute</button>` : ""}
-```
 
-**Fatto.** Ora potrai cliccare "Run" anche sulle run già completate o in errore. Cliccandolo si aprirà la modale inserita nello step precedente, permettendoti di scegliere se fare *Resume* (ignora i completati, fa solo i pending/falliti), *Append* (aggiunge le nuove domande del dataset) o *Overwrite* (cancella i vecchi risultati e rifà tutto).
 
-2
-> FILE: doc/tree_structure.md
+--- END OF FILE: doc/patch.md ---
+----------------------------------------
+
+--- START OF FILE: doc/todos.md ---
+
+# ToDos
+- Fare in modo che nella schermata "runs", per ogni test run si controlli se tutte le domande del golden dataset sono state già fatte al rag. in caso contrario mostrare uno stato diverso da "completed" nella card della run, facendo capire che non tutte le domande sono state poste al rag.
+
+---
+
+### 1. Dashboard di Comparazione (Analisi Comparativa)
+Il cuore scientifico non è la singola esecuzione, ma il confronto.
+* **Obiettivo:** Creare una tab "Compare" per confrontare due o più Run (es. *Llama 3 vs Mistral* o *Top-K=3 vs Top-K=10*).
+* **Output:** Generazione automatica di **Radar Charts** per le metriche e tabelle di **Win Rate** (Modello A vs Modello B). È il materiale visivo fondamentale per i risultati della tesi.
+
+### 2. Red Teaming & Security (Il "Gancio" Pubblicazione)
+La sicurezza dei RAG è un tema caldissimo e meno inflazionato della semplice accuratezza.
+* **Obiettivo:** Inserire test per **Prompt Injection** (istruzioni malevole nella query) e **Context Poisoning** (dati corrotti nel database).
+* **Valore:** Trasforma il tool in un framework di *Security Assessment*, aumentando drasticamente le chance di pubblicazione in ambito IEEE/ACM.
+
+### 3. Meta-Evaluation (Validazione del Giudice)
+Devi dimostrare scientificamente che il tuo "LLM-as-a-judge" è affidabile.
+* **Obiettivo:** Implementare una modalità **Human-in-the-loop** dove l'utente valida o corregge il voto dell'IA.
+* **Metrica:** Calcolare il **Coefficiente Kappa di Cohen** per misurare l'allineamento tra umano e IA. Senza questo dato, la metodologia della tesi è attaccabile.
+
+### 4. Green AI & Efficienza Ingegneristica
+Aggiungi una dimensione di sostenibilità e costi all'analisi.
+* **Obiettivo:** Sfruttare i dati hardware per calcolare il **consumo energetico (Watt/ora)** e il **costo per 1k token**.
+* **Analisi:** Studiare il trade-off: *"Vale la pena consumare il 400% di energia in più per un incremento di accuratezza del 5%?"*
+
+### 5. RAG Multi-Turn (Sessioni Conversazionali)
+Passa dal test a domanda singola alla valutazione della memoria.
+* **Obiettivo:** Testare la capacità del sistema di gestire **coreferenze** (es. "Chi è il suo CEO?" riferito a un'azienda citata prima).
+* **Valore:** Analizzare la degradazione del contesto nel tempo, un aspetto critico nei chatbot reali spesso ignorato dai benchmark standard.
+
+
+--- END OF FILE: doc/todos.md ---
+----------------------------------------
+
+--- START OF FILE: doc/tree_structure.md ---
+
  Ora creo una struttura ad albero navigabile ottimizzata per agenti LLM, basata sulle best practices trovate:
 Ho creato la struttura ad albero navigabile per agenti LLM. Ecco il contenuto completo:
 
@@ -8239,7 +8908,12 @@ La struttura segue le best practices per l'indicizzazione di codebase per agenti
 - **Flussi dati** che mostrano le dipendenze tra componenti
 - **Quick Reference** per modifiche comuni
 - **Ricerca semantica** per concetti trasversali
-> FILE: doc/where2find.md
+
+--- END OF FILE: doc/tree_structure.md ---
+----------------------------------------
+
+--- START OF FILE: doc/where2find.md ---
+
 Per orientarsi rapidamente nella codebase di **RagTester** e sapere esattamente dove intervenire per modificare una specifica funzionalità o interfaccia, è utile suddividere il sistema nelle sue componenti principali: **Frontend (UI)**, **API Client**, **Backend (Routes)** e **Logica di Business (Services)**.
 
 Di seguito una tabella dettagliata che mappa ogni parte del software ai relativi file:
@@ -8281,12 +8955,17 @@ Di seguito una tabella dettagliata che mappa ogni parte del software ai relativi
 
 *   **Modificare come il sistema legge i PDF:**
     *   Intervieni sulla funzione `_parse_pdf` in `app/services/doc_parser.py`.
-> FILE: 🗄️ data/rag_tester.db
+
+--- END OF FILE: doc/where2find.md ---
+----------------------------------------
+
+--- START OF FILE: 🗄️ data/rag_tester.db ---
+
 # Database: rag_tester.db
 ## Overview
-- Total Tables: 8
-- Total Rows: 26
-- File Size: 65,536 bytes (64.00 KB)
+- Total Tables: 9
+- Total Rows: 40
+- File Size: 90,112 bytes (88.00 KB)
 
 ## Schema Details
 
@@ -8343,7 +9022,7 @@ Di seguito una tabella dettagliata che mappa ogni parte del software ai relativi
 ---
 
 ### Table: `golden_items`
-- Rows: 4
+- Rows: 7
 
 #### Columns:
 | Column | Type | Nullable | Default | PK |
@@ -8388,7 +9067,7 @@ Di seguito una tabella dettagliata che mappa ogni parte del software ai relativi
 ---
 
 ### Table: `run_results`
-- Rows: 4
+- Rows: 7
 
 #### Columns:
 | Column | Type | Nullable | Default | PK |
@@ -8414,7 +9093,7 @@ Di seguito una tabella dettagliata che mappa ogni parte del software ai relativi
 ---
 
 ### Table: `evaluations`
-- Rows: 3
+- Rows: 7
 
 #### Columns:
 | Column | Type | Nullable | Default | PK |
@@ -8450,4 +9129,24 @@ Di seguito una tabella dettagliata che mappa ogni parte del software ai relativi
 - UNIQUE `sqlite_autoindex_settings_1` on (`key`)
 
 ---
+
+### Table: `question_categories`
+- Rows: 4
+
+#### Columns:
+| Column | Type | Nullable | Default | PK |
+|--------|------|----------|---------|-----|
+| `name` | TEXT | ✓ | - | ✓ |
+| `description` | TEXT | NOT NULL | - |  |
+| `prompt_template` | TEXT | NOT NULL | - |  |
+| `is_builtin` | INTEGER | ✓ | 0 |  |
+
+#### Indexes:
+- UNIQUE `sqlite_autoindex_question_categories_1` on (`name`)
+
+---
+
+
+--- END OF FILE: data/rag_tester.db ---
+----------------------------------------
 

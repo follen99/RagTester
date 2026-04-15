@@ -43,10 +43,12 @@ async function openProject(pid) {
       <div class="tab-bar">
         <button class="tab-btn active" data-tab="dataset" onclick="switchTab('dataset', ${pid})">Dataset</button>
         <button class="tab-btn" data-tab="runs" onclick="switchTab('runs', ${pid})">Runs</button>
+        <button class="tab-btn" data-tab="compare" onclick="switchTab('compare', ${pid})">Compare</button>
       </div>
     </div>
     <div id="tab-dataset" class="tab-content active"></div>
     <div id="tab-runs" class="tab-content"></div>
+    <div id="tab-compare" class="tab-content"></div>
   `;
 
   await renderDatasetTab(pid);
@@ -59,6 +61,7 @@ async function switchTab(tabName, pid) {
 
   if (tabName === "dataset") await renderDatasetTab(pid);
   if (tabName === "runs") await renderRunsTab(pid);
+  if (tabName === "compare") await renderCompareTab(pid);
 }
 
 // ── Edit project modal ────────────────────────────────────────────────────────
