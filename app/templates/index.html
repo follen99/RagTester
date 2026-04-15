@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RAG Tester</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/main.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Sidebar -->
+    <aside id="sidebar">
+      <div class="sidebar-header">
+        <div class="logo">
+          <span class="logo-icon">◈</span>
+          <span class="logo-text">RAG<b>tester</b></span>
+        </div>
+        <button id="btn-new-project" class="btn-icon" title="New project">+</button>
+      </div>
+
+      <nav id="project-list">
+        <div class="nav-empty">No projects yet</div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button id="btn-settings" class="btn-text">⚙ Settings</button>
+      </div>
+    </aside>
+
+    <!-- Main content area -->
+    <main id="main">
+      <div id="view-welcome" class="view active">
+        <div class="welcome-content">
+          <span class="welcome-icon">◈</span>
+          <h1>RAG Tester</h1>
+          <p>Select a project or create a new one to begin.</p>
+          <button class="btn-primary" onclick="openNewProjectModal()">New Project</button>
+        </div>
+      </div>
+
+      <div id="view-project" class="view"></div>
+      <div id="view-settings" class="view"></div>
+    </main>
+  </div>
+
+  <!-- Modals container -->
+  <div id="modal-overlay" class="hidden">
+    <div id="modal-box">
+      <button id="modal-close" onclick="closeModal()">✕</button>
+      <div id="modal-content"></div>
+    </div>
+  </div>
+
+  <div id="toast-container"></div>
+
+  <script src="/static/js/api.js"></script>
+  <script src="/static/js/ui.js"></script>
+  <script src="/static/js/views/projects.js"></script>
+  <script src="/static/js/views/dataset.js"></script>
+  <script src="/static/js/views/runs.js"></script>
+  <script src="/static/js/views/settings.js"></script>
+  <script src="/static/js/app.js"></script>
+</body>
+</html>

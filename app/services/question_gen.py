@@ -1,0 +1,106 @@
+"""
+Generates question/answer pairs from document content using an LLM.
+Returns a list of dicts: {query, expected_answer, source_file, category}.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+
+from .llm_client import get_llm_client
+
+logger = logging.getLogger(__name__)
+
+_GENERATION_PROMPT = """Sei un esperto nella creazione di dataset di valutazione per sistemi RAG.
+
+Dato il seguente testo estratto dal documento "{source_file}", genera esattamente {n} domande e risposte.
+
+Le domande devono:
+- Essere specifiche e basate sul contenuto del testo
+- Avere una risposta verificabile nel testo
+- Variare in complessità (fattuali, inferenziali, comparative)
+- Essere scritte nella stessa lingua del testo
+
+Rispondi SOLO con un array JSON valido, nessun testo prima o dopo:
+[
+  {{
+    "query": "...",
+    "expected_answer": "...",
+    "category": "standard"
+  }}
+]
+
+TESTO:
+{text}
+"""
+
+
+def _extract_json_array(text: str) -> list[dict]:
+    """Extract first JSON array from LLM output."""
+    text = text.strip()
+    # Strip markdown code fences if present
+    text = re.sub(r"^```(?:json)?\s*", "", text)
+    text = re.sub(r"\s*```$", "", text)
+    match = re.search(r"\[.*\]", text, re.DOTALL)
+    if not match:
+        return []
+    try:
+        return json.loads(match.group())
+    except json.JSONDecodeError as exc:
+        logger.warning("JSON parse error in question generation: %s", exc)
+        return []
+
+
+def generate_questions_from_document(
+    content: str,
+    source_file: str,
+    settings: dict[str, str],
+    n_questions: int = 5,
+) -> list[dict]:
+    """
+    Generate n_questions QA pairs from document content.
+    Returns list of {query, expected_answer, source_file, category}.
+    """
+    # Chunk if document is very long (keep first ~3000 words for context)
+    words = content.split()
+    if len(words) > 3000:
+        content = " ".join(words[:3000])
+        logger.info("Document truncated to 3000 words for question generation")
+
+    client = get_llm_client(settings, role="question_gen")
+    prompt = _GENERATION_PROMPT.format(
+        source_file=source_file,
+        n=n_questions,
+        text=content,
+    )
+
+    try:
+        raw = client.generate(prompt, temperature=0.7)
+        items = _extract_json_array(raw)
+    except Exception as exc:
+        logger.error("LLM call failed during question generation: %s", exc)
+        raise RuntimeError(f"LLM call failed during question generation: {exc}") from exc
+
+    results = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        query = item.get("query", "").strip()
+        answer = item.get("expected_answer", "").strip()
+        if query and answer:
+            results.append({
+                "query": query,
+                "expected_answer": answer,
+                "source_file": source_file,
+                "category": item.get("category", "standard"),
+            })
+
+    if not results:
+        raise ValueError(
+            f"No valid questions generated for '{source_file}'. "
+            "The model response was empty or not a valid JSON array with query/expected_answer fields."
+        )
+
+    logger.info("Generated %d questions from %s", len(results), source_file)
+    return results

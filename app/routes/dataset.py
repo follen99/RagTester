@@ -1,0 +1,208 @@
+from __future__ import annotations
+
+import threading
+from uuid import uuid4
+
+from flask import Blueprint, jsonify, request, current_app
+
+from ..database import get_db
+from ..services.doc_parser import parse_document, SUPPORTED_EXTENSIONS
+from ..services.question_gen import generate_questions_from_document
+from ..services.exporter import export_golden_dataset_json
+
+bp = Blueprint("dataset", __name__, url_prefix="/api/projects/<int:project_id>/dataset")
+
+
+def _get_settings() -> dict[str, str]:
+    with get_db() as conn:
+        rows = conn.execute("SELECT key, value FROM settings").fetchall()
+    return {r["key"]: r["value"] for r in rows}
+
+
+# ── Golden items ────────────────────────────────────────────────────────────
+
+@bp.get("/")
+def list_items(project_id: int):
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM golden_items WHERE project_id = ? ORDER BY id",
+            (project_id,),
+        ).fetchall()
+    return jsonify([dict(r) for r in rows])
+
+
+@bp.post("/")
+def create_item(project_id: int):
+    data = request.json
+    query = (data.get("query") or "").strip()
+    expected = (data.get("expected_answer") or "").strip()
+    if not query or not expected:
+        return jsonify({"error": "query and expected_answer are required"}), 400
+
+    with get_db() as conn:
+        cur = conn.execute(
+            """INSERT INTO golden_items (project_id, query, expected_answer, source_file, category)
+               VALUES (?, ?, ?, ?, ?)""",
+            (project_id, query, expected, data.get("source_file", ""), data.get("category", "standard")),
+        )
+    return jsonify({"id": cur.lastrowid}), 201
+
+
+@bp.put("/items/<int:item_id>")
+def update_item(project_id: int, item_id: int):
+    data = request.json
+    with get_db() as conn:
+        conn.execute(
+            """UPDATE golden_items SET query = ?, expected_answer = ?, source_file = ?,
+               category = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
+               WHERE id = ? AND project_id = ?""",
+            (
+                data.get("query"),
+                data.get("expected_answer"),
+                data.get("source_file", ""),
+                data.get("category", "standard"),
+                item_id,
+                project_id,
+            ),
+        )
+    return jsonify({"ok": True})
+
+
+@bp.delete("/items/<int:item_id>")
+def delete_item(project_id: int, item_id: int):
+    with get_db() as conn:
+        conn.execute(
+            "DELETE FROM golden_items WHERE id = ? AND project_id = ?",
+            (item_id, project_id),
+        )
+    return jsonify({"ok": True})
+
+
+# ── Documents ────────────────────────────────────────────────────────────────
+
+@bp.get("/documents")
+def list_documents(project_id: int):
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT id, filename, created_at FROM documents WHERE project_id = ? ORDER BY id",
+            (project_id,),
+        ).fetchall()
+    return jsonify([dict(r) for r in rows])
+
+
+@bp.post("/documents")
+def upload_document(project_id: int):
+    if "file" not in request.files:
+        return jsonify({"error": "No file provided"}), 400
+
+    file = request.files["file"]
+    filename = file.filename or "unknown"
+    ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if ext not in SUPPORTED_EXTENSIONS:
+        return jsonify({
+            "error": f"Unsupported file type. Supported: {', '.join(SUPPORTED_EXTENSIONS)}"
+        }), 400
+
+    raw = file.read()
+    content = parse_document(filename, raw)
+
+    with get_db() as conn:
+        cur = conn.execute(
+            "INSERT INTO documents (project_id, filename, content) VALUES (?, ?, ?)",
+            (project_id, filename, content),
+        )
+        doc_id = cur.lastrowid
+
+    return jsonify({"id": doc_id, "filename": filename}), 201
+
+
+@bp.delete("/documents/<int:doc_id>")
+def delete_document(project_id: int, doc_id: int):
+    with get_db() as conn:
+        conn.execute(
+            "DELETE FROM documents WHERE id = ? AND project_id = ?",
+            (doc_id, project_id),
+        )
+    return jsonify({"ok": True})
+
+
+# ── Question generation ───────────────────────────────────────────────────────
+
+# Simple in-memory job tracker (per process)
+_gen_jobs: dict[str, dict] = {}
+
+
+@bp.post("/generate")
+def generate_questions(project_id: int):
+    data = request.json or {}
+    doc_id = data.get("doc_id")
+    n_questions = int(data.get("n_questions", 5))
+    doc_scope = doc_id if doc_id is not None else "all"
+    job_key = f"{project_id}_{doc_scope}_{uuid4().hex[:8]}"
+
+    with get_db() as conn:
+        if doc_id:
+            doc = conn.execute(
+                "SELECT * FROM documents WHERE id = ? AND project_id = ?",
+                (doc_id, project_id),
+            ).fetchone()
+            docs = [doc] if doc else []
+        else:
+            docs = conn.execute(
+                "SELECT * FROM documents WHERE project_id = ?",
+                (project_id,),
+            ).fetchall()
+
+    if not docs:
+        return jsonify({"error": "No documents found"}), 404
+
+    settings = _get_settings()
+    _gen_jobs[job_key] = {"status": "running", "added": 0, "error": None}
+
+    def _run():
+        total_added = 0
+        try:
+            for doc in docs:
+                items = generate_questions_from_document(
+                    content=doc["content"],
+                    source_file=doc["filename"],
+                    settings=settings,
+                    n_questions=n_questions,
+                )
+                with get_db() as conn:
+                    for item in items:
+                        conn.execute(
+                            """INSERT INTO golden_items
+                               (project_id, query, expected_answer, source_file, category)
+                               VALUES (?, ?, ?, ?, ?)""",
+                            (
+                                project_id,
+                                item["query"],
+                                item["expected_answer"],
+                                item["source_file"],
+                                item["category"],
+                            ),
+                        )
+                        total_added += 1
+            _gen_jobs[job_key] = {"status": "done", "added": total_added, "error": None}
+        except Exception as exc:
+            _gen_jobs[job_key] = {"status": "error", "added": total_added, "error": str(exc)}
+
+    threading.Thread(target=_run, daemon=True).start()
+    return jsonify({"job_key": job_key, "status": "running"}), 202
+
+
+@bp.get("/generate/status/<path:job_key>")
+def generation_status(project_id: int, job_key: str):
+    job = _gen_jobs.get(job_key)
+    if not job:
+        return jsonify({"status": "unknown", "error": "Job not found or expired"}), 404
+    return jsonify(job)
+
+
+# ── Export ────────────────────────────────────────────────────────────────────
+
+@bp.get("/export")
+def export_dataset(project_id: int):
+    data = export_golden_dataset_json(project_id)
+    return jsonify(data)
