@@ -1,0 +1,37 @@
+╭──────────────── DeepBase v1.7.0 ────────────────╮
+│ DeepBase — Consolidate project context for LLMs │
+│                                                 │
+│ Usage: deepbase [OPTIONS] [TARGET]              │
+│                                                 │
+│ Arguments:                                      │
+│   TARGET  The file or directory to scan         │
+│                                                 │
+╰─────────────────────────────────────────────────╯
+╭─ Options ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│   -v, --version                Show version and exit                                                                                                            │
+│   -o, --output         TEXT    Output file                                                                                                                      │
+│   -V, --verbose                Show detailed output                                                                                                             │
+│   -a, --all                    Include full content of ALL files                                                                                                │
+│   -l, --light                  Token-saving mode (signatures only)                                                                                              │
+│   -f, --focus          TEXT    Pattern to focus on (repeatable)                                                                                                 │
+│   -ff, --focus-file    TEXT    Path to focus patterns file                                                                                                      │
+│   -h, --help                   Show this message and exit                                                                                                       │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Configuration (.deepbase.toml) ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ Create a .deepbase.toml in your project root:                                                                                                                   │
+│                                                                                                                                                                 │
+│ # Ignore additional directories (names or relative paths)                                                                                                       │
+│ ignore_dirs = ["my_assets", "app/templates", "experimental"]                                                                                                    │
+│                                                                                                                                                                 │
+│ # Ignore specific files (names, wildcards, or relative paths)                                                                                                   │
+│ ignore_files = ["*.log", "secrets.env", "app/config/local.env"]                                                                                                 │
+│                                                                                                                                                                 │
+│ # Add extra file extensions                                                                                                                                     │
+│ significant_extensions = [".cfg", "Makefile", ".tsx"]                                                                                                           │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Links ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│   Documentation:    https://follen99.github.io/DeepBase/                                                                                                        │
+│   Repository:       https://github.com/follen99/DeepBase                                                                                                        │
+│   Issues:           https://github.com/follen99/DeepBase/issues                                                                                                 │
+│   PyPI:             https://pypi.org/project/deepbase/                                                                                                          │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯

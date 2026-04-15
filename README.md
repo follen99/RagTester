@@ -1,6 +1,7 @@
 # RAG Tester
 
 Framework web per testare sistemi RAG in modo metodologico e riproducibile.
+![architettura](/doc/architettura.png)
 
 ## Setup
 
