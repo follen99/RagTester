@@ -16,6 +16,10 @@ _GENERATION_PROMPT = """Sei un esperto nella creazione di dataset di valutazione
 
 Dato il seguente testo estratto dal documento "{source_file}", genera esattamente {n} domande e risposte.
 
+{category_prompt}
+
+{existing_queries_text}
+
 Le domande devono:
 - Essere specifiche e basate sul contenuto del testo
 - Avere una risposta verificabile nel testo
@@ -27,7 +31,7 @@ Rispondi SOLO con un array JSON valido, nessun testo prima o dopo:
   {{
     "query": "...",
     "expected_answer": "...",
-    "category": "standard"
+    "category": "{category_name}"
   }}
 ]
 
@@ -57,6 +61,9 @@ def generate_questions_from_document(
     source_file: str,
     settings: dict[str, str],
     n_questions: int = 5,
+    category_name: str = "standard",
+    category_prompt: str = "Genera domande fattuali e dirette sulle informazioni principali del testo.",
+    existing_queries: list[str] = [],
 ) -> list[dict]:
     """
     Generate n_questions QA pairs from document content.
@@ -69,10 +76,22 @@ def generate_questions_from_document(
         logger.info("Document truncated to 3000 words for question generation")
 
     client = get_llm_client(settings, role="question_gen")
+
+    existing_queries_text = ""
+    if existing_queries:
+        truncated = [q[:80] + "..." if len(q) > 80 else q for q in existing_queries]
+        existing_queries_text = (
+            "Per evitare di ripetere argomenti, NON generare domande simili a queste già presenti nel dataset:\n- " 
+            + "\n- ".join(truncated)
+        )
+
     prompt = _GENERATION_PROMPT.format(
         source_file=source_file,
         n=n_questions,
         text=content,
+        category_prompt=category_prompt,
+        category_name=category_name,
+        existing_queries_text=existing_queries_text,
     )
 
     try:

@@ -61,4 +61,10 @@ const API = {
   saveSettings:   (data) => API.put("/api/settings/", data),
   ollamaModels:   () => API.get("/api/settings/ollama/models"),
   ollamaStatus:   () => API.get("/api/settings/ollama/status"),
+
+  // Categories
+  getCategories:  () => API.get("/api/settings/categories"),
+  createCategory: (data) => API.post("/api/settings/categories", data),
+  updateCategory: (name, data) => API.put(`/api/settings/categories/${name}`, data),
+  deleteCategory: (name) => API.delete(`/api/settings/categories/${name}`),
 };

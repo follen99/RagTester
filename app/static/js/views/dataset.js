@@ -27,12 +27,17 @@ async function renderDatasetTab(pid) {
           <span class="panel-title">Auto-generate Questions</span>
         </div>
         <div class="btn-row" style="margin-bottom:12px">
-          <select id="gen-doc-select" class="form-control" style="max-width:280px">
+          <select id="gen-doc-select" class="form-control" style="max-width:200px">
             <option value="">All documents</option>
           </select>
-          <input id="gen-n" type="number" class="form-control" style="max-width:80px" value="5" min="1" max="20" />
-          <button class="btn-primary btn-sm" onclick="startGeneration(${pid})">Generate</button>
+          <select id="gen-category" class="form-control" style="max-width:180px" onchange="updateCatDesc()"></select>
+          <button class="btn-secondary" onclick="openManageCategoriesModal()" title="Gestisci Categorie" style="padding: 0 16px; font-size: 13px; height: 32px; display: flex; align-items: center; gap: 6px;">
+            ${getIconSettings(15)} Categorie
+          </button>
+          <input id="gen-n" type="number" class="form-control" style="max-width:65px" value="5" min="1" max="20" />
+          <button class="btn-primary" onclick="startGeneration(${pid})" style="padding: 0 18px; font-size: 13px; height: 32px; display: flex; align-items: center;">Generate</button>
         </div>
+        <div id="gen-cat-desc" class="text-muted small" style="margin-bottom:8px"></div>
         <div id="gen-status" class="text-muted"></div>
       </div>
     </div>
@@ -53,7 +58,26 @@ async function renderDatasetTab(pid) {
   `;
 
   await refreshDocList(pid);
+  await refreshCategoryList();
   await refreshDatasetTable(pid);
+}
+
+let _categories = [];
+async function refreshCategoryList() {
+  _categories = await API.getCategories();
+  const sel = document.getElementById("gen-category");
+  if (sel) {
+    sel.innerHTML = _categories.map(c => `<option value="${c.name}">${esc(c.name)}</option>`).join("");
+    updateCatDesc();
+  }
+}
+
+function updateCatDesc() {
+  const sel = document.getElementById("gen-category");
+  const descEl = document.getElementById("gen-cat-desc");
+  if (!sel || !descEl) return;
+  const cat = _categories.find(c => c.name === sel.value);
+  descEl.textContent = cat ? cat.description : "";
 }
 
 async function refreshDocList(pid) {
@@ -106,11 +130,16 @@ async function startGeneration(pid) {
   if (_genPollHandle) _genPollHandle.stop();
   const docId = document.getElementById("gen-doc-select")?.value || null;
   const n = parseInt(document.getElementById("gen-n")?.value || "5");
+  const categoryName = document.getElementById("gen-category")?.value || "standard";
   const statusEl = document.getElementById("gen-status");
   statusEl.innerHTML = '<span class="spinner"></span> Generating…';
 
   try {
-    const res = await API.generateQs(pid, { doc_id: docId || undefined, n_questions: n });
+    const res = await API.generateQs(pid, { 
+      doc_id: docId || undefined, 
+      n_questions: n, 
+      category_name: categoryName 
+    });
     const jobKey = res.job_key;
     if (!jobKey) {
       throw new Error("Missing job key from generation response");
@@ -199,6 +228,11 @@ async function refreshDatasetTable(pid) {
 }
 
 function _itemModalHtml(title, item = {}) {
+  // Use current categories for the dropdown
+  const catOptions = _categories.map(c => 
+    `<option value="${c.name}" ${item.category === c.name ? "selected" : ""}>${c.name}</option>`
+  ).join("");
+
   return `
     <div class="modal-title">${title}</div>
     <div class="form-group">
@@ -216,9 +250,7 @@ function _itemModalHtml(title, item = {}) {
     <div class="form-group">
       <label>CATEGORY</label>
       <select id="mi-category" class="form-control">
-        ${["standard","edge_case","adversarial","factual"].map(c =>
-          `<option value="${c}" ${item.category === c ? "selected" : ""}>${c}</option>`
-        ).join("")}
+        ${catOptions}
       </select>
     </div>
   `;
@@ -245,6 +277,104 @@ async function submitAddItem(pid) {
     closeModal();
     toast("Item added", "success");
     await refreshDatasetTable(pid);
+  } catch (e) { toast(e.message, "error"); }
+}
+
+// --- Categories management ---
+
+function openManageCategoriesModal() {
+  const listHtml = _categories.map(c => `
+    <div style="border-bottom: 1px solid var(--bg-3); padding: 10px 0; display: flex; justify-content: space-between; align-items: center;">
+      <div style="flex: 1">
+        <div style="font-weight: bold">${esc(c.name)} ${c.is_builtin ? '<span class="chip">Built-in</span>' : ''}</div>
+        <div class="text-muted small">${esc(c.description)}</div>
+      </div>
+      <div class="btn-row">
+        ${!c.is_builtin ? `
+          <button class="btn-secondary btn-sm" onclick="openEditCategoryModal('${c.name}')">Edit</button>
+          <button class="btn-danger btn-sm" onclick="handleDeleteCategory('${c.name}')">Delete</button>
+        ` : ''}
+      </div>
+    </div>
+  `).join("");
+
+  openModal(`
+    <div class="modal-title">Gestione Categorie</div>
+    <div style="max-height: 300px; overflow-y: auto; margin-bottom: 20px;">
+      ${listHtml || '<div class="empty-state">Nessuna categoria personalizzata</div>'}
+    </div>
+    <hr class="divider" />
+    <div class="modal-title" style="font-size: 1.1em; margin-top: 10px;">Nuova Categoria</div>
+    <div class="form-group">
+      <label>NAME (No spaces)</label>
+      <input id="cat-name" class="form-control" placeholder="es. deep_analysis" />
+    </div>
+    <div class="form-group">
+      <label>DESCRIPTION</label>
+      <input id="cat-desc" class="form-control" placeholder="Breve descrizione..." />
+    </div>
+    <div class="form-group">
+      <label>LLM PROMPT</label>
+      <textarea id="cat-prompt" class="form-control" rows="3" placeholder="Istruzioni per l'LLM..."></textarea>
+    </div>
+    <div class="btn-row">
+      <button class="btn-primary" onclick="submitCreateCategory()">Create</button>
+      <button class="btn-secondary" onclick="closeModal()">Close</button>
+    </div>
+  `);
+}
+
+async function submitCreateCategory() {
+  const name = document.getElementById("cat-name").value.trim();
+  const description = document.getElementById("cat-desc").value.trim();
+  const prompt_template = document.getElementById("cat-prompt").value.trim();
+  if (!name || !prompt_template) { toast("Name and prompt required", "error"); return; }
+  try {
+    await API.createCategory({ name, description, prompt_template });
+    toast("Category created", "success");
+    await refreshCategoryList();
+    openManageCategoriesModal(); // Reopen to show list
+  } catch (e) { toast(e.message, "error"); }
+}
+
+function openEditCategoryModal(name) {
+  const cat = _categories.find(c => c.name === name);
+  if (!cat) return;
+  openModal(`
+    <div class="modal-title">Modifica Categoria: ${esc(name)}</div>
+    <div class="form-group">
+      <label>DESCRIPTION</label>
+      <input id="cat-edit-desc" class="form-control" value="${esc(cat.description)}" />
+    </div>
+    <div class="form-group">
+      <label>LLM PROMPT</label>
+      <textarea id="cat-edit-prompt" class="form-control" rows="5">${esc(cat.prompt_template)}</textarea>
+    </div>
+    <div class="btn-row">
+      <button class="btn-primary" onclick="submitUpdateCategory('${name}')">Update</button>
+      <button class="btn-secondary" onclick="openManageCategoriesModal()">Back</button>
+    </div>
+  `);
+}
+
+async function submitUpdateCategory(name) {
+  const description = document.getElementById("cat-edit-desc").value.trim();
+  const prompt_template = document.getElementById("cat-edit-prompt").value.trim();
+  try {
+    await API.updateCategory(name, { description, prompt_template });
+    toast("Category updated", "success");
+    await refreshCategoryList();
+    openManageCategoriesModal();
+  } catch (e) { toast(e.message, "error"); }
+}
+
+async function handleDeleteCategory(name) {
+  if (!confirm(`Sei sicuro di voler eliminare la categoria "${name}"?`)) return;
+  try {
+    await API.deleteCategory(name);
+    toast("Category deleted", "info");
+    await refreshCategoryList();
+    openManageCategoriesModal();
   } catch (e) { toast(e.message, "error"); }
 }
 

@@ -134,4 +134,17 @@ INSERT OR IGNORE INTO settings (key, value) VALUES
     ('default_top_k',       '8'),
     ('eval_temperature',    '0.2'),
     ('eval_top_p',          '0.95');
+
+CREATE TABLE IF NOT EXISTS question_categories (
+    name            TEXT PRIMARY KEY,
+    description     TEXT NOT NULL,
+    prompt_template TEXT NOT NULL,
+    is_builtin      INTEGER DEFAULT 0
+);
+
+INSERT OR IGNORE INTO question_categories (name, description, prompt_template, is_builtin) VALUES
+    ('standard', 'Domande dirette e chiare basate sui fatti principali.', 'Genera domande fattuali e dirette sulle informazioni principali del testo.', 1),
+    ('edge_case', 'Domande su dettagli minori o casi limite.', 'Genera domande su eccezioni, note a piè di pagina, limiti o casi particolari menzionati nel testo.', 1),
+    ('adversarial', 'Domande trabocchetto o che richiedono deduzione logica.', 'Genera domande complesse, che richiedono ragionamento multi-step o che sfidano apparenti contraddizioni nel testo.', 1),
+    ('factual', 'Estrazione di dati esatti, numeri o date.', 'Genera domande la cui risposta è un numero esatto, una data, un nome proprio o una statistica precisa.', 1);
 """

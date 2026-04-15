@@ -1,85 +1,59 @@
-
-
 ```markdown
-# TASK: UI/UX Refactoring - Section "Runs" (RAG Testing System)
+# TASK: Refactoring "Generazione Domande" (RAG Testing System)
 
 ## Obiettivo
-Ristrutturare la view `runs.js` e le logiche backend `runs.py` per rendere il flusso di testing più solido, intuitivo e a prova di errore. 
-
-## Regole di Naming e Logica
-1. **Step 1 (Interrogazione RAG):** Nominato **"Ask"**. Se la run ha già dei risultati, il bottone diventa **"Re-Ask"** (con modale per scegliere Resume, Append, Overwrite).
-2. **Step 2 (Valutazione):** Nominato **"Evaluate"**. Se ci sono già valutazioni, diventa **"Re-Evaluate"** (con modale per scegliere Resume o Overwrite).
-3. **Dipendenza:** L'Evaluate valuta *solo* le domande che hanno superato l'Ask con `status='success'`. Se si fa "Re-Ask" in modalità Append, le nuove domande verranno "askate"; un successivo "Re-Evaluate" in modalità Resume valuterà solo le nuove.
+Migliorare il motore di generazione del Golden Dataset aggiungendo la selezione di "Flavors" (categorie con prompt personalizzati), la gestione CRUD di categorie custom globali, e la prevenzione di domande duplicate tramite l'iniezione del contesto storico.
 
 ---
 
 ## 🛠️ Modifiche Richieste per File
 
-### 1. `app/routes/runs.py` (Backend)
-Modifica l'endpoint `evaluate` per supportare il parametro `mode`, in modo analogo a `execute_run`.
+### 1. `app/database.py` (Schema DB)
+Aggiungi una nuova tabella per le categorie (condivisa tra i progetti) in `SCHEMA_SQL`:
+```sql
+CREATE TABLE IF NOT EXISTS question_categories (
+    name            TEXT PRIMARY KEY,
+    description     TEXT NOT NULL,
+    prompt_template TEXT NOT NULL,
+    is_builtin      INTEGER DEFAULT 0
+);
 
-*   **Rotta:** `@bp.post("/<int:run_id>/evaluate")`
-*   **Modifica:** 
-    *   Leggi `data = request.json or {}` e `mode = data.get("mode", "resume")`.
-    *   Se `mode == "overwrite"`: esegui `conn.execute("DELETE FROM evaluations WHERE result_id IN (SELECT id FROM run_results WHERE run_id = ?)", (run_id,))` *prima* di avviare il job.
-
-### 2. `app/static/css/main.css` (Stili UI)
-Aggiungi queste classi alla fine del file per supportare la nuova grafica delle valutazioni:
-
-```css
-/* ── Nuova UI Evaluate ──────────────────────────────────────────────────────── */
-.status-icon { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; }
-.status-icon svg { width: 14px; height: 14px; }
-.status-icon.success { background: var(--green-dim); color: var(--green); }
-.status-icon.pending { background: var(--bg-3); color: var(--text-3); }
-.status-icon.error { background: var(--red-dim); color: var(--red); }
-.status-icon.running { background: var(--accent-dim); color: var(--accent); animation: pulse 1.5s infinite; }
-
-.eval-bars-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--border); }
-.bar-row { display: flex; align-items: center; gap: 10px; font-size: 11px; font-family: var(--mono); }
-.bar-label { width: 90px; color: var(--text-3); }
-.bar-track { flex: 1; height: 6px; background: var(--bg-3); border-radius: 3px; overflow: hidden; }
-.bar-fill { height: 100%; border-radius: 3px; }
-.bar-val { width: 24px; text-align: right; color: var(--text); }
+INSERT OR IGNORE INTO question_categories (name, description, prompt_template, is_builtin) VALUES
+    ('standard', 'Domande dirette e chiare basate sui fatti principali.', 'Genera domande fattuali e dirette sulle informazioni principali del testo.', 1),
+    ('edge_case', 'Domande su dettagli minori o casi limite.', 'Genera domande su eccezioni, note a piè di pagina, limiti o casi particolari menzionati nel testo.', 1),
+    ('adversarial', 'Domande trabocchetto o che richiedono deduzione logica.', 'Genera domande complesse, che richiedono ragionamento multi-step o che sfidano apparenti contraddizioni nel testo.', 1),
+    ('factual', 'Estrazione di dati esatti, numeri o date.', 'Genera domande la cui risposta è un numero esatto, una data, un nome proprio o una statistica precisa.', 1);
 ```
 
-### 3. `app/static/js/views/runs.js` (Frontend UI/UX)
+### 2. `app/routes/settings.py` (API Globali per le Categorie)
+Aggiungi un Blueprint o delle nuove rotte API per gestire le `question_categories` (GET tutte, POST per aggiungere, PUT per modificare, DELETE per eliminare). 
+*Vincolo:* Il backend deve impedire la modifica o l'eliminazione se `is_builtin == 1`.
 
-**A) Helper Icone (Aggiungere all'inizio del file):**
-Crea una funzione `getIcon(status, type)` che restituisce inline SVG (simil-Lucide) basati sullo stato:
-*   `success` -> Check (verde)
-*   `pending`/`null` -> Circle dashed (grigio)
-*   `error` -> X (rosso)
-*   `running` -> Loader (blu animato)
+### 3. `app/services/question_gen.py` (Prompt & Iniezione Contesto)
+Modifica la funzione `generate_questions_from_document` per accettare due nuovi parametri: `category_prompt: str` e `existing_queries: list[str]`.
+*   **Prompt Update:** Modifica `_GENERATION_PROMPT`. Sostituisci la logica generica con `{category_prompt}`.
+*   **Anti-Duplicati:** Aggiungi al prompt una sezione opzionale: 
+    *"Per evitare di ripetere argomenti, NON generare domande simili a queste già presenti nel dataset: \n {existing_queries_text}"*.
+*   **Troncamento:** Prima di inviare `existing_queries`, tronca ogni stringa a **massimo 80 caratteri** (es. `q[:80] + "..."`) per non saturare il context window dell'LLM.
 
-**B) Aggiornamento Bottoni Tabella (in `refreshRunsList` e `openRunDetail`):**
-*   Se `r.success_count > 0` il bottone Step 1 è "Re-Ask", altrimenti "Ask".
-*   Se `r.evaluated_count > 0` il bottone Step 2 è "Re-Evaluate", altrimenti "Evaluate".
+### 4. `app/routes/dataset.py` (Passaggio Dati)
+Nella rotta `POST /generate`:
+*   Ricevi dal JSON il parametro `category_name`.
+*   Fai una query al DB per ottenere il `prompt_template` di quella categoria.
+*   Fai una query per ottenere le `query` già esistenti nella tabella `golden_items` per il documento corrente (o per il progetto, se è una generazione globale).
+*   Passa questi dati a `generate_questions_from_document()`.
+*   Assicurati di salvare nel DB il nuovo item con la `category` corretta scelta dall'utente.
 
-**C) Aggiornamento Logica Bottoni Modali:**
-*   Rinomina `executeRun` (UI e logica) affinché il testo della modale dica: *"Ask RAG: Vuoi riprendere, aggiungere o sovrascrivere?"*.
-*   Modifica `startEvaluation` affinché mostri una modale simile a `executeRun` se ci sono già valutazioni (`evaluated_count > 0`). Le opzioni saranno: *Resume (valuta i mancanti)* e *Overwrite (cancella e rivaluta tutto)*. Invia il `mode` nel body del `fetch`.
+### 5. `app/static/js/api.js` (Frontend API)
+Aggiungi le funzioni per chiamare i nuovi endpoint delle categorie (es. `getCategories()`, `createCategory()`, `updateCategory()`, `deleteCategory()`).
 
-**D) Refactoring Tabella Risultati (`_renderResultsTable`):**
-*   Colonne da mostrare: `# | Query | Ask | Eval | Latency | Actions`
-*   Colonna "Ask": usa `getIcon(r.status, 'ask')`.
-*   Colonna "Eval": usa `getIcon(r.answer_correctness != null ? 'success' : 'pending', 'eval')`.
-*   *(Rimuovi i Punti scorePill testuali dalla tabella principale, teniamo la tabella compatta).*
-
-**E) Refactoring Dettaglio Risultato (`_renderResultDetail`):**
-Rimuovi la visualizzazione JSON nuda e cruda e usa un layout grafico:
-1. Una griglia a due colonne: Sinistra = Expected Answer, Destra = Generated Answer.
-2. Contesti: mostrare solo il count (es. `Retrieved Contexts: 4`) e un testo grigio *"Per i dettagli dei contesti e raw data, usa l'Export JSON"*.
-3. **Punteggi (Barre Grafiche):** Se ci sono le valutazioni, mostra le 4 metriche usando il markup CSS `.eval-bars-grid` inserito precedentemente. Calcola il colore della `bar-fill` dinamicamente:
-   * 0-40: var(--red)
-   * 41-75: var(--yellow)
-   * 76-100: var(--green)
+### 6. `app/static/js/views/dataset.js` (Frontend UI)
+Aggiorna il pannello "Auto-generate Questions":
+1.  **Dropdown & Info:** Aggiungi un `<select id="gen-category">` popolato dinamicamente chiamando l'API. Sotto il dropdown, mostra in un `<div class="text-muted" id="gen-cat-desc">` la descrizione della categoria attualmente selezionata.
+2.  **Bottone Manage:** Accanto al select, aggiungi un bottone (es. `⚙️ Gestisci`) che apre una Modale.
+3.  **Modale CRUD Categorie:**
+    *   Mostra la lista delle categorie.
+    *   Per le categorie `is_builtin = 0`, mostra i bottoni Modifica e Elimina.
+    *   Aggiungi un form per creare una Nuova Categoria: Nome (senza spazi), Descrizione Breve, e "Prompt per l'LLM".
+    *   Se l'utente crea/modifica una categoria, ricarica il dropdown principale.
 ```
-
-***
-
-### Cosa otterrai dando questo prompt all'Agent:
-1. Il backend diventerà robusto e simmetrico: potrai interrompere, riprendere e sovrascrivere non solo l'interrogazione RAG, ma anche l'LLM-as-a-judge.
-2. La tabella principale non avrà bottoni "magici" che spariscono: l'utente vedrà chiaramente lo stato logico (Ask -> Eval).
-3. Non ci sarà sovraccarico cognitivo nella UI: la tabella avrà dei semplici "pallini verdi/rossi" che indicano se una domanda ha la risposta del RAG, e se ha la Valutazione.
-4. L'espansione del dettaglio ti mostrerà subito delle **barre colorate** stile "Dashboard", facendoti capire a colpo d'occhio la bontà del RAG senza dover leggere JSON.

@@ -68,3 +68,65 @@ def ollama_status():
     except Exception:
         ok = False
     return jsonify({"online": ok, "url": base_url})
+
+
+# ---------------------------------------------------------------------------
+# Question Categories API
+# ---------------------------------------------------------------------------
+
+@bp.get("/categories")
+def get_categories():
+    with get_db() as conn:
+        rows = conn.execute("SELECT * FROM question_categories").fetchall()
+    return jsonify([dict(r) for r in rows])
+
+
+@bp.post("/categories")
+def create_category():
+    data = request.json or {}
+    name = data.get("name", "").strip()
+    description = data.get("description", "").strip()
+    prompt_template = data.get("prompt_template", "").strip()
+
+    if not name or not prompt_template:
+        return jsonify({"error": "Name and prompt template are required"}), 400
+
+    with get_db() as conn:
+        conn.execute(
+            "INSERT INTO question_categories (name, description, prompt_template, is_builtin) VALUES (?, ?, ?, 0)",
+            (name, description, prompt_template),
+        )
+    return jsonify({"ok": True}), 201
+
+
+@bp.put("/categories/<name>")
+def update_category(name: str):
+    data = request.json or {}
+    description = data.get("description", "").strip()
+    prompt_template = data.get("prompt_template", "").strip()
+
+    with get_db() as conn:
+        row = conn.execute("SELECT is_builtin FROM question_categories WHERE name = ?", (name,)).fetchone()
+        if not row:
+            return jsonify({"error": "Category not found"}), 404
+        if row["is_builtin"]:
+            return jsonify({"error": "Cannot modify builtin categories"}), 403
+
+        conn.execute(
+            "UPDATE question_categories SET description = ?, prompt_template = ? WHERE name = ?",
+            (description, prompt_template, name),
+        )
+    return jsonify({"ok": True})
+
+
+@bp.delete("/categories/<name>")
+def delete_category(name: str):
+    with get_db() as conn:
+        row = conn.execute("SELECT is_builtin FROM question_categories WHERE name = ?", (name,)).fetchone()
+        if not row:
+            return jsonify({"error": "Category not found"}), 404
+        if row["is_builtin"]:
+            return jsonify({"error": "Cannot delete builtin categories"}), 403
+
+        conn.execute("DELETE FROM question_categories WHERE name = ?", (name,))
+    return jsonify({"ok": True})

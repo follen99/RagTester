@@ -137,21 +137,40 @@ def generate_questions(project_id: int):
     data = request.json or {}
     doc_id = data.get("doc_id")
     n_questions = int(data.get("n_questions", 5))
+    category_name = data.get("category_name", "standard")
     doc_scope = doc_id if doc_id is not None else "all"
     job_key = f"{project_id}_{doc_scope}_{uuid4().hex[:8]}"
 
     with get_db() as conn:
+        # Get category template
+        cat_row = conn.execute(
+            "SELECT prompt_template FROM question_categories WHERE name = ?",
+            (category_name,)
+        ).fetchone()
+        category_prompt = cat_row["prompt_template"] if cat_row else "Genera domande fattuali e dirette sulle informazioni principali del testo."
+
+        # Get existing queries to avoid duplicates
         if doc_id:
-            doc = conn.execute(
+            existing_rows = conn.execute(
+                "SELECT query FROM golden_items WHERE project_id = ? AND source_file = (SELECT filename FROM documents WHERE id = ?)",
+                (project_id, doc_id)
+            ).fetchall()
+            doc_row = conn.execute(
                 "SELECT * FROM documents WHERE id = ? AND project_id = ?",
                 (doc_id, project_id),
             ).fetchone()
-            docs = [doc] if doc else []
+            docs = [doc_row] if doc_row else []
         else:
+            existing_rows = conn.execute(
+                "SELECT query FROM golden_items WHERE project_id = ?",
+                (project_id,)
+            ).fetchall()
             docs = conn.execute(
                 "SELECT * FROM documents WHERE project_id = ?",
                 (project_id,),
             ).fetchall()
+
+    existing_queries = [r["query"] for r in existing_rows]
 
     if not docs:
         return jsonify({"error": "No documents found"}), 404
@@ -169,8 +188,13 @@ def generate_questions(project_id: int):
                     return
 
                 items = generate_questions_from_document(
-                    content=doc["content"], source_file=doc["filename"],
-                    settings=settings, n_questions=n_questions
+                    content=doc["content"], 
+                    source_file=doc["filename"],
+                    settings=settings, 
+                    n_questions=n_questions,
+                    category_name=category_name,
+                    category_prompt=category_prompt,
+                    existing_queries=existing_queries
                 )
                 with get_db() as conn:
                     for item in items:
@@ -180,6 +204,8 @@ def generate_questions(project_id: int):
                             (project_id, item["query"], item["expected_answer"], item["source_file"], item["category"])
                         )
                         total_added += 1
+                        # Update existing queries to avoid duplicates within the same job run
+                        existing_queries.append(item["query"])
             _gen_jobs[job_key] = {"status": "done", "added": total_added, "error": None}
         except Exception as exc:
             _gen_jobs[job_key] = {"status": "error", "added": total_added, "error": str(exc)}
