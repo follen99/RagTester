@@ -9,7 +9,14 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   document.getElementById("btn-new-project").addEventListener("click", openNewProjectModal);
   document.getElementById("btn-settings").addEventListener("click", renderSettingsView);
+  document.getElementById("btn-home-settings").addEventListener("click", renderSettingsView);
 });
+
+function closeCurrentProject() {
+  _currentProjectId = null;
+  document.querySelectorAll(".nav-project").forEach(el => el.classList.remove("active"));
+  showView("view-welcome");
+}
 
 // ── Project navigation ────────────────────────────────────────────────────────
 async function openProject(pid) {
@@ -37,7 +44,11 @@ async function openProject(pid) {
         <span class="project-title">${esc(project.name)}</span>
         <span class="project-endpoint">${esc(project.endpoint)}</span>
         ${versionsHtml}
-        <button class="btn-icon" style="margin-left:auto;font-size:13px" onclick="openEditProjectModal(${pid})" title="Edit project">✎</button>
+        <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
+          <button class="btn-secondary btn-sm" onclick="closeCurrentProject()" title="Close current project">← Home</button>
+          <button class="btn-secondary btn-sm" onclick="renderSettingsView()" title="Open settings">⚙ Settings</button>
+          <button class="btn-icon" style="font-size:13px" onclick="openEditProjectModal(${pid})" title="Edit project">✎</button>
+        </div>
       </div>
       ${project.description ? `<p class="text-muted" style="margin-bottom:8px">${esc(project.description)}</p>` : ""}
       <div class="tab-bar">

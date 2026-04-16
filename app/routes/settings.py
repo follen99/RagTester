@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from flask import Blueprint, jsonify, request
+import httpx
 
 from ..database import get_db
 from ..services.llm_client import OllamaClient
@@ -46,12 +47,86 @@ def ollama_models():
     with get_db() as conn:
         rows = conn.execute("SELECT key, value FROM settings").fetchall()
     settings = {r["key"]: r["value"] for r in rows}
-    client = OllamaClient(
-        base_url=settings.get("ollama_base_url", "http://localhost:11434"),
-        model="",
+    base_url = settings.get("ollama_base_url", "http://localhost:11434")
+    models = []
+    llm_models = []
+    embedding_models = []
+
+    def _is_embedding_model(model: dict) -> bool:
+        name = str(model.get("name") or "").lower()
+        details = model.get("details") or {}
+        families = details.get("families") or []
+        parts = [
+            name,
+            str(details.get("family") or ""),
+            str(details.get("architecture") or ""),
+            str(details.get("format") or ""),
+            str(details.get("parameter_size") or ""),
+            " ".join(str(f) for f in families),
+        ]
+        haystack = " ".join(parts).lower()
+
+        embedding_markers = (
+            "embed",
+            "embedding",
+            "nomic-embed",
+            "mxbai",
+            "bge",
+            "e5",
+            "jina-embeddings",
+            "snowflake-arctic-embed",
+            "all-minilm",
+        )
+        llm_markers = (
+            "llama",
+            "qwen",
+            "mistral",
+            "gemma",
+            "phi",
+            "deepseek",
+            "mixtral",
+            "command-r",
+        )
+        if any(marker in haystack for marker in embedding_markers):
+            return True
+        if any(marker in haystack for marker in llm_markers):
+            return False
+        return False
+
+    try:
+        with httpx.Client(timeout=10) as client:
+            resp = client.get(f"{base_url}/api/tags")
+            resp.raise_for_status()
+            raw_models = resp.json().get("models", [])
+
+        models = [m.get("name", "") for m in raw_models if m.get("name")]
+        for model in raw_models:
+            model_name = model.get("name")
+            if not model_name:
+                continue
+            if _is_embedding_model(model):
+                embedding_models.append(model_name)
+            else:
+                llm_models.append(model_name)
+    except Exception:
+        # Fallback to existing client behavior if tags metadata cannot be read.
+        client = OllamaClient(base_url=base_url, model="")
+        models = client.list_models()
+        llm_models = list(models)
+
+    # If model type detection is inconclusive, avoid hiding usable models.
+    if not llm_models:
+        llm_models = list(models)
+    if not embedding_models:
+        embedding_models = list(models)
+
+    return jsonify(
+        {
+            "models": models,
+            "llm_models": llm_models,
+            "embedding_models": embedding_models,
+        }
     )
-    models = client.list_models()
-    return jsonify({"models": models})
 
 
 @bp.get("/ollama/status")
@@ -59,7 +134,6 @@ def ollama_status():
     with get_db() as conn:
         rows = conn.execute("SELECT key, value FROM settings").fetchall()
     settings = {r["key"]: r["value"] for r in rows}
-    import httpx
     base_url = settings.get("ollama_base_url", "http://localhost:11434")
     try:
         with httpx.Client(timeout=5) as client:

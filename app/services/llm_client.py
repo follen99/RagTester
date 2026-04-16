@@ -27,7 +27,7 @@ class OllamaClient:
             "stream": False,
             "options": {"temperature": temperature},
         }
-        with httpx.Client(timeout=120) as client:
+        with httpx.Client(timeout=300) as client:
             resp = client.post(url, json=payload)
             resp.raise_for_status()
             return resp.json().get("response", "").strip()

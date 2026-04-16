@@ -257,6 +257,39 @@ def get_run(project_id: int, run_id: int):
     return jsonify({"run": dict(run), "results": items})
 
 
+@bp.get("/<int:run_id>/summary")
+def get_run_summary(project_id: int, run_id: int):
+    with get_db() as conn:
+        stats = conn.execute(
+            """SELECT 
+                COUNT(*) as total_count,
+                SUM(CASE WHEN status='success' THEN 1 ELSE 0 END) as success_count,
+                SUM(CASE WHEN status='error' THEN 1 ELSE 0 END) as error_count,
+                SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) as pending_count,
+                AVG(latency_sec) as avg_latency
+               FROM run_results WHERE run_id = ?""",
+            (run_id,)
+        ).fetchone()
+        
+        evals = conn.execute(
+            """SELECT 
+                COUNT(*) as evaluated_count,
+                AVG(answer_correctness) as avg_correctness,
+                AVG(context_relevance) as avg_relevance,
+                AVG(faithfulness) as avg_faithfulness,
+                AVG(answer_relevance) as avg_answer_relevance
+               FROM evaluations e
+               JOIN run_results rr ON e.result_id = rr.id
+               WHERE rr.run_id = ?""",
+            (run_id,)
+        ).fetchone()
+        
+    res = dict(stats) if stats else {}
+    if evals:
+        res.update(dict(evals))
+    return jsonify(res)
+
+
 @bp.delete("/<int:run_id>")
 def delete_run(project_id: int, run_id: int):
     with get_db() as conn:
