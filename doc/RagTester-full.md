@@ -4,261 +4,31 @@
 ### PROJECT STRUCTURE ###
 ================================================================================
 
-> Total Size: 171.96 KB | Est. Tokens: ~44,022
+> Total Size: 164.03 KB | Est. Tokens: ~41,992
 📁 RagTester/
-├── 📄 .gitignore (0.0% | ~5t)
-├── 📄 README.md (1.8% | ~789t)
-├── 📁 app/ (65.3% | ~28.8k t)
-│   ├── 📄 __init__.py (1.1% | ~483t)
-│   ├── 📄 database.py (2.8% | ~1.2k t)
-│   ├── 📁 routes/ (11.8% | ~5.2k t)
-│   │   ├── 📄 dataset.py (4.3% | ~1.9k t)
-│   │   ├── 📄 projects.py (1.8% | ~771t)
-│   │   ├── 📄 runs.py (4.4% | ~2.0k t)
-│   │   └── 📄 settings.py (1.3% | ~580t)
-│   ├── 📁 services/ (12.7% | ~5.6k t)
-│   │   ├── 📄 doc_parser.py (0.9% | ~403t)
-│   │   ├── 📄 evaluator.py (2.9% | ~1.3k t)
-│   │   ├── 📄 exporter.py (2.2% | ~956t)
-│   │   ├── 📄 llm_client.py (1.8% | ~799t)
-│   │   ├── 📄 question_gen.py (1.7% | ~739t)
-│   │   └── 📄 runner.py (3.2% | ~1.4k t)
-│   ├── 📁 static/ (35.8% | ~15.7k t)
-│   │   ├── 📁 css/ (9.9% | ~4.4k t)
-│   │   │   └── 📄 main.css (9.9% | ~4.4k t)
-│   │   └── 📁 js/ (25.8% | ~11.4k t)
-│   │       ├── 📄 api.js (1.8% | ~791t)
-│   │       ├── 📄 app.js (3.1% | ~1.4k t)
-│   │       ├── 📄 ui.js (2.0% | ~872t)
-│   │       └── 📁 views/ (18.9% | ~8.3k t)
-│   │           ├── 📄 dataset.js (5.8% | ~2.5k t)
-│   │           ├── 📄 projects.js (1.2% | ~523t)
-│   │           ├── 📄 runs.js (7.7% | ~3.4k t)
-│   │           └── 📄 settings.js (4.2% | ~1.9k t)
-│   └── 📁 templates/ (1.2% | ~544t)
-│       └── 📄 index.html (1.2% | ~544t)
-├── 📁 data/ (32.6% | ~14.3k t)
-│   └── 🗄️ rag_tester.db (32.6% | ~14.3k t)
-├── 📄 requirements.txt (0.1% | ~42t)
-└── 📄 run.py (0.2% | ~93t)
+└── 📁 app/ (100.0% | ~42.0k t)
+    ├── 📄 database.py (3.5% | ~1.5k t)
+    ├── 📁 routes/ (12.9% | ~5.4k t)
+    │   ├── 📄 compare.py (1.4% | ~582t)
+    │   ├── 📄 dataset.py (5.4% | ~2.3k t)
+    │   └── 📄 runs.py (6.1% | ~2.6k t)
+    ├── 📁 services/ (60.4% | ~25.4k t)
+    │   ├── 📄 benchmark_report.py (25.8% | ~10.8k t)
+    │   ├── 📄 evaluator.py (3.2% | ~1.3k t)
+    │   ├── 📄 question_gen.py (2.4% | ~990t)
+    │   ├── 📄 rag_benchmark_report.py (25.8% | ~10.8k t)
+    │   └── 📄 runner.py (3.3% | ~1.4k t)
+    └── 📁 static/ (23.2% | ~9.7k t)
+        └── 📁 js/ (23.2% | ~9.7k t)
+            └── 📁 views/ (23.2% | ~9.7k t)
+                ├── 📄 compare.js (2.3% | ~965t)
+                ├── 📄 dataset.js (9.6% | ~4.0k t)
+                └── 📄 runs.js (11.3% | ~4.7k t)
 
 
 ================================================================================
 ### FILE CONTENTS ###
 ================================================================================
-
---- START OF FILE: .gitignore ---
-
-.env
-.venv/
-venv/
-
---- END OF FILE: .gitignore ---
-----------------------------------------
-
---- START OF FILE: README.md ---
-
-# RAG Tester
-
-Framework web per testare sistemi RAG in modo metodologico e riproducibile.
-
-## Setup
-
-```bash
-# 1. Installa dipendenze
-pip install -r requirements.txt
-
-# 2. Configura l'ambiente
-cp .env.example .env
-# Edita .env con i tuoi valori
-
-# 3. Avvia
-python run.py
-# → http://localhost:5000
-```
-
-## Struttura
-
-```
-rag_tester/
-├── app/
-│   ├── __init__.py          # Flask app factory
-│   ├── database.py          # SQLite schema + context manager
-│   ├── routes/
-│   │   ├── projects.py      # CRUD progetti e versioni
-│   │   ├── dataset.py       # Golden dataset, upload docs, gen domande
-│   │   ├── runs.py          # Test run: crea, esegui, valuta
-│   │   └── settings.py      # Config globale (provider, modelli)
-│   └── services/
-│       ├── llm_client.py    # Abstraction Ollama / Google Gemini
-│       ├── question_gen.py  # Generazione domande da documenti
-│       ├── runner.py        # Query RAG endpoint, salva risultati
-│       ├── evaluator.py     # LLM-as-judge scoring (4 metriche)
-│       ├── exporter.py      # Export JSON nel formato legacy
-│       └── doc_parser.py    # Parser documenti (md, txt, pdf)
-├── data/
-│   └── rag_tester.db        # SQLite (auto-creato)
-├── run.py                   # Entry point
-├── requirements.txt
-└── .env.example
-```
-
-## Flusso di lavoro
-
-### 1. Crea un progetto
-- Nome, endpoint RAG, descrizione opzionale
-- Puoi aggiungere versioni (v1, v2, ...) per tracciare evoluzioni del RAG
-
-### 2. Carica documenti e genera il Golden Dataset
-- Carica file `.md` o `.txt` (`.pdf` con `pypdf` installato)
-- Genera domande automaticamente con l'LLM configurato
-- Aggiungi / modifica domande manualmente
-- Esporta il dataset in JSON compatibile con il formato legacy
-
-### 3. Crea ed esegui una Run
-- Ogni run registra: modello RAG, embedding, top_k, endpoint
-- Progresso in tempo reale durante l'esecuzione
-- Riprendibile: i risultati pending vengono completati senza ripartire da zero
-
-### 4. Valuta
-- Usa il pulsante "Evaluate" su una run completata
-- LLM-as-judge calcola 4 metriche per ogni risposta (0-100)
-- Dashboard con medie aggregate
-- Esporta risultati in JSON (con o senza valutazioni)
-
-## Provider LLM
-
-Le impostazioni si configurano dall'interfaccia (⚙ Settings) o dal `.env`.
-
-| Fase             | Setting key          |
-|------------------|----------------------|
-| Generazione QA   | `question_gen_model` |
-| Evaluazione      | `evaluator_model`    |
-
-Se i model override sono vuoti, si usa il modello di default del provider scelto.
-
-## Aggiungere supporto PDF
-
-```bash
-pip install pypdf
-```
-
-Il parser è già implementato in `app/services/doc_parser.py`.
-
-## Estendibilità
-
-- **Nuovi formati documento**: aggiungi una funzione in `doc_parser.py` e registrala in `PARSERS`
-- **Nuovi provider LLM**: estendi `llm_client.py` con una nuova classe e aggiornala in `get_llm_client()`
-- **Script di confronto run**: file di confronto già implementato ma non integrato: l'integrazione avviene in `services/` senza toccare il resto
-
-
---- END OF FILE: README.md ---
-----------------------------------------
-
---- START OF FILE: requirements.txt ---
-
-flask>=3.0
-python-dotenv>=1.0
-httpx>=0.27
-tqdm>=4.66
-# Cloud evaluation
-google-genai>=1.0
-# PDF support (optional — install if you need .pdf uploads)
-# pypdf>=4.0
-
-
---- END OF FILE: requirements.txt ---
-----------------------------------------
-
---- START OF FILE: run.py ---
-
-#!/usr/bin/env python3
-"""Entry point — run with: python run.py"""
-import os
-from app import create_app
-
-app = create_app()
-
-if __name__ == "__main__":
-    port = int(os.getenv("PORT", 5000))
-    debug = os.getenv("FLASK_DEBUG", "false").lower() == "true"
-    print(f"\n  RAG Tester  →  http://localhost:{port}\n")
-    app.run(host="0.0.0.0", port=port, debug=debug)
-
-
---- END OF FILE: run.py ---
-----------------------------------------
-
---- START OF FILE: app/__init__.py ---
-
-from __future__ import annotations
-
-import os
-from pathlib import Path
-
-from dotenv import load_dotenv
-from flask import Flask, render_template
-
-# Load .env from project root
-load_dotenv(Path(__file__).parent.parent / ".env", override=False)
-
-
-def create_app() -> Flask:
-    app = Flask(__name__, template_folder="templates", static_folder="static")
-    app.secret_key = os.getenv("FLASK_SECRET", "dev-secret-change-me")
-
-    # Initialize DB
-    from .database import init_db
-    init_db()
-
-    # Seed settings from .env if not already set
-    _seed_settings_from_env()
-
-    # Register blueprints
-    from .routes.projects import bp as projects_bp
-    from .routes.dataset import bp as dataset_bp
-    from .routes.runs import bp as runs_bp
-    from .routes.settings import bp as settings_bp
-
-    app.register_blueprint(projects_bp)
-    app.register_blueprint(dataset_bp)
-    app.register_blueprint(runs_bp)
-    app.register_blueprint(settings_bp)
-
-    @app.get("/")
-    def index():
-        return render_template("index.html")
-
-    return app
-
-
-def _seed_settings_from_env() -> None:
-    """Write .env values into settings table (only if the DB value is empty)."""
-    from .database import get_db
-
-    env_map = {
-        "OLLAMA_BASE_URL": "ollama_base_url",
-        "OLLAMA_MODEL": "ollama_model",
-        "EMBEDDING_MODEL": "ollama_embed_model",
-        "GOOGLE_API_KEY": "google_api_key",
-        "GOOGLE_MODEL": "google_model",
-        "LLM_PROVIDER": "llm_provider",
-    }
-    with get_db() as conn:
-        for env_key, db_key in env_map.items():
-            val = os.getenv(env_key, "").strip()
-            if val:
-                conn.execute(
-                    """INSERT INTO settings (key, value)
-                       VALUES (?, ?)
-                       ON CONFLICT(key) DO UPDATE SET value = excluded.value
-                       WHERE settings.value = ''""",
-                    (db_key, val),
-                )
-
-
---- END OF FILE: app/__init__.py ---
-----------------------------------------
 
 --- START OF FILE: app/database.py ---
 
@@ -398,76 +168,1185 @@ INSERT OR IGNORE INTO settings (key, value) VALUES
     ('default_top_k',       '8'),
     ('eval_temperature',    '0.2'),
     ('eval_top_p',          '0.95');
+
+CREATE TABLE IF NOT EXISTS question_categories (
+    name            TEXT PRIMARY KEY,
+    description     TEXT NOT NULL,
+    prompt_template TEXT NOT NULL,
+    is_builtin      INTEGER DEFAULT 0
+);
+
+INSERT OR IGNORE INTO question_categories (name, description, prompt_template, is_builtin) VALUES
+    ('standard', 'Domande dirette e chiare basate sui fatti principali.', 'Genera domande fattuali e dirette sulle informazioni principali del testo.', 1),
+    ('edge_case', 'Domande su dettagli minori o casi limite.', 'Genera domande su eccezioni, note a piè di pagina, limiti o casi particolari menzionati nel testo.', 1),
+    ('adversarial', 'Domande trabocchetto o che richiedono deduzione logica.', 'Genera domande complesse, che richiedono ragionamento multi-step o che sfidano apparenti contraddizioni nel testo.', 1),
+    ('factual', 'Estrazione di dati esatti, numeri o date.', 'Genera domande la cui risposta è un numero esatto, una data, un nome proprio o una statistica precisa.', 1);
 """
 
 
 --- END OF FILE: app/database.py ---
 ----------------------------------------
 
---- START OF FILE: app/services/doc_parser.py ---
+--- START OF FILE: app/services/benchmark_report.py ---
 
+#!/usr/bin/env python3
 """
-Document parser.
-Currently supports Markdown and plain text.
-Easy to extend: add a new entry to PARSERS dict.
-"""
-from __future__ import annotations
+RAG Benchmark Report Generator
+Generates an HTML comparison report from multiple RAG benchmark JSON files.
 
-import logging
+Usage:
+  python rag_benchmark_report.py --folder ./runs
+  python rag_benchmark_report.py --filelist paths.txt
+  python rag_benchmark_report.py  (auto-discovers in current directory)
+
+paths.txt format (one per line, can be folder or .json file):
+  ./runs/run1/
+  ./runs/run2/result.json
+  /absolute/path/to/file.json
+"""
+
+# ═══════════════════════════════════════════════════════════════════════════
+# ESTRUCTURA DEL REPORT
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# 📋 SEZIONI DEL REPORT HTML:
+#
+# 1. RUN CONFIGURATION Cards
+#    - Scheda per ogni run con colore distintivo (c0-c7)
+#    - Info: modello RAG, embedding, evaluator, top-k, n_questions, success_rate
+#    - HW: CPU, GPU, RAM, timestamp
+#
+# 2. AGGREGATE METRICS Table
+#    - Tabella con bold sul valore migliore per colonna
+#    - Colonne: I 4 metriche di quality (correctness, context_rel, faithfulness, answer_rel)
+#    - Colonne perf: avg_quality, avg_latency (↓ lower is better), avg_tok/s (↑), 
+#      avg_output_tokens, avg_retrieval_score, avg_n_retrieved
+#
+# 3. QUALITY ANALYSIS Section (4 tabs)
+#    - Radar chart: visualizza i 4 metric di quality per run (0-100)
+#    - Bar chart: metriche di quality raggruppate per metrica
+#    - Line chart: qualità media per ogni domanda (per-question)
+#    - Bar by category: qualità media per categoria (se presenti)
+#    - Tutti con Export PNG button
+#
+# 4. PERFORMANCE Section
+#    - Scatter plot: latency (x) vs quality (y) per ogni question
+#    - Line chart: tokens/s per question
+#    - Bar chart: avg latency per run (lower is better)
+#    - Bar chart: avg tok/s per run (higher is better)
+#
+# 5. PER-QUESTION DETAIL Table
+#    - Riga per domanda con badge colorato (verde ≥80, giallo ≥50, rosso <50)
+#    - Colonna per run: badge qualità + latenza + tok/s
+#
+# 🧮 METRICHE DERIVATE (calcolate automaticamente):
+#    - tokens_per_sec = output_token_count / latency_sec
+#    - avg_retrieval_score = media degli score di retrieval
+#    - avg_quality = media dei 4 evaluation metrics (correctness, context_rel, faithfulness, answer_rel)
+#    - success_rate = (count successful results / total results) * 100%
+#    - quality per question = media dei 4 eval scores per quella domanda
+#
+# ═══════════════════════════════════════════════════════════════════════════
+
+import argparse
+import json
+import math
+import os
+import sys
 from pathlib import Path
-
-logger = logging.getLogger(__name__)
-
-
-def parse_document(filename: str, raw_bytes: bytes) -> str:
-    """
-    Extract plain text from uploaded document bytes.
-    Dispatches by file extension.
-    """
-    ext = Path(filename).suffix.lower()
-    parser = PARSERS.get(ext, _parse_text)
-    try:
-        return parser(raw_bytes)
-    except Exception as exc:
-        logger.warning("Failed to parse %s with %s: %s", filename, parser.__name__, exc)
-        return raw_bytes.decode("utf-8", errors="replace")
+from datetime import datetime
+from collections import defaultdict
 
 
-def _parse_text(raw: bytes) -> str:
-    return raw.decode("utf-8", errors="replace")
+# ─────────────────────────────────────────────
+# Data Loading
+# ─────────────────────────────────────────────
+
+def find_json_files(path: Path) -> list[Path]:
+    """Return all *_evaluated.json files under a path (file or folder)."""
+    if path.is_file() and path.suffix == ".json":
+        return [path]
+    if path.is_dir():
+        return sorted(path.glob("*_evaluated.json"))
+    return []
 
 
-def _parse_markdown(raw: bytes) -> str:
-    # Markdown is plain text — strip any HTML tags if present
-    import re
-    text = raw.decode("utf-8", errors="replace")
-    text = re.sub(r"<[^>]+>", "", text)
-    return text
+def collect_files(args) -> list[Path]:
+    files: list[Path] = []
+
+    if args.filelist:
+        filelist = Path(args.filelist)
+        if not filelist.exists():
+            sys.exit(f"[ERROR] filelist not found: {filelist}")
+        for line in filelist.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            p = Path(line)
+            found = find_json_files(p)
+            if not found:
+                print(f"[WARN] No JSON found at: {p}", file=sys.stderr)
+            files.extend(found)
+
+    if args.folder:
+        folder = Path(args.folder)
+        if not folder.is_dir():
+            sys.exit(f"[ERROR] folder not found: {folder}")
+        files.extend(find_json_files(folder))
+
+    if not args.folder and not args.filelist:
+        # auto-discover in cwd
+        files.extend(find_json_files(Path(".")))
+
+    # deduplicate preserving order
+    seen = set()
+    unique = []
+    for f in files:
+        key = f.resolve()
+        if key not in seen:
+            seen.add(key)
+            unique.append(f)
+    return unique
 
 
-def _parse_pdf(raw: bytes) -> str:
-    """PDF support via pypdf (optional dependency)."""
-    import io
-    try:
-        from pypdf import PdfReader
-        reader = PdfReader(io.BytesIO(raw))
-        pages = [page.extract_text() or "" for page in reader.pages]
-        return "\n\n".join(pages)
-    except ImportError:
-        raise RuntimeError("Install pypdf to support PDF files: pip install pypdf")
+def load_runs(files: list[Path]) -> list[dict]:
+    runs = []
+    for f in files:
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+            data["_source_file"] = str(f)
+            runs.append(data)
+        except Exception as e:
+            print(f"[WARN] Could not load {f}: {e}", file=sys.stderr)
+    return runs
 
 
-# Extension → parser function
-PARSERS: dict[str, callable] = {
-    ".md":   _parse_markdown,
-    ".txt":  _parse_text,
-    ".pdf":  _parse_pdf,
+# ─────────────────────────────────────────────
+# Derived Metrics
+# ─────────────────────────────────────────────
+
+def enrich_run(run: dict) -> dict:
+    """Add derived fields to each result entry."""
+    meta = run.get("run_metadata", {})
+    for r in run.get("results", []):
+        latency = r.get("latency_sec") or 0
+        tokens = r.get("output_token_count") or 0
+        r["tokens_per_sec"] = round(tokens / latency, 2) if latency > 0 else None
+
+        scores = r.get("retrieval_scores") or []
+        r["avg_retrieval_score"] = round(sum(scores) / len(scores), 2) if scores else None
+
+        ev = r.get("evaluation") or {}
+        quality_keys = ["answer_correctness", "context_relevance", "faithfulness", "answer_relevance"]
+        vals = [ev.get(k) for k in quality_keys if ev.get(k) is not None]
+        r["avg_quality"] = round(sum(vals) / len(vals), 2) if vals else None
+
+    return run
+
+
+def run_label(run: dict) -> str:
+    meta = run.get("run_metadata", {})
+    return meta.get("rag_model", Path(run["_source_file"]).stem)
+
+
+def run_short_label(run: dict) -> str:
+    """Shorter label for chart axes."""
+    label = run_label(run)
+    # truncate very long model names
+    return label if len(label) <= 30 else label[:27] + "…"
+
+
+def aggregate_run(run: dict) -> dict:
+    """Compute per-run aggregated stats."""
+    results = [r for r in run.get("results", []) if r.get("status") == "success"]
+    if not results:
+        return {}
+
+    def mean(vals):
+        vals = [v for v in vals if v is not None]
+        return round(sum(vals) / len(vals), 2) if vals else None
+
+    ev_keys = ["answer_correctness", "context_relevance", "faithfulness", "answer_relevance"]
+    agg = {
+        "n_questions": len(results),
+        "avg_latency": mean([r.get("latency_sec") for r in results]),
+        "avg_tokens_per_sec": mean([r.get("tokens_per_sec") for r in results]),
+        "avg_output_tokens": mean([r.get("output_token_count") for r in results]),
+        "avg_n_retrieved": mean([r.get("n_retrieved") for r in results]),
+        "avg_retrieval_score": mean([r.get("avg_retrieval_score") for r in results]),
+        "avg_quality": mean([r.get("avg_quality") for r in results]),
+    }
+    for k in ev_keys:
+        agg[f"avg_{k}"] = mean([r.get("evaluation", {}).get(k) for r in results])
+
+    total_latency = sum(r.get("latency_sec") or 0 for r in results)
+    total_tokens = sum(r.get("output_token_count") or 0 for r in results)
+    agg["total_tokens_per_sec"] = round(total_tokens / total_latency, 2) if total_latency > 0 else None
+    agg["success_rate"] = round(len(results) / len(run.get("results", [])) * 100, 1)
+
+    return agg
+
+
+# ─────────────────────────────────────────────
+# HTML Generation
+# ─────────────────────────────────────────────
+
+CSS = """
+@import url('https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=DM+Mono:wght@400;500&family=Lato:wght@300;400;700&display=swap');
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --bg: #f7f6f3;
+  --surface: #ffffff;
+  --surface2: #f0efe9;
+  --border: #dedad2;
+  --accent: #1a6b4a;
+  --accent2: #e8633a;
+  --accent3: #3a6bbf;
+  --accent4: #9b3abf;
+  --text: #1c1c1a;
+  --text-muted: #6b6860;
+  --text-light: #9a9890;
+  --shadow: 0 1px 3px rgba(0,0,0,.07), 0 4px 12px rgba(0,0,0,.04);
+  --shadow-lg: 0 2px 8px rgba(0,0,0,.1), 0 12px 32px rgba(0,0,0,.06);
+  --radius: 10px;
+  --radius-sm: 6px;
+
+  /* chart palette */
+  --c0: #1a6b4a; --c1: #e8633a; --c2: #3a6bbf; --c3: #9b3abf;
+  --c4: #c49a1a; --c5: #3abfbf; --c6: #bf3a6b; --c7: #6bbf3a;
 }
 
-SUPPORTED_EXTENSIONS = list(PARSERS.keys())
+body {
+  font-family: 'Lato', sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.65;
+}
+
+/* ── Layout ── */
+.page-wrap { max-width: 1320px; margin: 0 auto; padding: 0 28px 80px; }
+
+header {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 28px 0 22px;
+  margin-bottom: 40px;
+  position: sticky; top: 0; z-index: 100;
+}
+.header-inner { max-width: 1320px; margin: 0 auto; padding: 0 28px; display: flex; align-items: baseline; gap: 18px; flex-wrap: wrap; }
+header h1 { font-family: 'DM Serif Display', serif; font-size: 1.9rem; color: var(--accent); letter-spacing: -.5px; }
+header .subtitle { font-size: .85rem; color: var(--text-muted); }
+
+/* ── Sections ── */
+.section { margin-bottom: 48px; }
+.section-title {
+  font-family: 'DM Serif Display', serif;
+  font-size: 1.35rem; color: var(--text);
+  border-bottom: 2px solid var(--accent);
+  padding-bottom: 6px; margin-bottom: 22px;
+  display: flex; align-items: center; gap: 10px;
+}
+.section-title .icon { font-size: 1.1rem; }
+
+/* ── Cards ── */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 22px 24px;
+  box-shadow: var(--shadow);
+}
+.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; }
+
+/* ── Run meta card ── */
+.run-card { position: relative; overflow: hidden; }
+.run-card::before {
+  content: '';
+  position: absolute; top: 0; left: 0; right: 0; height: 4px;
+}
+.run-card.c0::before { background: var(--c0); }
+.run-card.c1::before { background: var(--c1); }
+.run-card.c2::before { background: var(--c2); }
+.run-card.c3::before { background: var(--c3); }
+.run-card.c4::before { background: var(--c4); }
+.run-card.c5::before { background: var(--c5); }
+.run-card.c6::before { background: var(--c6); }
+.run-card.c7::before { background: var(--c7); }
+
+.run-card h3 { font-size: .82rem; text-transform: uppercase; letter-spacing: .08em; color: var(--text-muted); margin-bottom: 6px; }
+.run-card .model-name { font-family: 'DM Mono', monospace; font-size: .92rem; color: var(--text); font-weight: 500; word-break: break-all; margin-bottom: 12px; }
+.run-card .meta-row { display: flex; justify-content: space-between; font-size: .8rem; color: var(--text-muted); border-top: 1px solid var(--border); padding-top: 8px; margin-top: 8px; }
+.run-card .meta-kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font-size: .8rem; }
+.run-card .meta-kv .k { color: var(--text-muted); }
+.run-card .meta-kv .v { font-family: 'DM Mono', monospace; font-size: .78rem; }
+
+/* ── Stat chips ── */
+.chip-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.chip {
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 4px 12px;
+  font-size: .78rem;
+  display: flex; align-items: center; gap: 6px;
+}
+.chip .chip-val { font-family: 'DM Mono', monospace; font-weight: 500; color: var(--text); }
+.chip .chip-lbl { color: var(--text-muted); }
+
+/* ── Score badge ── */
+.score-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-family: 'DM Mono', monospace;
+  font-size: .8rem;
+  font-weight: 500;
+}
+.score-badge.high { background: #d4f0e4; color: #1a5c3a; }
+.score-badge.mid  { background: #fdf0d8; color: #8a6010; }
+.score-badge.low  { background: #fde0d8; color: #9a2a1a; }
+
+/* ── Tables ── */
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: .83rem; }
+thead th {
+  background: var(--surface2);
+  font-weight: 700; text-align: left;
+  padding: 9px 12px;
+  border-bottom: 2px solid var(--border);
+  white-space: nowrap;
+  font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted);
+}
+tbody tr { border-bottom: 1px solid var(--border); transition: background .12s; }
+tbody tr:hover { background: var(--surface2); }
+tbody td { padding: 8px 12px; vertical-align: top; }
+tbody td.mono { font-family: 'DM Mono', monospace; font-size: .78rem; }
+.best-val { font-weight: 700; color: var(--accent); }
+
+/* ── Charts ── */
+.chart-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(480px, 1fr)); gap: 20px; }
+.chart-container { position: relative; height: 320px; }
+.chart-container.tall { height: 420px; }
+.chart-container.short { height: 240px; }
+
+.export-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  background: var(--surface2); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); padding: 4px 10px;
+  font-size: .75rem; cursor: pointer; color: var(--text-muted);
+  float: right; margin-bottom: 8px;
+  transition: background .15s;
+}
+.export-btn:hover { background: var(--border); color: var(--text); }
+
+/* ── Per-question table ── */
+.q-table thead th { position: sticky; top: 0; z-index: 1; }
+.q-badge { display: inline-block; padding: 1px 6px; border-radius: 3px; font-size: .7rem; font-family: 'DM Mono', monospace; }
+.diff-positive { color: var(--accent); }
+.diff-negative { color: var(--accent2); }
+
+/* ── Tabs ── */
+.tabs { display: flex; gap: 2px; margin-bottom: 16px; border-bottom: 2px solid var(--border); }
+.tab-btn {
+  background: none; border: none; cursor: pointer;
+  padding: 8px 16px; font-size: .85rem; color: var(--text-muted);
+  border-bottom: 2px solid transparent; margin-bottom: -2px;
+  transition: color .15s, border-color .15s;
+  font-family: 'Lato', sans-serif;
+}
+.tab-btn.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 700; }
+.tab-panel { display: none; }
+.tab-panel.active { display: block; }
+
+/* ── Radar ── */
+.radar-wrap { display: flex; flex-wrap: wrap; gap: 20px; justify-content: center; }
+
+/* ── Footer ── */
+footer { text-align: center; font-size: .75rem; color: var(--text-light); padding-top: 24px; border-top: 1px solid var(--border); }
+
+/* ── Responsive ── */
+@media (max-width: 700px) {
+  .chart-grid { grid-template-columns: 1fr; }
+  .card-grid { grid-template-columns: 1fr; }
+}
+
+/* ── Print / Export ── */
+@media print {
+  header { position: static; }
+  .export-btn { display: none; }
+}
+"""
+
+JS_UTILS = """
+// Color palette (CSS var values resolved at runtime)
+const PALETTE = ['#1a6b4a','#e8633a','#3a6bbf','#9b3abf','#c49a1a','#3abfbf','#bf3a6b','#6bbf3a'];
+const PALETTE_ALPHA = (i, a) => hexAlpha(PALETTE[i % PALETTE.length], a);
+
+function hexAlpha(hex, alpha) {
+  const r = parseInt(hex.slice(1,3),16), g = parseInt(hex.slice(3,5),16), b = parseInt(hex.slice(5,7),16);
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+
+function exportChart(canvasId, filename) {
+  const canvas = document.getElementById(canvasId);
+  if (!canvas) return;
+  // white bg for PNG
+  const tmpCanvas = document.createElement('canvas');
+  tmpCanvas.width = canvas.width; tmpCanvas.height = canvas.height;
+  const ctx = tmpCanvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, tmpCanvas.width, tmpCanvas.height);
+  ctx.drawImage(canvas, 0, 0);
+  const a = document.createElement('a');
+  a.href = tmpCanvas.toDataURL('image/png');
+  a.download = filename + '.png';
+  a.click();
+}
+
+// Tab switching
+function initTabs() {
+  document.querySelectorAll('.tabs').forEach(tabsEl => {
+    tabsEl.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const panel = btn.dataset.panel;
+        tabsEl.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        const container = tabsEl.nextElementSibling;
+        container.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+        container.querySelector(`#${panel}`)?.classList.add('active');
+      });
+    });
+  });
+}
+
+// Score coloring
+function scoreBadge(val) {
+  if (val === null || val === undefined) return '<span class="score-badge">N/A</span>';
+  const cls = val >= 80 ? 'high' : val >= 50 ? 'mid' : 'low';
+  return `<span class="score-badge ${cls}">${val}</span>`;
+}
+
+// Best value in array
+function isBest(val, arr, higher=true) {
+  const clean = arr.filter(v => v !== null && v !== undefined);
+  if (!clean.length) return false;
+  return higher ? val === Math.max(...clean) : val === Math.min(...clean);
+}
+"""
 
 
---- END OF FILE: app/services/doc_parser.py ---
+def color_class(i: int) -> str:
+    return f"c{i % 8}"
+
+
+def safe(val, fmt=None, decimals=2):
+    if val is None:
+        return "—"
+    if fmt == "pct":
+        return f"{val:.{decimals}f}%"
+    if fmt == "dec":
+        return f"{val:.{decimals}f}"
+    return str(val)
+
+
+def score_cls(val):
+    if val is None:
+        return "score-badge"
+    if val >= 80:
+        return "score-badge high"
+    if val >= 50:
+        return "score-badge mid"
+    return "score-badge low"
+
+
+def json_val(v):
+    if v is None:
+        return "null"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, str):
+        return json.dumps(v)
+    return str(v)
+
+
+def build_html(runs: list[dict]) -> str:
+    runs = [enrich_run(r) for r in runs]
+    aggs = [aggregate_run(r) for r in runs]
+    labels = [run_label(r) for r in runs]
+    short_labels = [run_short_label(r) for r in runs]
+
+    ev_keys = ["answer_correctness", "context_relevance", "faithfulness", "answer_relevance"]
+    ev_labels = ["Correctness", "Context Rel.", "Faithfulness", "Answer Rel."]
+
+    now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
+    n_runs = len(runs)
+
+    # ── Per-question merged table data ──
+    # Build question list (union, by query text)
+    all_questions = []
+    seen_q = set()
+    for run in runs:
+        for r in run.get("results", []):
+            q = r.get("query", "")
+            if q not in seen_q:
+                seen_q.add(q)
+                all_questions.append(q)
+
+    # Map: query -> run_index -> result
+    q_map: dict[str, list] = {q: [None] * n_runs for q in all_questions}
+    for ri, run in enumerate(runs):
+        for r in run.get("results", []):
+            q = r.get("query", "")
+            if q in q_map:
+                q_map[q][ri] = r
+
+    # ── Build sections ──
+
+    # 1. Run metadata cards
+    run_cards_html = ""
+    for i, (run, agg) in enumerate(zip(runs, aggs)):
+        meta = run.get("run_metadata", {})
+        hw = meta.get("hardware_info", {})
+        ret = meta.get("retriever_config", {})
+        ts = meta.get("timestamp", "")
+        try:
+            ts = datetime.fromisoformat(ts.replace("Z", "+00:00")).strftime("%Y-%m-%d %H:%M")
+        except:
+            pass
+
+        chips = ""
+        if agg.get("avg_quality") is not None:
+            chips += f'<div class="chip"><span class="chip-val">{agg["avg_quality"]:.1f}</span><span class="chip-lbl">avg quality</span></div>'
+        if agg.get("avg_latency") is not None:
+            chips += f'<div class="chip"><span class="chip-val">{agg["avg_latency"]:.2f}s</span><span class="chip-lbl">avg latency</span></div>'
+        if agg.get("avg_tokens_per_sec") is not None:
+            chips += f'<div class="chip"><span class="chip-val">{agg["avg_tokens_per_sec"]:.1f}</span><span class="chip-lbl">tok/s</span></div>'
+
+        run_cards_html += f"""
+        <div class="card run-card {color_class(i)}">
+          <h3>Run #{i+1}</h3>
+          <div class="model-name">{labels[i]}</div>
+          <div class="meta-kv">
+            <span class="k">Embedding</span><span class="v">{meta.get('embedding_model','—')}</span>
+            <span class="k">Evaluator</span><span class="v">{meta.get('evaluator_model','—')}</span>
+            <span class="k">Top-K</span><span class="v">{ret.get('top_k','—')}</span>
+            <span class="k">Questions</span><span class="v">{agg.get('n_questions','—')}</span>
+            <span class="k">Success</span><span class="v">{agg.get('success_rate','—')}%</span>
+            <span class="k">CPU</span><span class="v">{hw.get('cpu_model','—')}</span>
+            <span class="k">GPU</span><span class="v">{hw.get('gpu_model','—')}</span>
+            <span class="k">RAM</span><span class="v">{hw.get('ram_total','—')}</span>
+            <span class="k">Timestamp</span><span class="v">{ts}</span>
+          </div>
+          <div class="chip-row">{chips}</div>
+        </div>"""
+
+    # 2. Summary table
+    def td_best(vals, val, higher=True, fmt="dec", decimals=2):
+        cls = ""
+        clean = [v for v in vals if v is not None]
+        if clean and val is not None:
+            best = max(clean) if higher else min(clean)
+            if abs(val - best) < 1e-6:
+                cls = ' class="best-val"'
+        return f"<td{cls}>{safe(val, fmt, decimals)}</td>"
+
+    agg_rows = ""
+    for i, (run, agg) in enumerate(zip(runs, aggs)):
+        dot = f'<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--c{i%8});margin-right:6px;"></span>'
+        agg_rows += f"<tr><td>{dot}{short_labels[i]}</td>"
+
+        quality_vals = [a.get("avg_quality") for a in aggs]
+        latency_vals = [a.get("avg_latency") for a in aggs]
+        tps_vals = [a.get("avg_tokens_per_sec") for a in aggs]
+        tokens_vals = [a.get("avg_output_tokens") for a in aggs]
+        retrieval_vals = [a.get("avg_retrieval_score") for a in aggs]
+        nret_vals = [a.get("avg_n_retrieved") for a in aggs]
+
+        for ek in ev_keys:
+            vals = [a.get(f"avg_{ek}") for a in aggs]
+            val = agg.get(f"avg_{ek}")
+            agg_rows += td_best(vals, val, True, "dec", 1)
+
+        agg_rows += td_best(quality_vals, agg.get("avg_quality"), True, "dec", 1)
+        agg_rows += td_best(latency_vals, agg.get("avg_latency"), False, "dec", 2)
+        agg_rows += td_best(tps_vals, agg.get("avg_tokens_per_sec"), True, "dec", 1)
+        agg_rows += td_best(tokens_vals, agg.get("avg_output_tokens"), True, "dec", 0)
+        agg_rows += td_best(retrieval_vals, agg.get("avg_retrieval_score"), True, "dec", 1)
+        agg_rows += td_best(nret_vals, agg.get("avg_n_retrieved"), True, "dec", 1)
+        agg_rows += "</tr>"
+
+    # 3. Per-question table
+    q_rows = ""
+    for qi, q in enumerate(all_questions):
+        results_for_q = q_map[q]
+        q_short = q if len(q) <= 80 else q[:77] + "…"
+
+        # collect quality scores across runs for this question
+        qual_vals = []
+        for r in results_for_q:
+            if r:
+                ev = r.get("evaluation") or {}
+                vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
+                qual_vals.append(round(sum(vals)/len(vals), 1) if vals else None)
+            else:
+                qual_vals.append(None)
+
+        q_rows += f'<tr><td class="mono" style="color:var(--text-muted)">Q{qi+1}</td><td style="max-width:280px;font-size:.78rem">{q_short}</td>'
+        for ri, r in enumerate(results_for_q):
+            if r is None:
+                q_rows += "<td>—</td>"
+                continue
+            ev = r.get("evaluation") or {}
+            aq = qual_vals[ri]
+            badge = f'<span class="{score_cls(aq)}">{aq if aq is not None else "N/A"}</span>'
+            lat = r.get("latency_sec")
+            tps = r.get("tokens_per_sec")
+            q_rows += f'<td style="text-align:center">{badge}<br><small style="color:var(--text-muted)">{safe(lat,"dec",1)}s · {safe(tps,"dec",0)} t/s</small></td>'
+        q_rows += "</tr>"
+
+    # ── Chart data as JS ──
+    labels_js = json.dumps(short_labels)
+    ev_labels_js = json.dumps(ev_labels)
+
+    def agg_array(key):
+        return json.dumps([a.get(key) for a in aggs])
+
+    # Per-question quality per run (for line chart)
+    q_labels_js = json.dumps([f"Q{i+1}" for i in range(len(all_questions))])
+    q_quality_datasets = []
+    for ri, run in enumerate(runs):
+        per_q = []
+        for q in all_questions:
+            r = q_map[q][ri]
+            if r:
+                ev = r.get("evaluation") or {}
+                vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
+                per_q.append(round(sum(vals)/len(vals), 1) if vals else None)
+            else:
+                per_q.append(None)
+        q_quality_datasets.append({
+            "label": short_labels[ri],
+            "data": per_q,
+            "borderColor": f"PALETTE[{ri % 8}]",
+            "backgroundColor": f"PALETTE_ALPHA_({ri % 8}_,_0.12)",
+            "tension": 0.35,
+            "pointRadius": 4,
+            "pointHoverRadius": 6,
+            "fill": False,
+            "spanGaps": True,
+        })
+
+    # Serialize datasets carefully
+    def make_line_dataset(ri, data):
+        return (f'{{"label":{json.dumps(short_labels[ri])},'
+                f'"data":{json.dumps(data)},'
+                f'"borderColor":PALETTE[{ri%8}],'
+                f'"backgroundColor":PALETTE_ALPHA({ri%8},0.12),'
+                f'"tension":0.35,"pointRadius":4,"pointHoverRadius":6,"fill":false,"spanGaps":true}}')
+
+    q_datasets_js_parts = []
+    for ri, run in enumerate(runs):
+        per_q = []
+        for q in all_questions:
+            r = q_map[q][ri]
+            if r:
+                ev = r.get("evaluation") or {}
+                vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
+                per_q.append(round(sum(vals)/len(vals), 1) if vals else None)
+            else:
+                per_q.append(None)
+        q_datasets_js_parts.append(make_line_dataset(ri, per_q))
+    q_datasets_js = "[" + ",".join(q_datasets_js_parts) + "]"
+
+    # Radar data (per run, 4 metrics)
+    radar_datasets_parts = []
+    for ri, agg in enumerate(aggs):
+        vals = [agg.get(f"avg_{k}") or 0 for k in ev_keys]
+        radar_datasets_parts.append(
+            f'{{"label":{json.dumps(short_labels[ri])},'
+            f'"data":{json.dumps(vals)},'
+            f'"borderColor":PALETTE[{ri%8}],'
+            f'"backgroundColor":PALETTE_ALPHA({ri%8},0.18),'
+            f'"pointBackgroundColor":PALETTE[{ri%8}]}}'
+        )
+    radar_datasets_js = "[" + ",".join(radar_datasets_parts) + "]"
+
+    # Latency vs quality scatter
+    scatter_datasets_parts = []
+    for ri, run in enumerate(runs):
+        pts = []
+        for r in run.get("results", []):
+            if r.get("status") != "success":
+                continue
+            lat = r.get("latency_sec")
+            ev = r.get("evaluation") or {}
+            vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
+            qual = round(sum(vals)/len(vals), 1) if vals else None
+            if lat is not None and qual is not None:
+                pts.append({"x": round(lat, 3), "y": qual})
+        scatter_datasets_parts.append(
+            f'{{"label":{json.dumps(short_labels[ri])},'
+            f'"data":{json.dumps(pts)},'
+            f'"backgroundColor":PALETTE_ALPHA({ri%8},0.6),'
+            f'"borderColor":PALETTE[{ri%8}],'
+            f'"pointRadius":5,"pointHoverRadius":7}}'
+        )
+    scatter_datasets_js = "[" + ",".join(scatter_datasets_parts) + "]"
+
+    # Token/s per question
+    tps_datasets_parts = []
+    for ri, run in enumerate(runs):
+        per_q = []
+        for q in all_questions:
+            r = q_map[q][ri]
+            per_q.append(r.get("tokens_per_sec") if r else None)
+        tps_datasets_parts.append(make_line_dataset(ri, per_q))
+    tps_datasets_js = "[" + ",".join(tps_datasets_parts) + "]"
+
+    # Per-category (if category field present)
+    categories = sorted(set(
+        r.get("category", "—")
+        for run in runs
+        for r in run.get("results", [])
+        if r.get("category")
+    ))
+
+    cat_data = {}
+    for cat in categories:
+        cat_data[cat] = []
+        for ri, run in enumerate(runs):
+            results_in_cat = [r for r in run.get("results", []) if r.get("category") == cat and r.get("status") == "success"]
+            if not results_in_cat:
+                cat_data[cat].append(None)
+                continue
+            qs = []
+            for r in results_in_cat:
+                ev = r.get("evaluation") or {}
+                vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
+                qs.append(round(sum(vals)/len(vals), 1) if vals else None)
+            qs = [v for v in qs if v is not None]
+            cat_data[cat].append(round(sum(qs)/len(qs), 1) if qs else None)
+
+    cat_bar_datasets_parts = []
+    for ri in range(n_runs):
+        vals = [cat_data[cat][ri] for cat in categories]
+        cat_bar_datasets_parts.append(
+            f'{{"label":{json.dumps(short_labels[ri])},'
+            f'"data":{json.dumps(vals)},'
+            f'"backgroundColor":PALETTE_ALPHA({ri%8},0.75),'
+            f'"borderColor":PALETTE[{ri%8}],'
+            f'"borderWidth":1.5}}'
+        )
+    cat_bar_datasets_js = "[" + ",".join(cat_bar_datasets_parts) + "]"
+    categories_js = json.dumps(categories)
+
+    # Per-question table header for runs
+    pq_run_headers = "".join(f'<th>{short_labels[i]} <small style="font-size:.65rem">(quality · lat · tps)</small></th>' for i in range(n_runs))
+
+    # Pre-compute conditional chart JavaScript code
+    cat_bar_chart_js = ""
+    cat_tab_button = ""
+    if len(categories) > 1:
+        cat_tab_button = "<button class='tab-btn' data-panel='tab-cat'>By Category</button>"
+        cat_tab_panel = f"""<div class='tab-panel' id='tab-cat'><div class='card'><button class='export-btn' onclick="exportChart('barCat','bar_category')">⬇ Export PNG</button><div class='chart-container'><canvas id='barCat'></canvas></div></div></div>"""
+        cat_bar_chart_js = f"""
+// ── Bar by Category ──
+new Chart(document.getElementById('barCat'), {{
+  type: 'bar',
+  data: {{
+    labels: {categories_js},
+    datasets: {cat_bar_datasets_js}
+  }},
+  options: {{
+    responsive: true, maintainAspectRatio: false,
+    scales: {{
+      y: {{ min: 0, max: 100, grid: {{ color: '#eeecea' }}, title: {{ display: true, text: 'Avg Quality Score' }} }},
+      x: {{ grid: {{ display: false }} }}
+    }},
+    plugins: {{ legend: {{ position: 'bottom' }} }}
+  }}
+}});"""
+    else:
+        cat_tab_panel = ""
+
+    # Build HTML
+    html = f"""<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RAG Benchmark Report</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>{CSS}</style>
+</head>
+<body>
+
+<header>
+  <div class="header-inner">
+    <h1>RAG Benchmark Report</h1>
+    <span class="subtitle">Generated {now_str} &nbsp;·&nbsp; {n_runs} run{'s' if n_runs!=1 else ''} compared</span>
+  </div>
+</header>
+
+<div class="page-wrap">
+
+  <!-- ── Run Overview ── -->
+  <section class="section">
+    <div class="section-title"><span class="icon">⚙️</span> Run Configuration</div>
+    <div class="card-grid">
+      {run_cards_html}
+    </div>
+  </section>
+
+  <!-- ── Summary Table ── -->
+  <section class="section">
+    <div class="section-title"><span class="icon">📊</span> Aggregate Metrics</div>
+    <div class="card">
+      <p style="font-size:.8rem;color:var(--text-muted);margin-bottom:12px">
+        <strong>Bold</strong> = best value per column. Quality scores: 0–100.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Model</th>
+              {"".join(f"<th>{l}</th>" for l in ev_labels)}
+              <th>Avg Quality</th>
+              <th>Avg Latency ↓</th>
+              <th>Avg Tok/s ↑</th>
+              <th>Avg Tokens</th>
+              <th>Avg Ret.Score</th>
+              <th>Avg N Retrieved</th>
+            </tr>
+          </thead>
+          <tbody>{agg_rows}</tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Quality Charts ── -->
+  <section class="section">
+    <div class="section-title"><span class="icon">🎯</span> Quality Analysis</div>
+
+    <div class="tabs">
+      <button class="tab-btn active" data-panel="tab-radar">Radar</button>
+      <button class="tab-btn" data-panel="tab-bar">Bar Chart</button>
+      <button class="tab-btn" data-panel="tab-perq">Per Question</button>
+      {cat_tab_button}
+    </div>
+
+    <div>
+      <!-- Radar -->
+      <div class="tab-panel active" id="tab-radar">
+        <div class="card">
+          <button class="export-btn" onclick="exportChart('radarChart','radar_quality')">⬇ Export PNG</button>
+          <div class="chart-container" style="height:380px">
+            <canvas id="radarChart"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bar -->
+      <div class="tab-panel" id="tab-bar">
+        <div class="card">
+          <button class="export-btn" onclick="exportChart('barQuality','bar_quality')">⬇ Export PNG</button>
+          <div class="chart-container">
+            <canvas id="barQuality"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <!-- Per Question Line -->
+      <div class="tab-panel" id="tab-perq">
+        <div class="card">
+          <button class="export-btn" onclick="exportChart('linePerQ','line_per_question')">⬇ Export PNG</button>
+          <div class="chart-container tall">
+            <canvas id="linePerQ"></canvas>
+          </div>
+        </div>
+      </div>
+
+      {cat_tab_panel}
+    </div>
+  </section>
+
+  <!-- ── Performance Charts ── -->
+  <section class="section">
+    <div class="section-title"><span class="icon">⚡</span> Performance</div>
+    <div class="chart-grid">
+      <div class="card">
+        <button class="export-btn" onclick="exportChart('scatterLatQ','scatter_lat_quality')">⬇ Export PNG</button>
+        <div style="font-weight:700;margin-bottom:8px;font-size:.85rem">Latency vs Quality (per question)</div>
+        <div class="chart-container">
+          <canvas id="scatterLatQ"></canvas>
+        </div>
+      </div>
+      <div class="card">
+        <button class="export-btn" onclick="exportChart('lineTps','line_tokens_per_sec')">⬇ Export PNG</button>
+        <div style="font-weight:700;margin-bottom:8px;font-size:.85rem">Tokens/s per question</div>
+        <div class="chart-container">
+          <canvas id="lineTps"></canvas>
+        </div>
+      </div>
+      <div class="card">
+        <button class="export-btn" onclick="exportChart('barLatency','bar_latency')">⬇ Export PNG</button>
+        <div style="font-weight:700;margin-bottom:8px;font-size:.85rem">Average Latency (s) by run</div>
+        <div class="chart-container short">
+          <canvas id="barLatency"></canvas>
+        </div>
+      </div>
+      <div class="card">
+        <button class="export-btn" onclick="exportChart('barTps','bar_tps')">⬇ Export PNG</button>
+        <div style="font-weight:700;margin-bottom:8px;font-size:.85rem">Average Tokens/s by run</div>
+        <div class="chart-container short">
+          <canvas id="barTps"></canvas>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Per-Question Detail ── -->
+  <section class="section">
+    <div class="section-title"><span class="icon">🔍</span> Per-Question Detail</div>
+    <div class="card">
+      <div class="table-wrap" style="max-height:520px;overflow-y:auto">
+        <table class="q-table">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Query</th>
+              {pq_run_headers}
+            </tr>
+          </thead>
+          <tbody>{q_rows}</tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+</div><!-- page-wrap -->
+
+<footer class="page-wrap">
+  RAG Benchmark Report · {now_str} · {n_runs} model{'s' if n_runs!=1 else ''} evaluated
+</footer>
+
+<script>
+{JS_UTILS}
+
+// ─── Chart defaults ───
+Chart.defaults.font.family = "'Lato', sans-serif";
+Chart.defaults.font.size = 12;
+Chart.defaults.color = '#6b6860';
+Chart.defaults.plugins.legend.position = 'bottom';
+
+const LABELS = {labels_js};
+const EV_LABELS = {ev_labels_js};
+
+// ── Radar ──
+new Chart(document.getElementById('radarChart'), {{
+  type: 'radar',
+  data: {{
+    labels: EV_LABELS,
+    datasets: {radar_datasets_js}
+  }},
+  options: {{
+    responsive: true, maintainAspectRatio: false,
+    scales: {{ r: {{ min: 0, max: 100, ticks: {{ stepSize: 20, backdropColor: 'transparent' }},
+      grid: {{ color: '#dedad2' }}, pointLabels: {{ font: {{ size: 13 }} }} }} }},
+    plugins: {{ legend: {{ position: 'bottom' }} }}
+  }}
+}});
+
+// ── Bar Quality — placeholder canvas, filled by IIFE below ──
+// (see re-render block at bottom)
+
+// ── Line Per-Question Quality ──
+new Chart(document.getElementById('linePerQ'), {{
+  type: 'line',
+  data: {{
+    labels: {q_labels_js},
+    datasets: {q_datasets_js}
+  }},
+  options: {{
+    responsive: true, maintainAspectRatio: false,
+    scales: {{
+      y: {{ min: 0, max: 100, grid: {{ color: '#eeecea' }}, title: {{ display: true, text: 'Avg Quality Score' }} }},
+      x: {{ grid: {{ color: '#eeecea' }} }}
+    }},
+    plugins: {{ legend: {{ position: 'bottom' }}, tooltip: {{ mode: 'index', intersect: false }} }},
+    interaction: {{ mode: 'index', intersect: false }}
+  }}
+}});
+
+{"// ── Bar by Category ──" if len(categories) > 1 else ""}
+{cat_bar_chart_js}
+
+// ── Scatter Latency vs Quality ──
+new Chart(document.getElementById('scatterLatQ'), {{
+  type: 'scatter',
+  data: {{ datasets: {scatter_datasets_js} }},
+  options: {{
+    responsive: true, maintainAspectRatio: false,
+    scales: {{
+      x: {{ title: {{ display: true, text: 'Latency (s)' }}, grid: {{ color: '#eeecea' }} }},
+      y: {{ min: 0, max: 100, title: {{ display: true, text: 'Avg Quality' }}, grid: {{ color: '#eeecea' }} }}
+    }},
+    plugins: {{ legend: {{ position: 'bottom' }}, tooltip: {{ callbacks: {{
+      label: ctx => `${{ctx.dataset.label}}: lat=${{ctx.parsed.x}}s, quality=${{ctx.parsed.y}}`
+    }} }} }}
+  }}
+}});
+
+// ── Line Tokens/s ──
+new Chart(document.getElementById('lineTps'), {{
+  type: 'line',
+  data: {{
+    labels: {q_labels_js},
+    datasets: {tps_datasets_js}
+  }},
+  options: {{
+    responsive: true, maintainAspectRatio: false,
+    scales: {{
+      y: {{ grid: {{ color: '#eeecea' }}, title: {{ display: true, text: 'Tokens/s' }} }},
+      x: {{ grid: {{ color: '#eeecea' }} }}
+    }},
+    plugins: {{ legend: {{ position: 'bottom' }}, tooltip: {{ mode: 'index', intersect: false }} }},
+    interaction: {{ mode: 'index', intersect: false }}
+  }}
+}});
+
+// ── Bar Avg Latency ──
+(function() {{
+  const latData = {agg_array("avg_latency")};
+  new Chart(document.getElementById('barLatency'), {{
+    type: 'bar',
+    data: {{
+      labels: LABELS,
+      datasets: [{{
+        label: 'Avg Latency (s)',
+        data: latData,
+        backgroundColor: LABELS.map((_,i) => PALETTE_ALPHA(i, 0.75)),
+        borderColor: LABELS.map((_,i) => PALETTE[i]),
+        borderWidth: 1.5,
+      }}]
+    }},
+    options: {{
+      responsive: true, maintainAspectRatio: false,
+      scales: {{
+        y: {{ grid: {{ color: '#eeecea' }}, title: {{ display: true, text: 'Seconds ↓' }} }},
+        x: {{ grid: {{ display: false }} }}
+      }},
+      plugins: {{ legend: {{ display: false }} }}
+    }}
+  }});
+}})();
+
+// ── Bar Avg TPS ──
+(function() {{
+  const tpsData = {agg_array("avg_tokens_per_sec")};
+  new Chart(document.getElementById('barTps'), {{
+    type: 'bar',
+    data: {{
+      labels: LABELS,
+      datasets: [{{
+        label: 'Avg Tokens/s',
+        data: tpsData,
+        backgroundColor: LABELS.map((_,i) => PALETTE_ALPHA(i, 0.75)),
+        borderColor: LABELS.map((_,i) => PALETTE[i]),
+        borderWidth: 1.5,
+      }}]
+    }},
+    options: {{
+      responsive: true, maintainAspectRatio: false,
+      scales: {{
+        y: {{ grid: {{ color: '#eeecea' }}, title: {{ display: true, text: 'Tokens/s ↑' }} }},
+        x: {{ grid: {{ display: false }} }}
+      }},
+      plugins: {{ legend: {{ display: false }} }}
+    }}
+  }});
+}})();
+
+// Fix barQuality — re-render with correct data
+(function() {{
+  const existing = Chart.getChart('barQuality');
+  if (existing) existing.destroy();
+  const rawByRun = [{",".join(f"[{','.join(str(a.get(f'avg_{k}') or 0) for k in ev_keys)}]" for a in aggs)}];
+  new Chart(document.getElementById('barQuality'), {{
+    type: 'bar',
+    data: {{
+      labels: EV_LABELS,
+      datasets: LABELS.map((lbl, i) => ({{
+        label: lbl,
+        data: rawByRun[i],
+        backgroundColor: PALETTE_ALPHA(i, 0.75),
+        borderColor: PALETTE[i],
+        borderWidth: 1.5,
+      }}))
+    }},
+    options: {{
+      responsive: true, maintainAspectRatio: false,
+      scales: {{
+        y: {{ min: 0, max: 100, grid: {{ color: '#eeecea' }}, title: {{ display: true, text: 'Score (0–100)' }} }},
+        x: {{ grid: {{ display: false }} }}
+      }},
+      plugins: {{ legend: {{ position: 'bottom' }} }}
+    }}
+  }});
+}})();
+
+initTabs();
+</script>
+</body>
+</html>"""
+
+    return html
+
+
+# ─────────────────────────────────────────────
+# Main
+# ─────────────────────────────────────────────
+
+def main():
+    parser = argparse.ArgumentParser(description="RAG Benchmark HTML Report Generator")
+    parser.add_argument("--folder", "-f", metavar="PATH",
+                        help="Folder to scan for *_evaluated.json files")
+    parser.add_argument("--filelist", "-l", metavar="TXT",
+                        help=".txt file listing paths (folders or .json files, one per line)")
+    parser.add_argument("--output", "-o", metavar="HTML", default="rag_report.html",
+                        help="Output HTML file (default: rag_report.html)")
+    args = parser.parse_args()
+
+    files = collect_files(args)
+    if not files:
+        sys.exit("[ERROR] No *_evaluated.json files found. Check --folder or --filelist.")
+
+    print(f"[INFO] Loaded {len(files)} file(s):")
+    for f in files:
+        print(f"       {f}")
+
+    runs = load_runs(files)
+    if len(runs) < 1:
+        sys.exit("[ERROR] No valid runs loaded.")
+
+    if len(runs) == 1:
+        print("[WARN] Only 1 run found — report will show single-run stats without comparison.")
+
+    html = build_html(runs)
+    out = Path(args.output)
+    out.write_text(html, encoding="utf-8")
+    print(f"[OK]  Report written to: {out.resolve()}")
+
+
+if __name__ == "__main__":
+    main()
+
+
+--- END OF FILE: app/services/benchmark_report.py ---
 ----------------------------------------
 
 --- START OF FILE: app/services/evaluator.py ---
@@ -619,7 +1498,10 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None) 
             )
 
         if progress_callback:
-            progress_callback(i + 1, total, row["query"])
+            should_continue = progress_callback(i + 1, total, row["query"])
+            if should_continue is False:
+                logger.info("Evaluation for run %d cancelled by user", run_id)
+                return
 
         # Small delay to avoid rate-limiting on cloud providers
         if provider == "google":
@@ -629,230 +1511,6 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None) 
 
 
 --- END OF FILE: app/services/evaluator.py ---
-----------------------------------------
-
---- START OF FILE: app/services/exporter.py ---
-
-"""
-Export service.
-Converts DB records to the original JSON format used by run_tests.py / evaluate_tests.py.
-"""
-from __future__ import annotations
-
-import json
-from datetime import datetime, timezone
-
-from ..database import get_db
-
-
-def export_run_json(run_id: int, include_evaluations: bool = False) -> dict:
-    """Build the full run JSON matching the legacy format."""
-    with get_db() as conn:
-        run = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
-        if not run:
-            raise ValueError(f"Run {run_id} not found")
-
-        results = conn.execute(
-            "SELECT * FROM run_results WHERE run_id = ? ORDER BY id",
-            (run_id,),
-        ).fetchall()
-
-        # Evaluations indexed by result_id
-        evals = {}
-        if include_evaluations:
-            rows = conn.execute(
-                """SELECT e.*, rr.id as rr_id
-                   FROM evaluations e
-                   JOIN run_results rr ON rr.id = e.result_id
-                   WHERE rr.run_id = ?""",
-                (run_id,),
-            ).fetchall()
-            for row in rows:
-                evals[row["result_id"]] = dict(row)
-
-    run_dict = dict(run)
-    metadata = {
-        "timestamp": run_dict.get("started_at") or run_dict.get("created_at"),
-        "rag_model": run_dict.get("rag_model", ""),
-        "embedding_model": run_dict.get("embedding_model", ""),
-        "retriever_config": {"top_k": run_dict.get("top_k", 8)},
-        "evaluator_model": None,
-        "hardware_info": {},
-    }
-
-    items = []
-    for i, row in enumerate(results, 1):
-        r = dict(row)
-
-        # Deserialize JSON strings
-        retrieved_contexts = r.get("retrieved_contexts")
-        if isinstance(retrieved_contexts, str):
-            try:
-                retrieved_contexts = json.loads(retrieved_contexts)
-            except Exception:
-                retrieved_contexts = []
-
-        retrieval_scores = r.get("retrieval_scores")
-        if isinstance(retrieval_scores, str):
-            try:
-                retrieval_scores = json.loads(retrieval_scores)
-            except Exception:
-                retrieval_scores = []
-
-        item = {
-            "id": i,
-            "category": r.get("category", "standard"),
-            "query": r.get("query", ""),
-            "expected_answer": r.get("expected_answer", ""),
-            "generated_answer": r.get("generated_answer", ""),
-            "retrieved_contexts": retrieved_contexts or [],
-            "latency_sec": r.get("latency_sec", 0.0),
-            "status": r.get("status", "pending"),
-            "n_retrieved": r.get("n_retrieved", 0),
-            "retrieval_scores": retrieval_scores or [],
-            "output_token_count": r.get("output_token_count", 0),
-        }
-
-        if include_evaluations and r["id"] in evals:
-            ev = evals[r["id"]]
-            item["evaluation"] = {
-                "model": ev["evaluator_model"],
-                "answer_correctness": ev["answer_correctness"],
-                "context_relevance": ev["context_relevance"],
-                "faithfulness": ev["faithfulness"],
-                "answer_relevance": ev["answer_relevance"],
-            }
-            metadata["evaluator_model"] = ev["evaluator_model"]
-
-        items.append(item)
-
-    return {"run_metadata": metadata, "results": items}
-
-
-def export_golden_dataset_json(project_id: int) -> list[dict]:
-    with get_db() as conn:
-        items = conn.execute(
-            "SELECT * FROM golden_items WHERE project_id = ? ORDER BY id",
-            (project_id,),
-        ).fetchall()
-    return [
-        {
-            "query": row["query"],
-            "expected_answer": row["expected_answer"],
-            "source_file": row["source_file"] or "",
-            "category": row["category"],
-        }
-        for row in items
-    ]
-
-
---- END OF FILE: app/services/exporter.py ---
-----------------------------------------
-
---- START OF FILE: app/services/llm_client.py ---
-
-"""
-LLM client abstraction.
-Supports: Ollama (local) and Google Gemini (cloud).
-Provider and model are resolved at call time from settings.
-"""
-from __future__ import annotations
-
-import json
-import logging
-from typing import Any
-
-import httpx
-
-logger = logging.getLogger(__name__)
-
-
-class OllamaClient:
-    def __init__(self, base_url: str, model: str):
-        self.base_url = base_url.rstrip("/")
-        self.model = model
-
-    def generate(self, prompt: str, temperature: float = 0.7) -> str:
-        url = f"{self.base_url}/api/generate"
-        payload = {
-            "model": self.model,
-            "prompt": prompt,
-            "stream": False,
-            "options": {"temperature": temperature},
-        }
-        with httpx.Client(timeout=120) as client:
-            resp = client.post(url, json=payload)
-            resp.raise_for_status()
-            return resp.json().get("response", "").strip()
-
-    def list_models(self) -> list[str]:
-        try:
-            with httpx.Client(timeout=10) as client:
-                resp = client.get(f"{self.base_url}/api/tags")
-                resp.raise_for_status()
-                return [m["name"] for m in resp.json().get("models", [])]
-        except Exception as exc:
-            logger.warning("Cannot list Ollama models: %s", exc)
-            return []
-
-
-class GeminiClient:
-    def __init__(self, api_key: str, model: str):
-        self.api_key = api_key
-        self.model = model
-
-    def generate(self, prompt: str, temperature: float = 0.2) -> str:
-        from google import genai
-        from google.genai import types as genai_types
-        import os
-        os.environ["GOOGLE_API_KEY"] = self.api_key
-        client = genai.Client()
-        resp = client.models.generate_content(
-            model=self.model,
-            contents=prompt,
-            config=genai_types.GenerateContentConfig(
-                temperature=temperature,
-                max_output_tokens=2048,
-            ),
-        )
-        return (resp.text or "").strip()
-
-    def list_models(self) -> list[str]:
-        return [
-            "gemini-2.0-flash",
-            "gemini-2.0-flash-lite",
-            "gemini-1.5-pro",
-            "gemini-1.5-flash",
-        ]
-
-
-def get_llm_client(settings: dict[str, str], role: str = "default") -> OllamaClient | GeminiClient:
-    """
-    Build the right client based on settings.
-    role: 'question_gen' | 'evaluator' | 'default'
-    If role-specific model is set, it overrides the global model.
-    """
-    provider = settings.get("llm_provider", "ollama")
-
-    if provider == "google":
-        base_model = settings.get("google_model", "gemini-2.0-flash")
-        role_model = settings.get(f"{role}_model", "").strip()
-        model = role_model or base_model
-        return GeminiClient(
-            api_key=settings.get("google_api_key", ""),
-            model=model,
-        )
-    else:
-        base_model = settings.get("ollama_model", "llama3.2")
-        role_model = settings.get(f"{role}_model", "").strip()
-        model = role_model or base_model
-        return OllamaClient(
-            base_url=settings.get("ollama_base_url", "http://localhost:11434"),
-            model=model,
-        )
-
-
---- END OF FILE: app/services/llm_client.py ---
 ----------------------------------------
 
 --- START OF FILE: app/services/question_gen.py ---
@@ -875,6 +1533,10 @@ _GENERATION_PROMPT = """Sei un esperto nella creazione di dataset di valutazione
 
 Dato il seguente testo estratto dal documento "{source_file}", genera esattamente {n} domande e risposte.
 
+{category_prompt}
+
+{existing_queries_text}
+
 Le domande devono:
 - Essere specifiche e basate sul contenuto del testo
 - Avere una risposta verificabile nel testo
@@ -886,7 +1548,7 @@ Rispondi SOLO con un array JSON valido, nessun testo prima o dopo:
   {{
     "query": "...",
     "expected_answer": "...",
-    "category": "standard"
+    "category": "{category_name}"
   }}
 ]
 
@@ -916,6 +1578,9 @@ def generate_questions_from_document(
     source_file: str,
     settings: dict[str, str],
     n_questions: int = 5,
+    category_name: str = "standard",
+    category_prompt: str = "Genera domande fattuali e dirette sulle informazioni principali del testo.",
+    existing_queries: list[str] = [],
 ) -> list[dict]:
     """
     Generate n_questions QA pairs from document content.
@@ -928,10 +1593,22 @@ def generate_questions_from_document(
         logger.info("Document truncated to 3000 words for question generation")
 
     client = get_llm_client(settings, role="question_gen")
+
+    existing_queries_text = ""
+    if existing_queries:
+        truncated = [q[:80] + "..." if len(q) > 80 else q for q in existing_queries]
+        existing_queries_text = (
+            "Per evitare di ripetere argomenti, NON generare domande simili a queste già presenti nel dataset:\n- " 
+            + "\n- ".join(truncated)
+        )
+
     prompt = _GENERATION_PROMPT.format(
         source_file=source_file,
         n=n_questions,
         text=content,
+        category_prompt=category_prompt,
+        category_name=category_name,
+        existing_queries_text=existing_queries_text,
     )
 
     try:
@@ -939,7 +1616,7 @@ def generate_questions_from_document(
         items = _extract_json_array(raw)
     except Exception as exc:
         logger.error("LLM call failed during question generation: %s", exc)
-        return []
+        raise RuntimeError(f"LLM call failed during question generation: {exc}") from exc
 
     results = []
     for item in items:
@@ -955,11 +1632,1179 @@ def generate_questions_from_document(
                 "category": item.get("category", "standard"),
             })
 
+    if not results:
+        raise ValueError(
+            f"No valid questions generated for '{source_file}'. "
+            "The model response was empty or not a valid JSON array with query/expected_answer fields."
+        )
+
     logger.info("Generated %d questions from %s", len(results), source_file)
     return results
 
 
 --- END OF FILE: app/services/question_gen.py ---
+----------------------------------------
+
+--- START OF FILE: app/services/rag_benchmark_report.py ---
+
+#!/usr/bin/env python3
+"""
+RAG Benchmark Report Generator
+Generates an HTML comparison report from multiple RAG benchmark JSON files.
+
+Usage:
+  python rag_benchmark_report.py --folder ./runs
+  python rag_benchmark_report.py --filelist paths.txt
+  python rag_benchmark_report.py  (auto-discovers in current directory)
+
+paths.txt format (one per line, can be folder or .json file):
+  ./runs/run1/
+  ./runs/run2/result.json
+  /absolute/path/to/file.json
+"""
+
+# ═══════════════════════════════════════════════════════════════════════════
+# ESTRUCTURA DEL REPORT
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# 📋 SEZIONI DEL REPORT HTML:
+#
+# 1. RUN CONFIGURATION Cards
+#    - Scheda per ogni run con colore distintivo (c0-c7)
+#    - Info: modello RAG, embedding, evaluator, top-k, n_questions, success_rate
+#    - HW: CPU, GPU, RAM, timestamp
+#
+# 2. AGGREGATE METRICS Table
+#    - Tabella con bold sul valore migliore per colonna
+#    - Colonne: I 4 metriche di quality (correctness, context_rel, faithfulness, answer_rel)
+#    - Colonne perf: avg_quality, avg_latency (↓ lower is better), avg_tok/s (↑), 
+#      avg_output_tokens, avg_retrieval_score, avg_n_retrieved
+#
+# 3. QUALITY ANALYSIS Section (4 tabs)
+#    - Radar chart: visualizza i 4 metric di quality per run (0-100)
+#    - Bar chart: metriche di quality raggruppate per metrica
+#    - Line chart: qualità media per ogni domanda (per-question)
+#    - Bar by category: qualità media per categoria (se presenti)
+#    - Tutti con Export PNG button
+#
+# 4. PERFORMANCE Section
+#    - Scatter plot: latency (x) vs quality (y) per ogni question
+#    - Line chart: tokens/s per question
+#    - Bar chart: avg latency per run (lower is better)
+#    - Bar chart: avg tok/s per run (higher is better)
+#
+# 5. PER-QUESTION DETAIL Table
+#    - Riga per domanda con badge colorato (verde ≥80, giallo ≥50, rosso <50)
+#    - Colonna per run: badge qualità + latenza + tok/s
+#
+# 🧮 METRICHE DERIVATE (calcolate automaticamente):
+#    - tokens_per_sec = output_token_count / latency_sec
+#    - avg_retrieval_score = media degli score di retrieval
+#    - avg_quality = media dei 4 evaluation metrics (correctness, context_rel, faithfulness, answer_rel)
+#    - success_rate = (count successful results / total results) * 100%
+#    - quality per question = media dei 4 eval scores per quella domanda
+#
+# ═══════════════════════════════════════════════════════════════════════════
+
+import argparse
+import json
+import math
+import os
+import sys
+from pathlib import Path
+from datetime import datetime
+from collections import defaultdict
+
+
+# ─────────────────────────────────────────────
+# Data Loading
+# ─────────────────────────────────────────────
+
+def find_json_files(path: Path) -> list[Path]:
+    """Return all *_evaluated.json files under a path (file or folder)."""
+    if path.is_file() and path.suffix == ".json":
+        return [path]
+    if path.is_dir():
+        return sorted(path.glob("*_evaluated.json"))
+    return []
+
+
+def collect_files(args) -> list[Path]:
+    files: list[Path] = []
+
+    if args.filelist:
+        filelist = Path(args.filelist)
+        if not filelist.exists():
+            sys.exit(f"[ERROR] filelist not found: {filelist}")
+        for line in filelist.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            p = Path(line)
+            found = find_json_files(p)
+            if not found:
+                print(f"[WARN] No JSON found at: {p}", file=sys.stderr)
+            files.extend(found)
+
+    if args.folder:
+        folder = Path(args.folder)
+        if not folder.is_dir():
+            sys.exit(f"[ERROR] folder not found: {folder}")
+        files.extend(find_json_files(folder))
+
+    if not args.folder and not args.filelist:
+        # auto-discover in cwd
+        files.extend(find_json_files(Path(".")))
+
+    # deduplicate preserving order
+    seen = set()
+    unique = []
+    for f in files:
+        key = f.resolve()
+        if key not in seen:
+            seen.add(key)
+            unique.append(f)
+    return unique
+
+
+def load_runs(files: list[Path]) -> list[dict]:
+    runs = []
+    for f in files:
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+            data["_source_file"] = str(f)
+            runs.append(data)
+        except Exception as e:
+            print(f"[WARN] Could not load {f}: {e}", file=sys.stderr)
+    return runs
+
+
+# ─────────────────────────────────────────────
+# Derived Metrics
+# ─────────────────────────────────────────────
+
+def enrich_run(run: dict) -> dict:
+    """Add derived fields to each result entry."""
+    meta = run.get("run_metadata", {})
+    for r in run.get("results", []):
+        latency = r.get("latency_sec") or 0
+        tokens = r.get("output_token_count") or 0
+        r["tokens_per_sec"] = round(tokens / latency, 2) if latency > 0 else None
+
+        scores = r.get("retrieval_scores") or []
+        r["avg_retrieval_score"] = round(sum(scores) / len(scores), 2) if scores else None
+
+        ev = r.get("evaluation") or {}
+        quality_keys = ["answer_correctness", "context_relevance", "faithfulness", "answer_relevance"]
+        vals = [ev.get(k) for k in quality_keys if ev.get(k) is not None]
+        r["avg_quality"] = round(sum(vals) / len(vals), 2) if vals else None
+
+    return run
+
+
+def run_label(run: dict) -> str:
+    meta = run.get("run_metadata", {})
+    return meta.get("rag_model", Path(run["_source_file"]).stem)
+
+
+def run_short_label(run: dict) -> str:
+    """Shorter label for chart axes."""
+    label = run_label(run)
+    # truncate very long model names
+    return label if len(label) <= 30 else label[:27] + "…"
+
+
+def aggregate_run(run: dict) -> dict:
+    """Compute per-run aggregated stats."""
+    results = [r for r in run.get("results", []) if r.get("status") == "success"]
+    if not results:
+        return {}
+
+    def mean(vals):
+        vals = [v for v in vals if v is not None]
+        return round(sum(vals) / len(vals), 2) if vals else None
+
+    ev_keys = ["answer_correctness", "context_relevance", "faithfulness", "answer_relevance"]
+    agg = {
+        "n_questions": len(results),
+        "avg_latency": mean([r.get("latency_sec") for r in results]),
+        "avg_tokens_per_sec": mean([r.get("tokens_per_sec") for r in results]),
+        "avg_output_tokens": mean([r.get("output_token_count") for r in results]),
+        "avg_n_retrieved": mean([r.get("n_retrieved") for r in results]),
+        "avg_retrieval_score": mean([r.get("avg_retrieval_score") for r in results]),
+        "avg_quality": mean([r.get("avg_quality") for r in results]),
+    }
+    for k in ev_keys:
+        agg[f"avg_{k}"] = mean([r.get("evaluation", {}).get(k) for r in results])
+
+    total_latency = sum(r.get("latency_sec") or 0 for r in results)
+    total_tokens = sum(r.get("output_token_count") or 0 for r in results)
+    agg["total_tokens_per_sec"] = round(total_tokens / total_latency, 2) if total_latency > 0 else None
+    agg["success_rate"] = round(len(results) / len(run.get("results", [])) * 100, 1)
+
+    return agg
+
+
+# ─────────────────────────────────────────────
+# HTML Generation
+# ─────────────────────────────────────────────
+
+CSS = """
+@import url('https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=DM+Mono:wght@400;500&family=Lato:wght@300;400;700&display=swap');
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --bg: #f7f6f3;
+  --surface: #ffffff;
+  --surface2: #f0efe9;
+  --border: #dedad2;
+  --accent: #1a6b4a;
+  --accent2: #e8633a;
+  --accent3: #3a6bbf;
+  --accent4: #9b3abf;
+  --text: #1c1c1a;
+  --text-muted: #6b6860;
+  --text-light: #9a9890;
+  --shadow: 0 1px 3px rgba(0,0,0,.07), 0 4px 12px rgba(0,0,0,.04);
+  --shadow-lg: 0 2px 8px rgba(0,0,0,.1), 0 12px 32px rgba(0,0,0,.06);
+  --radius: 10px;
+  --radius-sm: 6px;
+
+  /* chart palette */
+  --c0: #1a6b4a; --c1: #e8633a; --c2: #3a6bbf; --c3: #9b3abf;
+  --c4: #c49a1a; --c5: #3abfbf; --c6: #bf3a6b; --c7: #6bbf3a;
+}
+
+body {
+  font-family: 'Lato', sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.65;
+}
+
+/* ── Layout ── */
+.page-wrap { max-width: 1320px; margin: 0 auto; padding: 0 28px 80px; }
+
+header {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 28px 0 22px;
+  margin-bottom: 40px;
+  position: sticky; top: 0; z-index: 100;
+}
+.header-inner { max-width: 1320px; margin: 0 auto; padding: 0 28px; display: flex; align-items: baseline; gap: 18px; flex-wrap: wrap; }
+header h1 { font-family: 'DM Serif Display', serif; font-size: 1.9rem; color: var(--accent); letter-spacing: -.5px; }
+header .subtitle { font-size: .85rem; color: var(--text-muted); }
+
+/* ── Sections ── */
+.section { margin-bottom: 48px; }
+.section-title {
+  font-family: 'DM Serif Display', serif;
+  font-size: 1.35rem; color: var(--text);
+  border-bottom: 2px solid var(--accent);
+  padding-bottom: 6px; margin-bottom: 22px;
+  display: flex; align-items: center; gap: 10px;
+}
+.section-title .icon { font-size: 1.1rem; }
+
+/* ── Cards ── */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 22px 24px;
+  box-shadow: var(--shadow);
+}
+.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; }
+
+/* ── Run meta card ── */
+.run-card { position: relative; overflow: hidden; }
+.run-card::before {
+  content: '';
+  position: absolute; top: 0; left: 0; right: 0; height: 4px;
+}
+.run-card.c0::before { background: var(--c0); }
+.run-card.c1::before { background: var(--c1); }
+.run-card.c2::before { background: var(--c2); }
+.run-card.c3::before { background: var(--c3); }
+.run-card.c4::before { background: var(--c4); }
+.run-card.c5::before { background: var(--c5); }
+.run-card.c6::before { background: var(--c6); }
+.run-card.c7::before { background: var(--c7); }
+
+.run-card h3 { font-size: .82rem; text-transform: uppercase; letter-spacing: .08em; color: var(--text-muted); margin-bottom: 6px; }
+.run-card .model-name { font-family: 'DM Mono', monospace; font-size: .92rem; color: var(--text); font-weight: 500; word-break: break-all; margin-bottom: 12px; }
+.run-card .meta-row { display: flex; justify-content: space-between; font-size: .8rem; color: var(--text-muted); border-top: 1px solid var(--border); padding-top: 8px; margin-top: 8px; }
+.run-card .meta-kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font-size: .8rem; }
+.run-card .meta-kv .k { color: var(--text-muted); }
+.run-card .meta-kv .v { font-family: 'DM Mono', monospace; font-size: .78rem; }
+
+/* ── Stat chips ── */
+.chip-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.chip {
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 4px 12px;
+  font-size: .78rem;
+  display: flex; align-items: center; gap: 6px;
+}
+.chip .chip-val { font-family: 'DM Mono', monospace; font-weight: 500; color: var(--text); }
+.chip .chip-lbl { color: var(--text-muted); }
+
+/* ── Score badge ── */
+.score-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-family: 'DM Mono', monospace;
+  font-size: .8rem;
+  font-weight: 500;
+}
+.score-badge.high { background: #d4f0e4; color: #1a5c3a; }
+.score-badge.mid  { background: #fdf0d8; color: #8a6010; }
+.score-badge.low  { background: #fde0d8; color: #9a2a1a; }
+
+/* ── Tables ── */
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: .83rem; }
+thead th {
+  background: var(--surface2);
+  font-weight: 700; text-align: left;
+  padding: 9px 12px;
+  border-bottom: 2px solid var(--border);
+  white-space: nowrap;
+  font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted);
+}
+tbody tr { border-bottom: 1px solid var(--border); transition: background .12s; }
+tbody tr:hover { background: var(--surface2); }
+tbody td { padding: 8px 12px; vertical-align: top; }
+tbody td.mono { font-family: 'DM Mono', monospace; font-size: .78rem; }
+.best-val { font-weight: 700; color: var(--accent); }
+
+/* ── Charts ── */
+.chart-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(480px, 1fr)); gap: 20px; }
+.chart-container { position: relative; height: 320px; }
+.chart-container.tall { height: 420px; }
+.chart-container.short { height: 240px; }
+
+.export-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  background: var(--surface2); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); padding: 4px 10px;
+  font-size: .75rem; cursor: pointer; color: var(--text-muted);
+  float: right; margin-bottom: 8px;
+  transition: background .15s;
+}
+.export-btn:hover { background: var(--border); color: var(--text); }
+
+/* ── Per-question table ── */
+.q-table thead th { position: sticky; top: 0; z-index: 1; }
+.q-badge { display: inline-block; padding: 1px 6px; border-radius: 3px; font-size: .7rem; font-family: 'DM Mono', monospace; }
+.diff-positive { color: var(--accent); }
+.diff-negative { color: var(--accent2); }
+
+/* ── Tabs ── */
+.tabs { display: flex; gap: 2px; margin-bottom: 16px; border-bottom: 2px solid var(--border); }
+.tab-btn {
+  background: none; border: none; cursor: pointer;
+  padding: 8px 16px; font-size: .85rem; color: var(--text-muted);
+  border-bottom: 2px solid transparent; margin-bottom: -2px;
+  transition: color .15s, border-color .15s;
+  font-family: 'Lato', sans-serif;
+}
+.tab-btn.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 700; }
+.tab-panel { display: none; }
+.tab-panel.active { display: block; }
+
+/* ── Radar ── */
+.radar-wrap { display: flex; flex-wrap: wrap; gap: 20px; justify-content: center; }
+
+/* ── Footer ── */
+footer { text-align: center; font-size: .75rem; color: var(--text-light); padding-top: 24px; border-top: 1px solid var(--border); }
+
+/* ── Responsive ── */
+@media (max-width: 700px) {
+  .chart-grid { grid-template-columns: 1fr; }
+  .card-grid { grid-template-columns: 1fr; }
+}
+
+/* ── Print / Export ── */
+@media print {
+  header { position: static; }
+  .export-btn { display: none; }
+}
+"""
+
+JS_UTILS = """
+// Color palette (CSS var values resolved at runtime)
+const PALETTE = ['#1a6b4a','#e8633a','#3a6bbf','#9b3abf','#c49a1a','#3abfbf','#bf3a6b','#6bbf3a'];
+const PALETTE_ALPHA = (i, a) => hexAlpha(PALETTE[i % PALETTE.length], a);
+
+function hexAlpha(hex, alpha) {
+  const r = parseInt(hex.slice(1,3),16), g = parseInt(hex.slice(3,5),16), b = parseInt(hex.slice(5,7),16);
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+
+function exportChart(canvasId, filename) {
+  const canvas = document.getElementById(canvasId);
+  if (!canvas) return;
+  // white bg for PNG
+  const tmpCanvas = document.createElement('canvas');
+  tmpCanvas.width = canvas.width; tmpCanvas.height = canvas.height;
+  const ctx = tmpCanvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, tmpCanvas.width, tmpCanvas.height);
+  ctx.drawImage(canvas, 0, 0);
+  const a = document.createElement('a');
+  a.href = tmpCanvas.toDataURL('image/png');
+  a.download = filename + '.png';
+  a.click();
+}
+
+// Tab switching
+function initTabs() {
+  document.querySelectorAll('.tabs').forEach(tabsEl => {
+    tabsEl.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const panel = btn.dataset.panel;
+        tabsEl.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        const container = tabsEl.nextElementSibling;
+        container.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+        container.querySelector(`#${panel}`)?.classList.add('active');
+      });
+    });
+  });
+}
+
+// Score coloring
+function scoreBadge(val) {
+  if (val === null || val === undefined) return '<span class="score-badge">N/A</span>';
+  const cls = val >= 80 ? 'high' : val >= 50 ? 'mid' : 'low';
+  return `<span class="score-badge ${cls}">${val}</span>`;
+}
+
+// Best value in array
+function isBest(val, arr, higher=true) {
+  const clean = arr.filter(v => v !== null && v !== undefined);
+  if (!clean.length) return false;
+  return higher ? val === Math.max(...clean) : val === Math.min(...clean);
+}
+"""
+
+
+def color_class(i: int) -> str:
+    return f"c{i % 8}"
+
+
+def safe(val, fmt=None, decimals=2):
+    if val is None:
+        return "—"
+    if fmt == "pct":
+        return f"{val:.{decimals}f}%"
+    if fmt == "dec":
+        return f"{val:.{decimals}f}"
+    return str(val)
+
+
+def score_cls(val):
+    if val is None:
+        return "score-badge"
+    if val >= 80:
+        return "score-badge high"
+    if val >= 50:
+        return "score-badge mid"
+    return "score-badge low"
+
+
+def json_val(v):
+    if v is None:
+        return "null"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, str):
+        return json.dumps(v)
+    return str(v)
+
+
+def build_html(runs: list[dict]) -> str:
+    runs = [enrich_run(r) for r in runs]
+    aggs = [aggregate_run(r) for r in runs]
+    labels = [run_label(r) for r in runs]
+    short_labels = [run_short_label(r) for r in runs]
+
+    ev_keys = ["answer_correctness", "context_relevance", "faithfulness", "answer_relevance"]
+    ev_labels = ["Correctness", "Context Rel.", "Faithfulness", "Answer Rel."]
+
+    now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
+    n_runs = len(runs)
+
+    # ── Per-question merged table data ──
+    # Build question list (union, by query text)
+    all_questions = []
+    seen_q = set()
+    for run in runs:
+        for r in run.get("results", []):
+            q = r.get("query", "")
+            if q not in seen_q:
+                seen_q.add(q)
+                all_questions.append(q)
+
+    # Map: query -> run_index -> result
+    q_map: dict[str, list] = {q: [None] * n_runs for q in all_questions}
+    for ri, run in enumerate(runs):
+        for r in run.get("results", []):
+            q = r.get("query", "")
+            if q in q_map:
+                q_map[q][ri] = r
+
+    # ── Build sections ──
+
+    # 1. Run metadata cards
+    run_cards_html = ""
+    for i, (run, agg) in enumerate(zip(runs, aggs)):
+        meta = run.get("run_metadata", {})
+        hw = meta.get("hardware_info", {})
+        ret = meta.get("retriever_config", {})
+        ts = meta.get("timestamp", "")
+        try:
+            ts = datetime.fromisoformat(ts.replace("Z", "+00:00")).strftime("%Y-%m-%d %H:%M")
+        except:
+            pass
+
+        chips = ""
+        if agg.get("avg_quality") is not None:
+            chips += f'<div class="chip"><span class="chip-val">{agg["avg_quality"]:.1f}</span><span class="chip-lbl">avg quality</span></div>'
+        if agg.get("avg_latency") is not None:
+            chips += f'<div class="chip"><span class="chip-val">{agg["avg_latency"]:.2f}s</span><span class="chip-lbl">avg latency</span></div>'
+        if agg.get("avg_tokens_per_sec") is not None:
+            chips += f'<div class="chip"><span class="chip-val">{agg["avg_tokens_per_sec"]:.1f}</span><span class="chip-lbl">tok/s</span></div>'
+
+        run_cards_html += f"""
+        <div class="card run-card {color_class(i)}">
+          <h3>Run #{i+1}</h3>
+          <div class="model-name">{labels[i]}</div>
+          <div class="meta-kv">
+            <span class="k">Embedding</span><span class="v">{meta.get('embedding_model','—')}</span>
+            <span class="k">Evaluator</span><span class="v">{meta.get('evaluator_model','—')}</span>
+            <span class="k">Top-K</span><span class="v">{ret.get('top_k','—')}</span>
+            <span class="k">Questions</span><span class="v">{agg.get('n_questions','—')}</span>
+            <span class="k">Success</span><span class="v">{agg.get('success_rate','—')}%</span>
+            <span class="k">CPU</span><span class="v">{hw.get('cpu_model','—')}</span>
+            <span class="k">GPU</span><span class="v">{hw.get('gpu_model','—')}</span>
+            <span class="k">RAM</span><span class="v">{hw.get('ram_total','—')}</span>
+            <span class="k">Timestamp</span><span class="v">{ts}</span>
+          </div>
+          <div class="chip-row">{chips}</div>
+        </div>"""
+
+    # 2. Summary table
+    def td_best(vals, val, higher=True, fmt="dec", decimals=2):
+        cls = ""
+        clean = [v for v in vals if v is not None]
+        if clean and val is not None:
+            best = max(clean) if higher else min(clean)
+            if abs(val - best) < 1e-6:
+                cls = ' class="best-val"'
+        return f"<td{cls}>{safe(val, fmt, decimals)}</td>"
+
+    agg_rows = ""
+    for i, (run, agg) in enumerate(zip(runs, aggs)):
+        dot = f'<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--c{i%8});margin-right:6px;"></span>'
+        agg_rows += f"<tr><td>{dot}{short_labels[i]}</td>"
+
+        quality_vals = [a.get("avg_quality") for a in aggs]
+        latency_vals = [a.get("avg_latency") for a in aggs]
+        tps_vals = [a.get("avg_tokens_per_sec") for a in aggs]
+        tokens_vals = [a.get("avg_output_tokens") for a in aggs]
+        retrieval_vals = [a.get("avg_retrieval_score") for a in aggs]
+        nret_vals = [a.get("avg_n_retrieved") for a in aggs]
+
+        for ek in ev_keys:
+            vals = [a.get(f"avg_{ek}") for a in aggs]
+            val = agg.get(f"avg_{ek}")
+            agg_rows += td_best(vals, val, True, "dec", 1)
+
+        agg_rows += td_best(quality_vals, agg.get("avg_quality"), True, "dec", 1)
+        agg_rows += td_best(latency_vals, agg.get("avg_latency"), False, "dec", 2)
+        agg_rows += td_best(tps_vals, agg.get("avg_tokens_per_sec"), True, "dec", 1)
+        agg_rows += td_best(tokens_vals, agg.get("avg_output_tokens"), True, "dec", 0)
+        agg_rows += td_best(retrieval_vals, agg.get("avg_retrieval_score"), True, "dec", 1)
+        agg_rows += td_best(nret_vals, agg.get("avg_n_retrieved"), True, "dec", 1)
+        agg_rows += "</tr>"
+
+    # 3. Per-question table
+    q_rows = ""
+    for qi, q in enumerate(all_questions):
+        results_for_q = q_map[q]
+        q_short = q if len(q) <= 80 else q[:77] + "…"
+
+        # collect quality scores across runs for this question
+        qual_vals = []
+        for r in results_for_q:
+            if r:
+                ev = r.get("evaluation") or {}
+                vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
+                qual_vals.append(round(sum(vals)/len(vals), 1) if vals else None)
+            else:
+                qual_vals.append(None)
+
+        q_rows += f'<tr><td class="mono" style="color:var(--text-muted)">Q{qi+1}</td><td style="max-width:280px;font-size:.78rem">{q_short}</td>'
+        for ri, r in enumerate(results_for_q):
+            if r is None:
+                q_rows += "<td>—</td>"
+                continue
+            ev = r.get("evaluation") or {}
+            aq = qual_vals[ri]
+            badge = f'<span class="{score_cls(aq)}">{aq if aq is not None else "N/A"}</span>'
+            lat = r.get("latency_sec")
+            tps = r.get("tokens_per_sec")
+            q_rows += f'<td style="text-align:center">{badge}<br><small style="color:var(--text-muted)">{safe(lat,"dec",1)}s · {safe(tps,"dec",0)} t/s</small></td>'
+        q_rows += "</tr>"
+
+    # ── Chart data as JS ──
+    labels_js = json.dumps(short_labels)
+    ev_labels_js = json.dumps(ev_labels)
+
+    def agg_array(key):
+        return json.dumps([a.get(key) for a in aggs])
+
+    # Per-question quality per run (for line chart)
+    q_labels_js = json.dumps([f"Q{i+1}" for i in range(len(all_questions))])
+    q_quality_datasets = []
+    for ri, run in enumerate(runs):
+        per_q = []
+        for q in all_questions:
+            r = q_map[q][ri]
+            if r:
+                ev = r.get("evaluation") or {}
+                vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
+                per_q.append(round(sum(vals)/len(vals), 1) if vals else None)
+            else:
+                per_q.append(None)
+        q_quality_datasets.append({
+            "label": short_labels[ri],
+            "data": per_q,
+            "borderColor": f"PALETTE[{ri % 8}]",
+            "backgroundColor": f"PALETTE_ALPHA_({ri % 8}_,_0.12)",
+            "tension": 0.35,
+            "pointRadius": 4,
+            "pointHoverRadius": 6,
+            "fill": False,
+            "spanGaps": True,
+        })
+
+    # Serialize datasets carefully
+    def make_line_dataset(ri, data):
+        return (f'{{"label":{json.dumps(short_labels[ri])},'
+                f'"data":{json.dumps(data)},'
+                f'"borderColor":PALETTE[{ri%8}],'
+                f'"backgroundColor":PALETTE_ALPHA({ri%8},0.12),'
+                f'"tension":0.35,"pointRadius":4,"pointHoverRadius":6,"fill":false,"spanGaps":true}}')
+
+    q_datasets_js_parts = []
+    for ri, run in enumerate(runs):
+        per_q = []
+        for q in all_questions:
+            r = q_map[q][ri]
+            if r:
+                ev = r.get("evaluation") or {}
+                vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
+                per_q.append(round(sum(vals)/len(vals), 1) if vals else None)
+            else:
+                per_q.append(None)
+        q_datasets_js_parts.append(make_line_dataset(ri, per_q))
+    q_datasets_js = "[" + ",".join(q_datasets_js_parts) + "]"
+
+    # Radar data (per run, 4 metrics)
+    radar_datasets_parts = []
+    for ri, agg in enumerate(aggs):
+        vals = [agg.get(f"avg_{k}") or 0 for k in ev_keys]
+        radar_datasets_parts.append(
+            f'{{"label":{json.dumps(short_labels[ri])},'
+            f'"data":{json.dumps(vals)},'
+            f'"borderColor":PALETTE[{ri%8}],'
+            f'"backgroundColor":PALETTE_ALPHA({ri%8},0.18),'
+            f'"pointBackgroundColor":PALETTE[{ri%8}]}}'
+        )
+    radar_datasets_js = "[" + ",".join(radar_datasets_parts) + "]"
+
+    # Latency vs quality scatter
+    scatter_datasets_parts = []
+    for ri, run in enumerate(runs):
+        pts = []
+        for r in run.get("results", []):
+            if r.get("status") != "success":
+                continue
+            lat = r.get("latency_sec")
+            ev = r.get("evaluation") or {}
+            vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
+            qual = round(sum(vals)/len(vals), 1) if vals else None
+            if lat is not None and qual is not None:
+                pts.append({"x": round(lat, 3), "y": qual})
+        scatter_datasets_parts.append(
+            f'{{"label":{json.dumps(short_labels[ri])},'
+            f'"data":{json.dumps(pts)},'
+            f'"backgroundColor":PALETTE_ALPHA({ri%8},0.6),'
+            f'"borderColor":PALETTE[{ri%8}],'
+            f'"pointRadius":5,"pointHoverRadius":7}}'
+        )
+    scatter_datasets_js = "[" + ",".join(scatter_datasets_parts) + "]"
+
+    # Token/s per question
+    tps_datasets_parts = []
+    for ri, run in enumerate(runs):
+        per_q = []
+        for q in all_questions:
+            r = q_map[q][ri]
+            per_q.append(r.get("tokens_per_sec") if r else None)
+        tps_datasets_parts.append(make_line_dataset(ri, per_q))
+    tps_datasets_js = "[" + ",".join(tps_datasets_parts) + "]"
+
+    # Per-category (if category field present)
+    categories = sorted(set(
+        r.get("category", "—")
+        for run in runs
+        for r in run.get("results", [])
+        if r.get("category")
+    ))
+
+    cat_data = {}
+    for cat in categories:
+        cat_data[cat] = []
+        for ri, run in enumerate(runs):
+            results_in_cat = [r for r in run.get("results", []) if r.get("category") == cat and r.get("status") == "success"]
+            if not results_in_cat:
+                cat_data[cat].append(None)
+                continue
+            qs = []
+            for r in results_in_cat:
+                ev = r.get("evaluation") or {}
+                vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
+                qs.append(round(sum(vals)/len(vals), 1) if vals else None)
+            qs = [v for v in qs if v is not None]
+            cat_data[cat].append(round(sum(qs)/len(qs), 1) if qs else None)
+
+    cat_bar_datasets_parts = []
+    for ri in range(n_runs):
+        vals = [cat_data[cat][ri] for cat in categories]
+        cat_bar_datasets_parts.append(
+            f'{{"label":{json.dumps(short_labels[ri])},'
+            f'"data":{json.dumps(vals)},'
+            f'"backgroundColor":PALETTE_ALPHA({ri%8},0.75),'
+            f'"borderColor":PALETTE[{ri%8}],'
+            f'"borderWidth":1.5}}'
+        )
+    cat_bar_datasets_js = "[" + ",".join(cat_bar_datasets_parts) + "]"
+    categories_js = json.dumps(categories)
+
+    # Per-question table header for runs
+    pq_run_headers = "".join(f'<th>{short_labels[i]} <small style="font-size:.65rem">(quality · lat · tps)</small></th>' for i in range(n_runs))
+
+    # Pre-compute conditional chart JavaScript code
+    cat_bar_chart_js = ""
+    cat_tab_button = ""
+    if len(categories) > 1:
+        cat_tab_button = "<button class='tab-btn' data-panel='tab-cat'>By Category</button>"
+        cat_tab_panel = f"""<div class='tab-panel' id='tab-cat'><div class='card'><button class='export-btn' onclick="exportChart('barCat','bar_category')">⬇ Export PNG</button><div class='chart-container'><canvas id='barCat'></canvas></div></div></div>"""
+        cat_bar_chart_js = f"""
+// ── Bar by Category ──
+new Chart(document.getElementById('barCat'), {{
+  type: 'bar',
+  data: {{
+    labels: {categories_js},
+    datasets: {cat_bar_datasets_js}
+  }},
+  options: {{
+    responsive: true, maintainAspectRatio: false,
+    scales: {{
+      y: {{ min: 0, max: 100, grid: {{ color: '#eeecea' }}, title: {{ display: true, text: 'Avg Quality Score' }} }},
+      x: {{ grid: {{ display: false }} }}
+    }},
+    plugins: {{ legend: {{ position: 'bottom' }} }}
+  }}
+}});"""
+    else:
+        cat_tab_panel = ""
+
+    # Build HTML
+    html = f"""<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RAG Benchmark Report</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>{CSS}</style>
+</head>
+<body>
+
+<header>
+  <div class="header-inner">
+    <h1>RAG Benchmark Report</h1>
+    <span class="subtitle">Generated {now_str} &nbsp;·&nbsp; {n_runs} run{'s' if n_runs!=1 else ''} compared</span>
+  </div>
+</header>
+
+<div class="page-wrap">
+
+  <!-- ── Run Overview ── -->
+  <section class="section">
+    <div class="section-title"><span class="icon">⚙️</span> Run Configuration</div>
+    <div class="card-grid">
+      {run_cards_html}
+    </div>
+  </section>
+
+  <!-- ── Summary Table ── -->
+  <section class="section">
+    <div class="section-title"><span class="icon">📊</span> Aggregate Metrics</div>
+    <div class="card">
+      <p style="font-size:.8rem;color:var(--text-muted);margin-bottom:12px">
+        <strong>Bold</strong> = best value per column. Quality scores: 0–100.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Model</th>
+              {"".join(f"<th>{l}</th>" for l in ev_labels)}
+              <th>Avg Quality</th>
+              <th>Avg Latency ↓</th>
+              <th>Avg Tok/s ↑</th>
+              <th>Avg Tokens</th>
+              <th>Avg Ret.Score</th>
+              <th>Avg N Retrieved</th>
+            </tr>
+          </thead>
+          <tbody>{agg_rows}</tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Quality Charts ── -->
+  <section class="section">
+    <div class="section-title"><span class="icon">🎯</span> Quality Analysis</div>
+
+    <div class="tabs">
+      <button class="tab-btn active" data-panel="tab-radar">Radar</button>
+      <button class="tab-btn" data-panel="tab-bar">Bar Chart</button>
+      <button class="tab-btn" data-panel="tab-perq">Per Question</button>
+      {cat_tab_button}
+    </div>
+
+    <div>
+      <!-- Radar -->
+      <div class="tab-panel active" id="tab-radar">
+        <div class="card">
+          <button class="export-btn" onclick="exportChart('radarChart','radar_quality')">⬇ Export PNG</button>
+          <div class="chart-container" style="height:380px">
+            <canvas id="radarChart"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bar -->
+      <div class="tab-panel" id="tab-bar">
+        <div class="card">
+          <button class="export-btn" onclick="exportChart('barQuality','bar_quality')">⬇ Export PNG</button>
+          <div class="chart-container">
+            <canvas id="barQuality"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <!-- Per Question Line -->
+      <div class="tab-panel" id="tab-perq">
+        <div class="card">
+          <button class="export-btn" onclick="exportChart('linePerQ','line_per_question')">⬇ Export PNG</button>
+          <div class="chart-container tall">
+            <canvas id="linePerQ"></canvas>
+          </div>
+        </div>
+      </div>
+
+      {cat_tab_panel}
+    </div>
+  </section>
+
+  <!-- ── Performance Charts ── -->
+  <section class="section">
+    <div class="section-title"><span class="icon">⚡</span> Performance</div>
+    <div class="chart-grid">
+      <div class="card">
+        <button class="export-btn" onclick="exportChart('scatterLatQ','scatter_lat_quality')">⬇ Export PNG</button>
+        <div style="font-weight:700;margin-bottom:8px;font-size:.85rem">Latency vs Quality (per question)</div>
+        <div class="chart-container">
+          <canvas id="scatterLatQ"></canvas>
+        </div>
+      </div>
+      <div class="card">
+        <button class="export-btn" onclick="exportChart('lineTps','line_tokens_per_sec')">⬇ Export PNG</button>
+        <div style="font-weight:700;margin-bottom:8px;font-size:.85rem">Tokens/s per question</div>
+        <div class="chart-container">
+          <canvas id="lineTps"></canvas>
+        </div>
+      </div>
+      <div class="card">
+        <button class="export-btn" onclick="exportChart('barLatency','bar_latency')">⬇ Export PNG</button>
+        <div style="font-weight:700;margin-bottom:8px;font-size:.85rem">Average Latency (s) by run</div>
+        <div class="chart-container short">
+          <canvas id="barLatency"></canvas>
+        </div>
+      </div>
+      <div class="card">
+        <button class="export-btn" onclick="exportChart('barTps','bar_tps')">⬇ Export PNG</button>
+        <div style="font-weight:700;margin-bottom:8px;font-size:.85rem">Average Tokens/s by run</div>
+        <div class="chart-container short">
+          <canvas id="barTps"></canvas>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Per-Question Detail ── -->
+  <section class="section">
+    <div class="section-title"><span class="icon">🔍</span> Per-Question Detail</div>
+    <div class="card">
+      <div class="table-wrap" style="max-height:520px;overflow-y:auto">
+        <table class="q-table">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Query</th>
+              {pq_run_headers}
+            </tr>
+          </thead>
+          <tbody>{q_rows}</tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+</div><!-- page-wrap -->
+
+<footer class="page-wrap">
+  RAG Benchmark Report · {now_str} · {n_runs} model{'s' if n_runs!=1 else ''} evaluated
+</footer>
+
+<script>
+{JS_UTILS}
+
+// ─── Chart defaults ───
+Chart.defaults.font.family = "'Lato', sans-serif";
+Chart.defaults.font.size = 12;
+Chart.defaults.color = '#6b6860';
+Chart.defaults.plugins.legend.position = 'bottom';
+
+const LABELS = {labels_js};
+const EV_LABELS = {ev_labels_js};
+
+// ── Radar ──
+new Chart(document.getElementById('radarChart'), {{
+  type: 'radar',
+  data: {{
+    labels: EV_LABELS,
+    datasets: {radar_datasets_js}
+  }},
+  options: {{
+    responsive: true, maintainAspectRatio: false,
+    scales: {{ r: {{ min: 0, max: 100, ticks: {{ stepSize: 20, backdropColor: 'transparent' }},
+      grid: {{ color: '#dedad2' }}, pointLabels: {{ font: {{ size: 13 }} }} }} }},
+    plugins: {{ legend: {{ position: 'bottom' }} }}
+  }}
+}});
+
+// ── Bar Quality — placeholder canvas, filled by IIFE below ──
+// (see re-render block at bottom)
+
+// ── Line Per-Question Quality ──
+new Chart(document.getElementById('linePerQ'), {{
+  type: 'line',
+  data: {{
+    labels: {q_labels_js},
+    datasets: {q_datasets_js}
+  }},
+  options: {{
+    responsive: true, maintainAspectRatio: false,
+    scales: {{
+      y: {{ min: 0, max: 100, grid: {{ color: '#eeecea' }}, title: {{ display: true, text: 'Avg Quality Score' }} }},
+      x: {{ grid: {{ color: '#eeecea' }} }}
+    }},
+    plugins: {{ legend: {{ position: 'bottom' }}, tooltip: {{ mode: 'index', intersect: false }} }},
+    interaction: {{ mode: 'index', intersect: false }}
+  }}
+}});
+
+{"// ── Bar by Category ──" if len(categories) > 1 else ""}
+{cat_bar_chart_js}
+
+// ── Scatter Latency vs Quality ──
+new Chart(document.getElementById('scatterLatQ'), {{
+  type: 'scatter',
+  data: {{ datasets: {scatter_datasets_js} }},
+  options: {{
+    responsive: true, maintainAspectRatio: false,
+    scales: {{
+      x: {{ title: {{ display: true, text: 'Latency (s)' }}, grid: {{ color: '#eeecea' }} }},
+      y: {{ min: 0, max: 100, title: {{ display: true, text: 'Avg Quality' }}, grid: {{ color: '#eeecea' }} }}
+    }},
+    plugins: {{ legend: {{ position: 'bottom' }}, tooltip: {{ callbacks: {{
+      label: ctx => `${{ctx.dataset.label}}: lat=${{ctx.parsed.x}}s, quality=${{ctx.parsed.y}}`
+    }} }} }}
+  }}
+}});
+
+// ── Line Tokens/s ──
+new Chart(document.getElementById('lineTps'), {{
+  type: 'line',
+  data: {{
+    labels: {q_labels_js},
+    datasets: {tps_datasets_js}
+  }},
+  options: {{
+    responsive: true, maintainAspectRatio: false,
+    scales: {{
+      y: {{ grid: {{ color: '#eeecea' }}, title: {{ display: true, text: 'Tokens/s' }} }},
+      x: {{ grid: {{ color: '#eeecea' }} }}
+    }},
+    plugins: {{ legend: {{ position: 'bottom' }}, tooltip: {{ mode: 'index', intersect: false }} }},
+    interaction: {{ mode: 'index', intersect: false }}
+  }}
+}});
+
+// ── Bar Avg Latency ──
+(function() {{
+  const latData = {agg_array("avg_latency")};
+  new Chart(document.getElementById('barLatency'), {{
+    type: 'bar',
+    data: {{
+      labels: LABELS,
+      datasets: [{{
+        label: 'Avg Latency (s)',
+        data: latData,
+        backgroundColor: LABELS.map((_,i) => PALETTE_ALPHA(i, 0.75)),
+        borderColor: LABELS.map((_,i) => PALETTE[i]),
+        borderWidth: 1.5,
+      }}]
+    }},
+    options: {{
+      responsive: true, maintainAspectRatio: false,
+      scales: {{
+        y: {{ grid: {{ color: '#eeecea' }}, title: {{ display: true, text: 'Seconds ↓' }} }},
+        x: {{ grid: {{ display: false }} }}
+      }},
+      plugins: {{ legend: {{ display: false }} }}
+    }}
+  }});
+}})();
+
+// ── Bar Avg TPS ──
+(function() {{
+  const tpsData = {agg_array("avg_tokens_per_sec")};
+  new Chart(document.getElementById('barTps'), {{
+    type: 'bar',
+    data: {{
+      labels: LABELS,
+      datasets: [{{
+        label: 'Avg Tokens/s',
+        data: tpsData,
+        backgroundColor: LABELS.map((_,i) => PALETTE_ALPHA(i, 0.75)),
+        borderColor: LABELS.map((_,i) => PALETTE[i]),
+        borderWidth: 1.5,
+      }}]
+    }},
+    options: {{
+      responsive: true, maintainAspectRatio: false,
+      scales: {{
+        y: {{ grid: {{ color: '#eeecea' }}, title: {{ display: true, text: 'Tokens/s ↑' }} }},
+        x: {{ grid: {{ display: false }} }}
+      }},
+      plugins: {{ legend: {{ display: false }} }}
+    }}
+  }});
+}})();
+
+// Fix barQuality — re-render with correct data
+(function() {{
+  const existing = Chart.getChart('barQuality');
+  if (existing) existing.destroy();
+  const rawByRun = [{",".join(f"[{','.join(str(a.get(f'avg_{k}') or 0) for k in ev_keys)}]" for a in aggs)}];
+  new Chart(document.getElementById('barQuality'), {{
+    type: 'bar',
+    data: {{
+      labels: EV_LABELS,
+      datasets: LABELS.map((lbl, i) => ({{
+        label: lbl,
+        data: rawByRun[i],
+        backgroundColor: PALETTE_ALPHA(i, 0.75),
+        borderColor: PALETTE[i],
+        borderWidth: 1.5,
+      }}))
+    }},
+    options: {{
+      responsive: true, maintainAspectRatio: false,
+      scales: {{
+        y: {{ min: 0, max: 100, grid: {{ color: '#eeecea' }}, title: {{ display: true, text: 'Score (0–100)' }} }},
+        x: {{ grid: {{ display: false }} }}
+      }},
+      plugins: {{ legend: {{ position: 'bottom' }} }}
+    }}
+  }});
+}})();
+
+initTabs();
+</script>
+</body>
+</html>"""
+
+    return html
+
+
+# ─────────────────────────────────────────────
+# Main
+# ─────────────────────────────────────────────
+
+def main():
+    parser = argparse.ArgumentParser(description="RAG Benchmark HTML Report Generator")
+    parser.add_argument("--folder", "-f", metavar="PATH",
+                        help="Folder to scan for *_evaluated.json files")
+    parser.add_argument("--filelist", "-l", metavar="TXT",
+                        help=".txt file listing paths (folders or .json files, one per line)")
+    parser.add_argument("--output", "-o", metavar="HTML", default="rag_report.html",
+                        help="Output HTML file (default: rag_report.html)")
+    args = parser.parse_args()
+
+    files = collect_files(args)
+    if not files:
+        sys.exit("[ERROR] No *_evaluated.json files found. Check --folder or --filelist.")
+
+    print(f"[INFO] Loaded {len(files)} file(s):")
+    for f in files:
+        print(f"       {f}")
+
+    runs = load_runs(files)
+    if len(runs) < 1:
+        sys.exit("[ERROR] No valid runs loaded.")
+
+    if len(runs) == 1:
+        print("[WARN] Only 1 run found — report will show single-run stats without comparison.")
+
+    html = build_html(runs)
+    out = Path(args.output)
+    out.write_text(html, encoding="utf-8")
+    print(f"[OK]  Report written to: {out.resolve()}")
+
+
+if __name__ == "__main__":
+    main()
+
+
+--- END OF FILE: app/services/rag_benchmark_report.py ---
 ----------------------------------------
 
 --- START OF FILE: app/services/runner.py ---
@@ -1091,28 +2936,20 @@ async def run_tests_for_run(run_id: int, progress_callback=None) -> None:
         with get_db() as conn:
             conn.execute(
                 """UPDATE run_results SET
-                    generated_answer = ?,
-                    retrieved_contexts = ?,
-                    latency_sec = ?,
-                    status = ?,
-                    n_retrieved = ?,
-                    retrieval_scores = ?,
-                    output_token_count = ?
+                    generated_answer = ?, retrieved_contexts = ?, latency_sec = ?,
+                    status = ?, n_retrieved = ?, retrieval_scores = ?, output_token_count = ?
                 WHERE id = ?""",
-                (
-                    answer,
-                    json.dumps(contexts, ensure_ascii=False),
-                    latency,
-                    status,
-                    len(contexts),
-                    json.dumps(scores),
-                    token_count,
-                    row["id"],
-                ),
+                (answer, json.dumps(contexts, ensure_ascii=False), latency, status,
+                 len(contexts), json.dumps(scores), token_count, row["id"])
             )
 
         if progress_callback:
-            progress_callback(i + 1, total, row["query"], status)
+            # Se la callback restituisce False, interrompiamo l'esecuzione
+            should_continue = progress_callback(i + 1, total, row["query"], status)
+            if should_continue is False:
+                logger.info("Run %d cancelled by user", run_id)
+                _set_run_status(run_id, "cancelled")
+                return
 
     _mark_run_complete(run_id)
     logger.info("Run %d complete", run_id)
@@ -1136,77 +2973,71 @@ def _mark_run_complete(run_id: int) -> None:
 --- END OF FILE: app/services/runner.py ---
 ----------------------------------------
 
---- START OF FILE: app/templates/index.html ---
+--- START OF FILE: app/routes/compare.py ---
 
-<!DOCTYPE html>
-<html lang="it">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RAG Tester</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/main.css" />
-</head>
-<body>
-  <div id="app">
-    <!-- Sidebar -->
-    <aside id="sidebar">
-      <div class="sidebar-header">
-        <div class="logo">
-          <span class="logo-icon">◈</span>
-          <span class="logo-text">RAG<b>tester</b></span>
-        </div>
-        <button id="btn-new-project" class="btn-icon" title="New project">+</button>
-      </div>
+from flask import Blueprint, jsonify, request, Response
+from app.database import get_db
+from app.services.exporter import export_run_json
+from app.services.benchmark_report import build_html
 
-      <nav id="project-list">
-        <div class="nav-empty">No projects yet</div>
-      </nav>
-
-      <div class="sidebar-footer">
-        <button id="btn-settings" class="btn-text">⚙ Settings</button>
-      </div>
-    </aside>
-
-    <!-- Main content area -->
-    <main id="main">
-      <div id="view-welcome" class="view active">
-        <div class="welcome-content">
-          <span class="welcome-icon">◈</span>
-          <h1>RAG Tester</h1>
-          <p>Select a project or create a new one to begin.</p>
-          <button class="btn-primary" onclick="openNewProjectModal()">New Project</button>
-        </div>
-      </div>
-
-      <div id="view-project" class="view"></div>
-      <div id="view-settings" class="view"></div>
-    </main>
-  </div>
-
-  <!-- Modals container -->
-  <div id="modal-overlay" class="hidden">
-    <div id="modal-box">
-      <button id="modal-close" onclick="closeModal()">✕</button>
-      <div id="modal-content"></div>
-    </div>
-  </div>
-
-  <div id="toast-container"></div>
-
-  <script src="/static/js/api.js"></script>
-  <script src="/static/js/ui.js"></script>
-  <script src="/static/js/views/projects.js"></script>
-  <script src="/static/js/views/dataset.js"></script>
-  <script src="/static/js/views/runs.js"></script>
-  <script src="/static/js/views/settings.js"></script>
-  <script src="/static/js/app.js"></script>
-</body>
-</html>
+bp = Blueprint('compare', __name__, url_prefix='/api/projects/<int:pid>/compare')
 
 
---- END OF FILE: app/templates/index.html ---
+@bp.route('/runs', methods=['GET'])
+def list_comparable_runs(pid):
+    """Ritorna le run con evaluation completata per un progetto."""
+    with get_db() as db:
+        rows = db.execute("""
+            SELECT r.id, r.name, r.status, r.created_at,
+                   r.endpoint as rag_endpoint, r.rag_model, r.embedding_model,
+                   COUNT(e.id) as eval_count
+            FROM runs r
+            LEFT JOIN run_results rr ON rr.run_id = r.id
+            LEFT JOIN evaluations e ON e.result_id = rr.id
+            WHERE r.project_id = ?
+              AND r.status IN ('evaluated', 'completed')
+            GROUP BY r.id
+            HAVING eval_count > 0
+            ORDER BY r.created_at DESC
+        """, (pid,)).fetchall()
+    return jsonify([dict(r) for r in rows])
+
+
+@bp.route('/report', methods=['POST'])
+def generate_report(pid):
+    """
+    Body: { "run_ids": [1, 2, 3] }
+    Genera il report HTML comparativo e lo restituisce come stringa HTML.
+    """
+    data = request.get_json()
+    run_ids = data.get('run_ids', [])
+
+    if len(run_ids) < 2:
+        return jsonify({'error': 'Seleziona almeno 2 run'}), 400
+
+    runs_data = []
+    for rid in run_ids:
+        # export_run_json deve ritornare un dict puro (non una Response Flask).
+        # Vedere Nota 1 in fondo al documento.
+        run_dict = export_run_json(rid, include_evaluations=True)
+        if run_dict:
+            # _source_file è obbligatorio: run_label() lo usa come fallback
+            # se run_metadata.rag_model è assente. Accesso diretto (non .get()),
+            # genera KeyError se mancante. Vedere Nota 2.
+            run_dict['_source_file'] = f"run_{rid}.json"
+            runs_data.append(run_dict)
+
+    if len(runs_data) < 2:
+        return jsonify({'error': 'Dati insufficienti per il confronto'}), 400
+
+    # build_html chiama internamente enrich_run e aggregate_run.
+    # Passare i dict raw con _source_file aggiunto è sufficiente. Vedere Nota 3.
+    html_content = build_html(runs_data)
+
+    return Response(html_content, mimetype='text/html')
+
+
+--- END OF FILE: app/routes/compare.py ---
 ----------------------------------------
 
 --- START OF FILE: app/routes/dataset.py ---
@@ -1214,6 +3045,7 @@ def _mark_run_complete(run_id: int) -> None:
 from __future__ import annotations
 
 import threading
+from uuid import uuid4
 
 from flask import Blueprint, jsonify, request, current_app
 
@@ -1349,23 +3181,40 @@ def generate_questions(project_id: int):
     data = request.json or {}
     doc_id = data.get("doc_id")
     n_questions = int(data.get("n_questions", 5))
-    job_key = f"{project_id}_{doc_id}"
-
-    if _gen_jobs.get(job_key, {}).get("status") == "running":
-        return jsonify({"error": "Generation already in progress"}), 409
+    category_name = data.get("category_name", "standard")
+    doc_scope = doc_id if doc_id is not None else "all"
+    job_key = f"{project_id}_{doc_scope}_{uuid4().hex[:8]}"
 
     with get_db() as conn:
+        # Get category template
+        cat_row = conn.execute(
+            "SELECT prompt_template FROM question_categories WHERE name = ?",
+            (category_name,)
+        ).fetchone()
+        category_prompt = cat_row["prompt_template"] if cat_row else "Genera domande fattuali e dirette sulle informazioni principali del testo."
+
+        # Get existing queries to avoid duplicates
         if doc_id:
-            doc = conn.execute(
+            existing_rows = conn.execute(
+                "SELECT query FROM golden_items WHERE project_id = ? AND source_file = (SELECT filename FROM documents WHERE id = ?)",
+                (project_id, doc_id)
+            ).fetchall()
+            doc_row = conn.execute(
                 "SELECT * FROM documents WHERE id = ? AND project_id = ?",
                 (doc_id, project_id),
             ).fetchone()
-            docs = [doc] if doc else []
+            docs = [doc_row] if doc_row else []
         else:
+            existing_rows = conn.execute(
+                "SELECT query FROM golden_items WHERE project_id = ?",
+                (project_id,)
+            ).fetchall()
             docs = conn.execute(
                 "SELECT * FROM documents WHERE project_id = ?",
                 (project_id,),
             ).fetchall()
+
+    existing_queries = [r["query"] for r in existing_rows]
 
     if not docs:
         return jsonify({"error": "No documents found"}), 404
@@ -1377,27 +3226,30 @@ def generate_questions(project_id: int):
         total_added = 0
         try:
             for doc in docs:
+                # Controlla se è stata richiesta la cancellazione prima del prossimo doc
+                if _gen_jobs.get(job_key, {}).get("cancel_requested"):
+                    _gen_jobs[job_key]["status"] = "cancelled"
+                    return
+
                 items = generate_questions_from_document(
-                    content=doc["content"],
+                    content=doc["content"], 
                     source_file=doc["filename"],
-                    settings=settings,
+                    settings=settings, 
                     n_questions=n_questions,
+                    category_name=category_name,
+                    category_prompt=category_prompt,
+                    existing_queries=existing_queries
                 )
                 with get_db() as conn:
                     for item in items:
                         conn.execute(
-                            """INSERT INTO golden_items
-                               (project_id, query, expected_answer, source_file, category)
+                            """INSERT INTO golden_items (project_id, query, expected_answer, source_file, category)
                                VALUES (?, ?, ?, ?, ?)""",
-                            (
-                                project_id,
-                                item["query"],
-                                item["expected_answer"],
-                                item["source_file"],
-                                item["category"],
-                            ),
+                            (project_id, item["query"], item["expected_answer"], item["source_file"], item["category"])
                         )
                         total_added += 1
+                        # Update existing queries to avoid duplicates within the same job run
+                        existing_queries.append(item["query"])
             _gen_jobs[job_key] = {"status": "done", "added": total_added, "error": None}
         except Exception as exc:
             _gen_jobs[job_key] = {"status": "error", "added": total_added, "error": str(exc)}
@@ -1405,10 +3257,18 @@ def generate_questions(project_id: int):
     threading.Thread(target=_run, daemon=True).start()
     return jsonify({"job_key": job_key, "status": "running"}), 202
 
+@bp.post("/generate/cancel/<path:job_key>")
+def cancel_generation(project_id: int, job_key: str):
+    if job_key in _gen_jobs:
+        _gen_jobs[job_key]["cancel_requested"] = True
+        return jsonify({"status": "cancelling"})
+    return jsonify({"error": "Job not found"}), 404
 
 @bp.get("/generate/status/<path:job_key>")
 def generation_status(project_id: int, job_key: str):
-    job = _gen_jobs.get(job_key, {"status": "unknown"})
+    job = _gen_jobs.get(job_key)
+    if not job:
+        return jsonify({"status": "unknown", "error": "Job not found or expired"}), 404
     return jsonify(job)
 
 
@@ -1421,106 +3281,6 @@ def export_dataset(project_id: int):
 
 
 --- END OF FILE: app/routes/dataset.py ---
-----------------------------------------
-
---- START OF FILE: app/routes/projects.py ---
-
-from __future__ import annotations
-
-from flask import Blueprint, jsonify, request
-
-from ..database import get_db
-
-bp = Blueprint("projects", __name__, url_prefix="/api/projects")
-
-
-@bp.get("/")
-def list_projects():
-    with get_db() as conn:
-        rows = conn.execute(
-            """SELECT p.*, COUNT(DISTINCT gi.id) as dataset_size,
-                      COUNT(DISTINCT r.id) as run_count
-               FROM projects p
-               LEFT JOIN golden_items gi ON gi.project_id = p.id
-               LEFT JOIN runs r ON r.project_id = p.id
-               GROUP BY p.id ORDER BY p.updated_at DESC"""
-        ).fetchall()
-    return jsonify([dict(r) for r in rows])
-
-
-@bp.post("/")
-def create_project():
-    data = request.json
-    name = (data.get("name") or "").strip()
-    endpoint = (data.get("endpoint") or "").strip()
-    if not name or not endpoint:
-        return jsonify({"error": "name and endpoint are required"}), 400
-
-    with get_db() as conn:
-        cur = conn.execute(
-            "INSERT INTO projects (name, description, endpoint) VALUES (?, ?, ?)",
-            (name, data.get("description", ""), endpoint),
-        )
-        project_id = cur.lastrowid
-        conn.execute(
-            "INSERT INTO project_versions (project_id, version, notes) VALUES (?, 'v1', 'Initial version')",
-            (project_id,),
-        )
-    return jsonify({"id": project_id}), 201
-
-
-@bp.get("/<int:project_id>")
-def get_project(project_id: int):
-    with get_db() as conn:
-        row = conn.execute(
-            "SELECT * FROM projects WHERE id = ?", (project_id,)
-        ).fetchone()
-        if not row:
-            return jsonify({"error": "Not found"}), 404
-        versions = conn.execute(
-            "SELECT * FROM project_versions WHERE project_id = ? ORDER BY created_at",
-            (project_id,),
-        ).fetchall()
-    result = dict(row)
-    result["versions"] = [dict(v) for v in versions]
-    return jsonify(result)
-
-
-@bp.put("/<int:project_id>")
-def update_project(project_id: int):
-    data = request.json
-    with get_db() as conn:
-        conn.execute(
-            """UPDATE projects SET name = ?, description = ?, endpoint = ?,
-               updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
-               WHERE id = ?""",
-            (data.get("name"), data.get("description"), data.get("endpoint"), project_id),
-        )
-    return jsonify({"ok": True})
-
-
-@bp.delete("/<int:project_id>")
-def delete_project(project_id: int):
-    with get_db() as conn:
-        conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
-    return jsonify({"ok": True})
-
-
-@bp.post("/<int:project_id>/versions")
-def add_version(project_id: int):
-    data = request.json
-    version = (data.get("version") or "").strip()
-    if not version:
-        return jsonify({"error": "version is required"}), 400
-    with get_db() as conn:
-        cur = conn.execute(
-            "INSERT INTO project_versions (project_id, version, notes) VALUES (?, ?, ?)",
-            (project_id, version, data.get("notes", "")),
-        )
-    return jsonify({"id": cur.lastrowid}), 201
-
-
---- END OF FILE: app/routes/projects.py ---
 ----------------------------------------
 
 --- START OF FILE: app/routes/runs.py ---
@@ -1627,23 +3387,49 @@ def execute_run(project_id: int, run_id: int):
     if _run_progress.get(run_id, {}).get("status") == "running":
         return jsonify({"error": "Run already in progress"}), 409
 
-    _run_progress[run_id] = {"total": 0, "done": 0, "current_query": "", "status": "starting"}
+    data = request.json or {}
+    mode = data.get("mode", "resume") # 'resume', 'append', o 'overwrite'
+
+    with get_db() as conn:
+        if mode == "overwrite":
+            # Elimina le valutazioni esistenti e resetta lo stato dei risultati
+            conn.execute("DELETE FROM evaluations WHERE result_id IN (SELECT id FROM run_results WHERE run_id = ?)", (run_id,))
+            conn.execute("""UPDATE run_results SET status = 'pending', generated_answer = NULL, 
+                            retrieved_contexts = NULL, latency_sec = NULL, retrieval_scores = NULL WHERE run_id = ?""", (run_id,))
+            conn.execute("UPDATE runs SET status = 'pending' WHERE id = ?", (run_id,))
+        elif mode == "append":
+            # Aggiunge le domande mancanti dal golden dataset
+            conn.execute("""
+                INSERT INTO run_results (run_id, golden_item_id, category, query, expected_answer)
+                SELECT ?, id, category, query, expected_answer FROM golden_items
+                WHERE project_id = ? AND id NOT IN (SELECT golden_item_id FROM run_results WHERE run_id = ?)
+            """, (run_id, project_id, run_id))
+            conn.execute("UPDATE runs SET status = 'pending' WHERE id = ?", (run_id,))
+
+    _run_progress[run_id] = {"total": 0, "done": 0, "current_query": "", "status": "starting", "cancel_requested": False}
 
     def _progress(done, total, query, status):
-        _run_progress[run_id] = {
-            "total": total, "done": done, "current_query": query, "status": "running"
-        }
+        _run_progress[run_id].update({"total": total, "done": done, "current_query": query, "status": "running"})
+        return not _run_progress[run_id].get("cancel_requested", False)
 
     def _run():
         try:
             asyncio.run(run_tests_for_run(run_id, progress_callback=_progress))
-            _run_progress[run_id]["status"] = "done"
+            if not _run_progress[run_id].get("cancel_requested"):
+                _run_progress[run_id]["status"] = "done"
+            else:
+                _run_progress[run_id]["status"] = "cancelled"
         except Exception as exc:
             _run_progress[run_id] = {"status": "error", "error": str(exc)}
 
     threading.Thread(target=_run, daemon=True).start()
     return jsonify({"status": "started"}), 202
 
+@bp.post("/<int:run_id>/execute/cancel")
+def cancel_run(project_id: int, run_id: int):
+    if run_id in _run_progress:
+        _run_progress[run_id]["cancel_requested"] = True
+    return jsonify({"status": "cancelling"})
 
 @bp.post("/<int:run_id>/evaluate")
 def evaluate(project_id: int, run_id: int):
@@ -1651,21 +3437,39 @@ def evaluate(project_id: int, run_id: int):
     if _run_progress.get(eval_key, {}).get("status") == "running":
         return jsonify({"error": "Evaluation already in progress"}), 409
 
+    data = request.json or {}
+    mode = data.get("mode", "resume")
+
+    with get_db() as conn:
+        if mode == "overwrite":
+            conn.execute("DELETE FROM evaluations WHERE result_id IN (SELECT id FROM run_results WHERE run_id = ?)", (run_id,))
+
     settings = _get_settings()
-    _run_progress[eval_key] = {"total": 0, "done": 0, "status": "starting"}
+    _run_progress[eval_key] = {"total": 0, "done": 0, "status": "starting", "cancel_requested": False}
 
     def _progress(done, total, query):
-        _run_progress[eval_key] = {"total": total, "done": done, "status": "running"}
+        _run_progress[eval_key].update({"total": total, "done": done, "status": "running"})
+        return not _run_progress[eval_key].get("cancel_requested", False)
 
     def _run():
         try:
             evaluate_run(run_id, settings, progress_callback=_progress)
-            _run_progress[eval_key]["status"] = "done"
+            if not _run_progress[eval_key].get("cancel_requested"):
+                _run_progress[eval_key]["status"] = "done"
+            else:
+                _run_progress[eval_key]["status"] = "cancelled"
         except Exception as exc:
             _run_progress[eval_key] = {"status": "error", "error": str(exc)}
 
     threading.Thread(target=_run, daemon=True).start()
     return jsonify({"status": "started"}), 202
+
+@bp.post("/<int:run_id>/evaluate/cancel")
+def cancel_evaluate(project_id: int, run_id: int):
+    eval_key = f"eval_{run_id}"
+    if eval_key in _run_progress:
+        _run_progress[eval_key]["cancel_requested"] = True
+    return jsonify({"status": "cancelling"})
 
 
 @bp.get("/<int:run_id>/progress")
@@ -1745,372 +3549,121 @@ def delete_run(project_id: int, run_id: int):
 --- END OF FILE: app/routes/runs.py ---
 ----------------------------------------
 
---- START OF FILE: app/routes/settings.py ---
+--- START OF FILE: app/static/js/views/compare.js ---
 
-from __future__ import annotations
+// app/static/js/views/compare.js
 
-from flask import Blueprint, jsonify, request
-
-from ..database import get_db
-from ..services.llm_client import OllamaClient
-
-bp = Blueprint("settings", __name__, url_prefix="/api/settings")
-
-
-@bp.get("/")
-def get_settings():
-    with get_db() as conn:
-        rows = conn.execute("SELECT key, value FROM settings").fetchall()
-    # Never expose the full API key value to the frontend
-    result = {}
-    for row in rows:
-        if row["key"] == "google_api_key":
-            val = row["value"]
-            result[row["key"]] = ("*" * 8 + val[-4:]) if len(val) > 4 else ("set" if val else "")
-        else:
-            result[row["key"]] = row["value"]
-    return jsonify(result)
-
-
-@bp.put("/")
-def update_settings():
-    data = request.json or {}
-    with get_db() as conn:
-        for key, value in data.items():
-            # Don't overwrite API key with masked value
-            if key == "google_api_key" and value and set(value) <= {"*"}:
-                continue
-            conn.execute(
-                """INSERT INTO settings (key, value, updated_at)
-                   VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))
-                   ON CONFLICT(key) DO UPDATE SET value = excluded.value,
-                   updated_at = excluded.updated_at""",
-                (key, str(value)),
-            )
-    return jsonify({"ok": True})
-
-
-@bp.get("/ollama/models")
-def ollama_models():
-    with get_db() as conn:
-        rows = conn.execute("SELECT key, value FROM settings").fetchall()
-    settings = {r["key"]: r["value"] for r in rows}
-    client = OllamaClient(
-        base_url=settings.get("ollama_base_url", "http://localhost:11434"),
-        model="",
-    )
-    models = client.list_models()
-    return jsonify({"models": models})
-
-
-@bp.get("/ollama/status")
-def ollama_status():
-    with get_db() as conn:
-        rows = conn.execute("SELECT key, value FROM settings").fetchall()
-    settings = {r["key"]: r["value"] for r in rows}
-    import httpx
-    base_url = settings.get("ollama_base_url", "http://localhost:11434")
-    try:
-        with httpx.Client(timeout=5) as client:
-            resp = client.get(f"{base_url}/api/tags")
-            ok = resp.status_code == 200
-    except Exception:
-        ok = False
-    return jsonify({"online": ok, "url": base_url})
-
-
---- END OF FILE: app/routes/settings.py ---
-----------------------------------------
-
---- START OF FILE: app/static/js/api.js ---
-
-/* Thin API wrapper over fetch */
-const API = {
-  async _req(method, url, body, isForm) {
-    const opts = { method, headers: {} };
-    if (body && !isForm) {
-      opts.headers["Content-Type"] = "application/json";
-      opts.body = JSON.stringify(body);
-    } else if (body && isForm) {
-      opts.body = body;
-    }
-    const res = await fetch(url, opts);
-    if (!res.ok) {
-      let msg = `HTTP ${res.status}`;
-      try { const j = await res.json(); msg = j.error || msg; } catch {}
-      throw new Error(msg);
-    }
-    return res.json();
-  },
-
-  get:    (url)        => API._req("GET",    url),
-  post:   (url, body)  => API._req("POST",   url, body),
-  put:    (url, body)  => API._req("PUT",    url, body),
-  delete: (url)        => API._req("DELETE", url),
-  upload: (url, form)  => API._req("POST",   url, form, true),
-
-  // Projects
-  listProjects:   ()     => API.get("/api/projects/"),
-  getProject:     (id)   => API.get(`/api/projects/${id}`),
-  createProject:  (data) => API.post("/api/projects/", data),
-  updateProject:  (id, data) => API.put(`/api/projects/${id}`, data),
-  deleteProject:  (id)   => API.delete(`/api/projects/${id}`),
-  addVersion:     (id, data) => API.post(`/api/projects/${id}/versions`, data),
-
-  // Dataset
-  listItems:      (pid) => API.get(`/api/projects/${pid}/dataset/`),
-  createItem:     (pid, data) => API.post(`/api/projects/${pid}/dataset/`, data),
-  updateItem:     (pid, iid, data) => API.put(`/api/projects/${pid}/dataset/items/${iid}`, data),
-  deleteItem:     (pid, iid) => API.delete(`/api/projects/${pid}/dataset/items/${iid}`),
-  exportDataset:  (pid) => API.get(`/api/projects/${pid}/dataset/export`),
-
-  // Documents
-  listDocs:       (pid) => API.get(`/api/projects/${pid}/dataset/documents`),
-  uploadDoc:      (pid, form) => API.upload(`/api/projects/${pid}/dataset/documents`, form),
-  deleteDoc:      (pid, did) => API.delete(`/api/projects/${pid}/dataset/documents/${did}`),
-  generateQs:     (pid, data) => API.post(`/api/projects/${pid}/dataset/generate`, data),
-  genStatus:      (pid, key) => API.get(`/api/projects/${pid}/dataset/generate/status/${key}`),
-
-  // Runs
-  listRuns:       (pid) => API.get(`/api/projects/${pid}/runs/`),
-  createRun:      (pid, data) => API.post(`/api/projects/${pid}/runs/`, data),
-  executeRun:     (pid, rid) => API.post(`/api/projects/${pid}/runs/${rid}/execute`),
-  evaluateRun:    (pid, rid) => API.post(`/api/projects/${pid}/runs/${rid}/evaluate`),
-  getRun:         (pid, rid) => API.get(`/api/projects/${pid}/runs/${rid}`),
-  getRunSummary:  (pid, rid) => API.get(`/api/projects/${pid}/runs/${rid}/summary`),
-  getRunProgress: (pid, rid) => API.get(`/api/projects/${pid}/runs/${rid}/progress`),
-  exportRun:      (pid, rid, ev) => API.get(`/api/projects/${pid}/runs/${rid}/export${ev ? "?evaluated=true" : ""}`),
-  deleteRun:      (pid, rid) => API.delete(`/api/projects/${pid}/runs/${rid}`),
-
-  // Settings
-  getSettings:    () => API.get("/api/settings/"),
-  saveSettings:   (data) => API.put("/api/settings/", data),
-  ollamaModels:   () => API.get("/api/settings/ollama/models"),
-  ollamaStatus:   () => API.get("/api/settings/ollama/status"),
-};
-
-
---- END OF FILE: app/static/js/api.js ---
-----------------------------------------
-
---- START OF FILE: app/static/js/app.js ---
-
-/* App entry point */
-
-let _currentProjectId = null;
-const TABS = ["dataset", "runs"];
-
-// ── Boot ──────────────────────────────────────────────────────────────────────
-document.addEventListener("DOMContentLoaded", async () => {
-  await loadProjects();
-
-  document.getElementById("btn-new-project").addEventListener("click", openNewProjectModal);
-  document.getElementById("btn-settings").addEventListener("click", renderSettingsView);
-});
-
-// ── Project navigation ────────────────────────────────────────────────────────
-async function openProject(pid) {
-  _currentProjectId = pid;
-
-  // Highlight sidebar
-  document.querySelectorAll(".nav-project").forEach(el => {
-    el.classList.toggle("active", parseInt(el.dataset.pid) === pid);
-  });
-
-  showView("view-project");
-
-  const project = await API.getProject(pid);
-  const view = document.getElementById("view-project");
-
-  const versionsHtml = project.versions?.length
-    ? project.versions.map(v =>
-        `<span class="chip" style="cursor:pointer" title="${esc(v.notes || "")}">${esc(v.version)}</span>`
-      ).join(" ")
-    : "";
-
+async function renderCompareTab(pid) {
+  const view = document.getElementById('tab-compare');
   view.innerHTML = `
-    <div class="project-header">
-      <div class="project-title-row">
-        <span class="project-title">${esc(project.name)}</span>
-        <span class="project-endpoint">${esc(project.endpoint)}</span>
-        ${versionsHtml}
-        <button class="btn-icon" style="margin-left:auto;font-size:13px" onclick="openEditProjectModal(${pid})" title="Edit project">✎</button>
+    <div class="compare-container">
+      <div class="compare-sidebar">
+        <h3>Seleziona Run da Confrontare</h3>
+        <p class="compare-hint">Solo run con valutazione completata. Min. 2.</p>
+        <div id="compare-run-list" class="compare-run-list">
+          <div class="spinner"></div>
+        </div>
+        <button class="btn btn-primary" id="compare-generate-btn"
+                onclick="generateCompareReport(${pid})" disabled>
+          Genera Report
+        </button>
       </div>
-      ${project.description ? `<p class="text-muted" style="margin-bottom:8px">${esc(project.description)}</p>` : ""}
-      <div class="tab-bar">
-        <button class="tab-btn active" data-tab="dataset" onclick="switchTab('dataset', ${pid})">Dataset</button>
-        <button class="tab-btn" data-tab="runs" onclick="switchTab('runs', ${pid})">Runs</button>
-      </div>
-    </div>
-    <div id="tab-dataset" class="tab-content active"></div>
-    <div id="tab-runs" class="tab-content"></div>
-  `;
-
-  await renderDatasetTab(pid);
-}
-
-async function switchTab(tabName, pid) {
-  document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tabName));
-  document.querySelectorAll(".tab-content").forEach(c => c.classList.remove("active"));
-  document.getElementById(`tab-${tabName}`).classList.add("active");
-
-  if (tabName === "dataset") await renderDatasetTab(pid);
-  if (tabName === "runs") await renderRunsTab(pid);
-}
-
-// ── Edit project modal ────────────────────────────────────────────────────────
-function openEditProjectModal(pid) {
-  API.getProject(pid).then(p => {
-    openModal(`
-      <div class="modal-title">Edit Project</div>
-      <div class="form-group">
-        <label>PROJECT NAME</label>
-        <input id="ep-name" class="form-control" value="${esc(p.name)}" />
-      </div>
-      <div class="form-group">
-        <label>RAG ENDPOINT</label>
-        <input id="ep-endpoint" class="form-control" value="${esc(p.endpoint)}" />
-      </div>
-      <div class="form-group">
-        <label>DESCRIPTION</label>
-        <textarea id="ep-desc" class="form-control">${esc(p.description || "")}</textarea>
-      </div>
-      <hr class="divider">
-      <div class="form-group">
-        <label>ADD VERSION</label>
-        <div class="inline-edit-row">
-          <input id="ep-version" class="form-control" placeholder="v2" />
-          <input id="ep-vnotes" class="form-control" placeholder="Notes (optional)" />
-          <button class="btn-secondary btn-sm" onclick="submitAddVersion(${pid})">Add</button>
+      <div class="compare-report-area" id="compare-report-area">
+        <div class="compare-placeholder">
+          <p>Seleziona almeno 2 run e clicca "Genera Report"</p>
         </div>
       </div>
-      <div class="btn-row" style="margin-top:8px">
-        <button class="btn-primary" onclick="submitEditProject(${pid})">Save</button>
-        <button class="btn-danger" onclick="confirmDeleteProject(${pid})">Delete Project</button>
-        <button class="btn-secondary" onclick="closeModal()">Cancel</button>
+    </div>
+  `;
+  await refreshComparableRuns(pid);
+}
+
+async function refreshComparableRuns(pid) {
+  const res = await fetch(`/api/projects/${pid}/compare/runs`);
+  const runs = await res.json();
+  const list = document.getElementById('compare-run-list');
+
+  if (!runs.length) {
+    list.innerHTML = '<p class="empty-state">Nessuna run con valutazione completata.</p>';
+    return;
+  }
+
+  list.innerHTML = runs.map(r => `
+    <label class="compare-run-item">
+      <input type="checkbox" class="compare-run-checkbox" value="${r.id}"
+             onchange="updateCompareButton()">
+      <div class="compare-run-info">
+        <span class="compare-run-name">${esc(r.name)}</span>
+        <span class="compare-run-meta">${esc(r.rag_model || '—')} · ${r.eval_count} eval</span>
+        <span class="compare-run-date">${new Date(r.created_at).toLocaleDateString('it-IT')}</span>
       </div>
-    `);
-  });
+    </label>
+  `).join('');
 }
 
-async function submitEditProject(pid) {
+function updateCompareButton() {
+  const checked = document.querySelectorAll('.compare-run-checkbox:checked').length;
+  const btn = document.getElementById('compare-generate-btn');
+  btn.disabled = checked < 2;
+  btn.textContent = checked >= 2 ? `Genera Report (${checked} run)` : 'Genera Report';
+}
+
+async function generateCompareReport(pid) {
+  const checkedBoxes = document.querySelectorAll('.compare-run-checkbox:checked');
+  const run_ids = Array.from(checkedBoxes).map(cb => parseInt(cb.value));
+
+  const area = document.getElementById('compare-report-area');
+  area.innerHTML = '<div class="spinner" style="margin:4rem auto"></div>';
+
+  const btn = document.getElementById('compare-generate-btn');
+  btn.disabled = true;
+  btn.textContent = 'Generazione...';
+
   try {
-    await API.updateProject(pid, {
-      name: document.getElementById("ep-name").value.trim(),
-      endpoint: document.getElementById("ep-endpoint").value.trim(),
-      description: document.getElementById("ep-desc").value.trim(),
+    const res = await fetch(`/api/projects/${pid}/compare/report`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ run_ids })
     });
-    closeModal();
-    toast("Project updated", "success");
-    await loadProjects();
-    await openProject(pid);
-  } catch (e) { toast(e.message, "error"); }
-}
 
-async function submitAddVersion(pid) {
-  const version = document.getElementById("ep-version").value.trim();
-  if (!version) { toast("Version string required", "error"); return; }
-  try {
-    await API.addVersion(pid, {
-      version,
-      notes: document.getElementById("ep-vnotes").value.trim(),
+    if (!res.ok) {
+      const err = await res.json();
+      toast(err.error || 'Errore nella generazione del report', 'error');
+      area.innerHTML = '<div class="compare-placeholder"><p>Errore nella generazione.</p></div>';
+      return;
+    }
+
+    const html = await res.text();
+
+    // iframe con allow-scripts: obbligatorio per Chart.js CDN. Vedere Nota 4.
+    const iframe = document.createElement('iframe');
+    iframe.className = 'compare-iframe';
+    iframe.sandbox = 'allow-scripts allow-same-origin';
+    area.innerHTML = '';
+    area.appendChild(iframe);
+
+    iframe.contentDocument.open();
+    iframe.contentDocument.write(html);
+    iframe.contentDocument.close();
+
+    // Chart.js è sincrono ma i canvas vengono disegnati dopo onload.
+    // Delay 600ms necessario per auto-resize corretto. Vedere Nota 5.
+    iframe.addEventListener('load', () => {
+      setTimeout(() => {
+        try {
+          const h = iframe.contentDocument.body.scrollHeight;
+          if (h > 100) iframe.style.height = h + 'px';
+        } catch (e) {}
+      }, 600);
     });
-    toast(`Version ${version} added`, "success");
-    closeModal();
-    await openProject(pid);
-  } catch (e) { toast(e.message, "error"); }
-}
 
-async function confirmDeleteProject(pid) {
-  if (!confirm("Delete this project and ALL its data? This cannot be undone.")) return;
-  await API.deleteProject(pid);
-  closeModal();
-  toast("Project deleted", "info");
-  _currentProjectId = null;
-  showView("view-welcome");
-  await loadProjects();
+  } finally {
+    updateCompareButton();
+  }
 }
 
 
---- END OF FILE: app/static/js/app.js ---
-----------------------------------------
-
---- START OF FILE: app/static/js/ui.js ---
-
-/* UI utilities: toasts, modals, generic helpers */
-
-// ── Toast ────────────────────────────────────────────────────────────────────
-function toast(msg, type = "info", duration = 3500) {
-  const el = document.createElement("div");
-  el.className = `toast ${type}`;
-  el.textContent = msg;
-  document.getElementById("toast-container").appendChild(el);
-  setTimeout(() => el.remove(), duration);
-}
-
-// ── Modal ─────────────────────────────────────────────────────────────────────
-function openModal(html) {
-  document.getElementById("modal-content").innerHTML = html;
-  document.getElementById("modal-overlay").classList.remove("hidden");
-}
-
-function closeModal() {
-  document.getElementById("modal-overlay").classList.add("hidden");
-  document.getElementById("modal-content").innerHTML = "";
-}
-
-document.getElementById("modal-overlay").addEventListener("click", (e) => {
-  if (e.target === document.getElementById("modal-overlay")) closeModal();
-});
-
-// ── View switching ────────────────────────────────────────────────────────────
-function showView(id) {
-  document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
-  document.getElementById(id).classList.add("active");
-}
-
-// ── Score formatting ──────────────────────────────────────────────────────────
-function scorePill(val) {
-  if (val == null) return '<span class="text-muted">—</span>';
-  const n = Number(val);
-  const cls = n >= 80 ? "score-high" : n >= 50 ? "score-mid" : "score-low";
-  return `<span class="score-pill ${cls}">${n}</span>`;
-}
-
-function statusBadge(status) {
-  return `<span class="status-badge status-${status}">${status}</span>`;
-}
-
-// ── Download JSON ─────────────────────────────────────────────────────────────
-function downloadJson(data, filename) {
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url; a.download = filename; a.click();
-  URL.revokeObjectURL(url);
-}
-
-// ── Escape HTML ───────────────────────────────────────────────────────────────
-function esc(str) {
-  return String(str ?? "")
-    .replace(/&/g, "&amp;").replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
-
-// ── Polling helper ────────────────────────────────────────────────────────────
-function poll(fn, intervalMs = 1500) {
-  let stopped = false;
-  const tick = async () => {
-    if (stopped) return;
-    const done = await fn();
-    if (!done) setTimeout(tick, intervalMs);
-  };
-  tick();
-  return { stop: () => { stopped = true; } };
-}
-
-
---- END OF FILE: app/static/js/ui.js ---
+--- END OF FILE: app/static/js/views/compare.js ---
 ----------------------------------------
 
 --- START OF FILE: app/static/js/views/dataset.js ---
@@ -2144,12 +3697,17 @@ async function renderDatasetTab(pid) {
           <span class="panel-title">Auto-generate Questions</span>
         </div>
         <div class="btn-row" style="margin-bottom:12px">
-          <select id="gen-doc-select" class="form-control" style="max-width:280px">
+          <select id="gen-doc-select" class="form-control" style="max-width:200px">
             <option value="">All documents</option>
           </select>
-          <input id="gen-n" type="number" class="form-control" style="max-width:80px" value="5" min="1" max="20" />
-          <button class="btn-primary btn-sm" onclick="startGeneration(${pid})">Generate</button>
+          <select id="gen-category" class="form-control" style="max-width:180px" onchange="updateCatDesc()"></select>
+          <button class="btn-secondary" onclick="openManageCategoriesModal()" title="Gestisci Categorie" style="padding: 0 16px; font-size: 13px; height: 32px; display: flex; align-items: center; gap: 6px;">
+            ${getIconSettings(15)} Categorie
+          </button>
+          <input id="gen-n" type="number" class="form-control" style="max-width:65px" value="5" min="1" max="20" />
+          <button class="btn-primary" onclick="startGeneration(${pid})" style="padding: 0 18px; font-size: 13px; height: 32px; display: flex; align-items: center;">Generate</button>
         </div>
+        <div id="gen-cat-desc" class="text-muted small" style="margin-bottom:8px"></div>
         <div id="gen-status" class="text-muted"></div>
       </div>
     </div>
@@ -2170,7 +3728,26 @@ async function renderDatasetTab(pid) {
   `;
 
   await refreshDocList(pid);
+  await refreshCategoryList();
   await refreshDatasetTable(pid);
+}
+
+let _categories = [];
+async function refreshCategoryList() {
+  _categories = await API.getCategories();
+  const sel = document.getElementById("gen-category");
+  if (sel) {
+    sel.innerHTML = _categories.map(c => `<option value="${c.name}">${esc(c.name)}</option>`).join("");
+    updateCatDesc();
+  }
+}
+
+function updateCatDesc() {
+  const sel = document.getElementById("gen-category");
+  const descEl = document.getElementById("gen-cat-desc");
+  if (!sel || !descEl) return;
+  const cat = _categories.find(c => c.name === sel.value);
+  descEl.textContent = cat ? cat.description : "";
 }
 
 async function refreshDocList(pid) {
@@ -2223,15 +3800,25 @@ async function startGeneration(pid) {
   if (_genPollHandle) _genPollHandle.stop();
   const docId = document.getElementById("gen-doc-select")?.value || null;
   const n = parseInt(document.getElementById("gen-n")?.value || "5");
+  const categoryName = document.getElementById("gen-category")?.value || "standard";
   const statusEl = document.getElementById("gen-status");
   statusEl.innerHTML = '<span class="spinner"></span> Generating…';
 
   try {
-    const res = await API.generateQs(pid, { doc_id: docId || undefined, n_questions: n });
+    const res = await API.generateQs(pid, { 
+      doc_id: docId || undefined, 
+      n_questions: n, 
+      category_name: categoryName 
+    });
     const jobKey = res.job_key;
     if (!jobKey) {
       throw new Error("Missing job key from generation response");
     }
+
+    statusEl.innerHTML = `
+      <span class="spinner"></span> Generating… 
+      <button class="btn-danger btn-sm" style="margin-left:10px" onclick="cancelGeneration(${pid}, '${jobKey}')">Stop</button>
+    `;
 
     let attempts = 0;
     const maxAttempts = 120; // ~3 minutes at 1.5s interval
@@ -2311,6 +3898,11 @@ async function refreshDatasetTable(pid) {
 }
 
 function _itemModalHtml(title, item = {}) {
+  // Use current categories for the dropdown
+  const catOptions = _categories.map(c => 
+    `<option value="${c.name}" ${item.category === c.name ? "selected" : ""}>${c.name}</option>`
+  ).join("");
+
   return `
     <div class="modal-title">${title}</div>
     <div class="form-group">
@@ -2328,9 +3920,7 @@ function _itemModalHtml(title, item = {}) {
     <div class="form-group">
       <label>CATEGORY</label>
       <select id="mi-category" class="form-control">
-        ${["standard","edge_case","adversarial","factual"].map(c =>
-          `<option value="${c}" ${item.category === c ? "selected" : ""}>${c}</option>`
-        ).join("")}
+        ${catOptions}
       </select>
     </div>
   `;
@@ -2357,6 +3947,104 @@ async function submitAddItem(pid) {
     closeModal();
     toast("Item added", "success");
     await refreshDatasetTable(pid);
+  } catch (e) { toast(e.message, "error"); }
+}
+
+// --- Categories management ---
+
+function openManageCategoriesModal() {
+  const listHtml = _categories.map(c => `
+    <div style="border-bottom: 1px solid var(--bg-3); padding: 10px 0; display: flex; justify-content: space-between; align-items: center;">
+      <div style="flex: 1">
+        <div style="font-weight: bold">${esc(c.name)} ${c.is_builtin ? '<span class="chip">Built-in</span>' : ''}</div>
+        <div class="text-muted small">${esc(c.description)}</div>
+      </div>
+      <div class="btn-row">
+        ${!c.is_builtin ? `
+          <button class="btn-secondary btn-sm" onclick="openEditCategoryModal('${c.name}')">Edit</button>
+          <button class="btn-danger btn-sm" onclick="handleDeleteCategory('${c.name}')">Delete</button>
+        ` : ''}
+      </div>
+    </div>
+  `).join("");
+
+  openModal(`
+    <div class="modal-title">Gestione Categorie</div>
+    <div style="max-height: 300px; overflow-y: auto; margin-bottom: 20px;">
+      ${listHtml || '<div class="empty-state">Nessuna categoria personalizzata</div>'}
+    </div>
+    <hr class="divider" />
+    <div class="modal-title" style="font-size: 1.1em; margin-top: 10px;">Nuova Categoria</div>
+    <div class="form-group">
+      <label>NAME (No spaces)</label>
+      <input id="cat-name" class="form-control" placeholder="es. deep_analysis" />
+    </div>
+    <div class="form-group">
+      <label>DESCRIPTION</label>
+      <input id="cat-desc" class="form-control" placeholder="Breve descrizione..." />
+    </div>
+    <div class="form-group">
+      <label>LLM PROMPT</label>
+      <textarea id="cat-prompt" class="form-control" rows="3" placeholder="Istruzioni per l'LLM..."></textarea>
+    </div>
+    <div class="btn-row">
+      <button class="btn-primary" onclick="submitCreateCategory()">Create</button>
+      <button class="btn-secondary" onclick="closeModal()">Close</button>
+    </div>
+  `);
+}
+
+async function submitCreateCategory() {
+  const name = document.getElementById("cat-name").value.trim();
+  const description = document.getElementById("cat-desc").value.trim();
+  const prompt_template = document.getElementById("cat-prompt").value.trim();
+  if (!name || !prompt_template) { toast("Name and prompt required", "error"); return; }
+  try {
+    await API.createCategory({ name, description, prompt_template });
+    toast("Category created", "success");
+    await refreshCategoryList();
+    openManageCategoriesModal(); // Reopen to show list
+  } catch (e) { toast(e.message, "error"); }
+}
+
+function openEditCategoryModal(name) {
+  const cat = _categories.find(c => c.name === name);
+  if (!cat) return;
+  openModal(`
+    <div class="modal-title">Modifica Categoria: ${esc(name)}</div>
+    <div class="form-group">
+      <label>DESCRIPTION</label>
+      <input id="cat-edit-desc" class="form-control" value="${esc(cat.description)}" />
+    </div>
+    <div class="form-group">
+      <label>LLM PROMPT</label>
+      <textarea id="cat-edit-prompt" class="form-control" rows="5">${esc(cat.prompt_template)}</textarea>
+    </div>
+    <div class="btn-row">
+      <button class="btn-primary" onclick="submitUpdateCategory('${name}')">Update</button>
+      <button class="btn-secondary" onclick="openManageCategoriesModal()">Back</button>
+    </div>
+  `);
+}
+
+async function submitUpdateCategory(name) {
+  const description = document.getElementById("cat-edit-desc").value.trim();
+  const prompt_template = document.getElementById("cat-edit-prompt").value.trim();
+  try {
+    await API.updateCategory(name, { description, prompt_template });
+    toast("Category updated", "success");
+    await refreshCategoryList();
+    openManageCategoriesModal();
+  } catch (e) { toast(e.message, "error"); }
+}
+
+async function handleDeleteCategory(name) {
+  if (!confirm(`Sei sicuro di voler eliminare la categoria "${name}"?`)) return;
+  try {
+    await API.deleteCategory(name);
+    toast("Category deleted", "info");
+    await refreshCategoryList();
+    openManageCategoriesModal();
   } catch (e) { toast(e.message, "error"); }
 }
 
@@ -2397,78 +4085,33 @@ async function exportDataset(pid) {
   downloadJson(data, `golden_dataset_project_${pid}.json`);
 }
 
+// Aggiungi questa funzione alla fine del file:
+async function cancelGeneration(pid, jobKey) {
+  try {
+    await fetch(`/api/projects/${pid}/dataset/generate/cancel/${jobKey}`, { method: 'POST' });
+    toast("Cancellation requested. Finishing current document...", "info");
+  } catch (e) {
+    toast("Failed to cancel", "error");
+  }
+}
+
 
 --- END OF FILE: app/static/js/views/dataset.js ---
-----------------------------------------
-
---- START OF FILE: app/static/js/views/projects.js ---
-
-/* Projects: sidebar list + new project modal */
-
-async function loadProjects() {
-  const projects = await API.listProjects();
-  renderProjectList(projects);
-}
-
-function renderProjectList(projects) {
-  const nav = document.getElementById("project-list");
-  if (!projects.length) {
-    nav.innerHTML = '<div class="nav-empty">No projects yet</div>';
-    return;
-  }
-  nav.innerHTML = projects.map(p => `
-    <div class="nav-project" data-pid="${p.id}" onclick="openProject(${p.id})">
-      <div class="nav-project-dot"></div>
-      <span class="nav-project-name">${esc(p.name)}</span>
-      <span class="nav-project-meta">${p.dataset_size || 0}</span>
-    </div>
-  `).join("");
-}
-
-function openNewProjectModal() {
-  openModal(`
-    <div class="modal-title">New Project</div>
-    <div class="form-group">
-      <label>PROJECT NAME</label>
-      <input id="np-name" class="form-control" placeholder="e.g. Cagliari FAQ RAG" />
-    </div>
-    <div class="form-group">
-      <label>RAG ENDPOINT</label>
-      <input id="np-endpoint" class="form-control" placeholder="http://localhost:8080" />
-    </div>
-    <div class="form-group">
-      <label>DESCRIPTION (optional)</label>
-      <textarea id="np-desc" class="form-control" rows="2"></textarea>
-    </div>
-    <div class="btn-row">
-      <button class="btn-primary" onclick="submitNewProject()">Create</button>
-      <button class="btn-secondary" onclick="closeModal()">Cancel</button>
-    </div>
-  `);
-  setTimeout(() => document.getElementById("np-name")?.focus(), 50);
-}
-
-async function submitNewProject() {
-  const name = document.getElementById("np-name").value.trim();
-  const endpoint = document.getElementById("np-endpoint").value.trim();
-  const description = document.getElementById("np-desc").value.trim();
-  if (!name || !endpoint) { toast("Name and endpoint are required", "error"); return; }
-  try {
-    const res = await API.createProject({ name, endpoint, description });
-    closeModal();
-    toast("Project created", "success");
-    await loadProjects();
-    openProject(res.id);
-  } catch (e) { toast(e.message, "error"); }
-}
-
-
---- END OF FILE: app/static/js/views/projects.js ---
 ----------------------------------------
 
 --- START OF FILE: app/static/js/views/runs.js ---
 
 /* Runs tab: create/execute/evaluate runs, live progress, results */
+
+function getIcon(status, type) {
+  const icons = {
+    success: `<span class="status-icon success" title="Success"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg></span>`,
+    pending: `<span class="status-icon pending" title="Pending"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 4"><circle cx="12" cy="12" r="10"></circle></svg></span>`,
+    error: `<span class="status-icon error" title="Error"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></span>`,
+    running: `<span class="status-icon running" title="Running"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"></line><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"></line><line x1="2" y1="12" x2="6" y2="12"></line><line x1="18" y1="12" x2="22" y2="12"></line><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"></line><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"></line></svg></span>`
+  };
+  return icons[status] || icons.pending;
+}
 
 let _runPollHandle = null;
 
@@ -2508,6 +4151,8 @@ async function refreshRunsList(pid) {
     <tbody>
       ${runs.map(r => {
         const avgScore = r.evaluated_count > 0 ? "—" : "—";
+        const askBtnText = r.success_count > 0 ? "Re-Ask" : "Ask";
+        const evalBtnText = r.evaluated_count > 0 ? "Re-Evaluate" : "Evaluate";
         return `<tr>
           <td><b>${esc(r.name)}</b></td>
           <td class="text-mono" style="font-size:11px">${esc(r.rag_model || "—")}</td>
@@ -2519,8 +4164,8 @@ async function refreshRunsList(pid) {
           <td>
             <div class="btn-row">
               <button class="btn-secondary btn-sm" onclick="openRunDetail(${pid}, ${r.id})">View</button>
-              ${r.status === "pending" ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${r.id})">Run</button>` : ""}
-              ${r.status === "completed" ? `<button class="btn-secondary btn-sm" onclick="startEvaluation(${pid}, ${r.id})">Evaluate</button>` : ""}
+              ${r.status !== "running" ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${r.id})">${askBtnText}</button>` : ""}
+              ${r.status === "completed" ? `<button class="btn-secondary btn-sm" onclick="startEvaluation(${pid}, ${r.id})">${evalBtnText}</button>` : ""}
               <button class="btn-danger btn-sm" onclick="deleteRun(${pid}, ${r.id})">✕</button>
             </div>
           </td>
@@ -2580,19 +4225,66 @@ async function submitNewRun(pid) {
   } catch (e) { toast(e.message, "error"); }
 }
 
-async function executeRun(pid, rid) {
+async function executeRun(pid, rid, overrideMode = null) {
+  // Se non specifichiamo il mode, controlliamo lo stato della run prima
+  if (!overrideMode) {
+    const runData = await API.getRun(pid, rid);
+    const run = runData.run;
+    const hasResults = runData.results.some(r => r.status !== 'pending');
+    
+    if (hasResults && run.status !== 'running') {
+      openModal(`
+        <div class="modal-title">Ask RAG: Vuoi riprendere, aggiungere o sovrascrivere?</div>
+        <p style="font-size: 14px; margin-bottom: 20px;">Questa run contiene già dei risultati. Cosa vuoi fare?</p>
+        <div class="btn-row" style="flex-direction: column; gap: 10px;">
+          <button class="btn-primary" style="width:100%" onclick="executeRun(${pid}, ${rid}, 'resume'); closeModal();">Resume (esegui solo i pending)</button>
+          <button class="btn-secondary" style="width:100%" onclick="executeRun(${pid}, ${rid}, 'append'); closeModal();">Append (aggiungi nuovi dal dataset)</button>
+          <button class="btn-danger" style="width:100%" onclick="if(confirm('Vuoi davvero sovrascrivere tutto perdendo i vecchi risultati?')) { executeRun(${pid}, ${rid}, 'overwrite'); closeModal(); }">Overwrite (cancella e rifai tutto)</button>
+        </div>
+      `);
+      return;
+    }
+    overrideMode = 'resume';
+  }
+
   try {
-    await API.executeRun(pid, rid);
+    await fetch(`/api/projects/${pid}/runs/${rid}/execute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: overrideMode })
+    });
     toast("Run started", "info");
     await refreshRunsList(pid);
     await openRunDetail(pid, rid);
     _startRunPolling(pid, rid);
-  } catch (e) { toast(e.message, "error"); }
+  } catch (e) { toast("Failed to execute run", "error"); }
 }
 
-async function startEvaluation(pid, rid) {
+async function startEvaluation(pid, rid, overrideMode = null) {
+  if (!overrideMode) {
+    const runData = await API.getRun(pid, rid);
+    const hasEvals = runData.results.some(r => r.answer_correctness != null);
+    
+    if (hasEvals) {
+      openModal(`
+        <div class="modal-title">Re-Evaluate: Vuoi riprendere o sovrascrivere?</div>
+        <p style="font-size: 14px; margin-bottom: 20px;">Questa run ha già delle valutazioni. Cosa vuoi fare?</p>
+        <div class="btn-row" style="flex-direction: column; gap: 10px;">
+          <button class="btn-primary" style="width:100%" onclick="startEvaluation(${pid}, ${rid}, 'resume'); closeModal();">Resume (valuta i mancanti)</button>
+          <button class="btn-danger" style="width:100%" onclick="if(confirm('Vuoi davvero sovrascrivere tutte le valutazioni?')) { startEvaluation(${pid}, ${rid}, 'overwrite'); closeModal(); }">Overwrite (cancella e rivaluta tutto)</button>
+        </div>
+      `);
+      return;
+    }
+    overrideMode = 'resume';
+  }
+
   try {
-    await API.evaluateRun(pid, rid);
+    await fetch(`/api/projects/${pid}/runs/${rid}/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: overrideMode })
+    });
     toast("Evaluation started", "info");
     _startEvalPolling(pid, rid);
   } catch (e) { toast(e.message, "error"); }
@@ -2644,12 +4336,23 @@ function _updateProgressUI(rid, prog, type) {
   if (!el) return;
   const pct = prog.total > 0 ? Math.round((prog.done / prog.total) * 100) : 0;
   el.innerHTML = `
-    <div style="display:flex;justify-content:space-between;margin-bottom:4px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
       <span class="text-muted" style="font-size:11px">${prog.current_query ? esc(prog.current_query.slice(0, 60)) + "…" : prog.status}</span>
-      <span class="text-mono" style="font-size:11px">${prog.done || 0}/${prog.total || "?"}</span>
+      <div>
+        <span class="text-mono" style="font-size:11px; margin-right: 8px;">${prog.done || 0}/${prog.total || "?"}</span>
+        ${(prog.status === 'running' || prog.status === 'starting') ? `<button class="btn-danger btn-sm" onclick="cancelJob(${rid}, '${type}')">Stop</button>` : ''}
+      </div>
     </div>
     <div class="progress-wrap"><div class="progress-bar" style="width:${pct}%"></div></div>
   `;
+}
+
+async function cancelJob(rid, type) {
+  const endpoint = type === 'run' ? `/api/projects/${_currentPid}/runs/${rid}/execute/cancel` : `/api/projects/${_currentPid}/runs/${rid}/evaluate/cancel`;
+  try {
+    await fetch(endpoint, { method: 'POST' });
+    toast("Stopping...", "info");
+  } catch(e) {}
 }
 
 // ── Run detail ────────────────────────────────────────────────────────────────
@@ -2663,8 +4366,11 @@ async function openRunDetail(pid, rid) {
   const wrap = document.getElementById("run-detail-wrap");
 
   const hasEvals = results.some(r => r.answer_correctness != null);
-  const isRunning = ["pending", "running"].includes(run.status);
+  const isRunning = run.status === "running";
   const isComplete = run.status === "completed";
+  
+  const askBtnText = results.some(r => r.status !== 'pending') ? "Re-Ask" : "Ask";
+  const evalBtnText = hasEvals ? "Re-Evaluate" : "Evaluate";
 
   wrap.innerHTML = `
     <div class="card">
@@ -2674,8 +4380,8 @@ async function openRunDetail(pid, rid) {
           <span style="margin-left:10px">${statusBadge(run.status)}</span>
         </div>
         <div class="btn-row">
-          ${isComplete ? `<button class="btn-secondary btn-sm" onclick="startEvaluation(${pid}, ${rid})">▶ Evaluate</button>` : ""}
-          ${isRunning ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${rid})">▶ Execute</button>` : ""}
+          ${!isRunning ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${rid})">▶ ${askBtnText}</button>` : ""}
+          ${isComplete ? `<button class="btn-secondary btn-sm" onclick="startEvaluation(${pid}, ${rid})">▶ ${evalBtnText}</button>` : ""}
           <button class="btn-secondary btn-sm" onclick="exportRunData(${pid}, ${rid}, false)">Export</button>
           ${hasEvals ? `<button class="btn-secondary btn-sm" onclick="exportRunData(${pid}, ${rid}, true)">Export+Eval</button>` : ""}
         </div>
@@ -2742,27 +4448,21 @@ function _renderResultsTable(results, hasEvals) {
   return `<table class="data-table">
     <thead>
       <tr>
-        <th>#</th><th>Query</th><th>Status</th><th>Latency</th>
-        ${hasEvals ? "<th>Correct</th><th>Faith.</th><th>Rel.</th>" : ""}
-        <th></th>
+        <th>#</th><th>Query</th><th>Ask</th><th>Eval</th><th>Latency</th><th>Actions</th>
       </tr>
     </thead>
     <tbody>
       ${results.map((r, i) => `
         <tr>
           <td class="text-mono text-muted">${i + 1}</td>
-          <td class="col-query"><span class="truncate" style="max-width:260px">${esc(r.query)}</span></td>
-          <td>${statusBadge(r.status)}</td>
+          <td class="col-query"><span class="truncate" style="max-width:260px" title="${esc(r.query)}">${esc(r.query)}</span></td>
+          <td>${getIcon(r.status, 'ask')}</td>
+          <td>${getIcon(r.answer_correctness != null ? 'success' : 'pending', 'eval')}</td>
           <td class="text-mono">${r.latency_sec != null ? r.latency_sec.toFixed(2) + "s" : "—"}</td>
-          ${hasEvals ? `
-            <td>${scorePill(r.answer_correctness)}</td>
-            <td>${scorePill(r.faithfulness)}</td>
-            <td>${scorePill(r.answer_relevance)}</td>
-          ` : ""}
           <td><button class="btn-secondary btn-sm" onclick="toggleResultDetail(${r.id})">Detail</button></td>
         </tr>
         <tr id="detail-${r.id}" style="display:none">
-          <td colspan="${hasEvals ? 8 : 5}" style="padding:0">
+          <td colspan="6" style="padding:0">
             ${_renderResultDetail(r, hasEvals)}
           </td>
         </tr>
@@ -2773,29 +4473,51 @@ function _renderResultsTable(results, hasEvals) {
 
 function _renderResultDetail(r, hasEvals) {
   const contexts = Array.isArray(r.retrieved_contexts) ? r.retrieved_contexts : [];
+  
+  const getBarColor = (val) => {
+    if (val <= 40) return 'var(--red)';
+    if (val <= 75) return 'var(--yellow)';
+    return 'var(--green)';
+  };
+
+  const renderBar = (label, val) => {
+    if (val == null) return "";
+    const color = getBarColor(val);
+    return `
+      <div class="bar-row">
+        <div class="bar-label">${label}</div>
+        <div class="bar-track"><div class="bar-fill" style="width:${val}%; background:${color}"></div></div>
+        <div class="bar-val">${Math.round(val)}</div>
+      </div>
+    `;
+  };
+
   return `<div class="result-row-expanded">
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:12px">
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-bottom:16px">
       <div>
         <div class="label">Expected Answer</div>
-        <div class="value">${esc(r.expected_answer)}</div>
+        <div class="value" style="font-size:13px; line-height:1.5">${esc(r.expected_answer)}</div>
       </div>
       <div>
         <div class="label">Generated Answer</div>
-        <div class="value">${esc(r.generated_answer || "—")}</div>
+        <div class="value" style="font-size:13px; line-height:1.5">${esc(r.generated_answer || "—")}</div>
       </div>
     </div>
-    <div style="margin-bottom:10px">
-      <div class="label">Retrieved Contexts (${contexts.length})</div>
-      ${contexts.length ? contexts.map(c => `<div class="value" style="margin-top:4px;padding:6px 8px;background:var(--bg-3);border-radius:4px;font-size:11px">${esc(c)}</div>`).join("") : '<span class="text-muted">None</span>'}
+    
+    <div style="margin-top:16px; border-top: 1px solid var(--border); padding-top:12px">
+      <div class="label" style="margin-bottom:2px">Retrieved Contexts: ${contexts.length}</div>
+      <div class="text-muted" style="font-style:italic; font-size:11px">Per i dettagli dei contesti e raw data, usa l'Export JSON</div>
     </div>
+
     ${hasEvals && r.answer_correctness != null ? `
-      <div class="scores-row">
-        <span class="text-muted" style="font-size:11px">Scores:</span>
-        <span class="chip">correctness ${r.answer_correctness}</span>
-        <span class="chip">ctx_rel ${r.context_relevance}</span>
-        <span class="chip">faithful ${r.faithfulness}</span>
-        <span class="chip">ans_rel ${r.answer_relevance}</span>
-        <span class="chip">model: ${esc(r.evaluator_model || "—")}</span>
+      <div class="eval-bars-grid">
+        ${renderBar("Correctness", r.answer_correctness)}
+        ${renderBar("Ctx Relevance", r.context_relevance)}
+        ${renderBar("Faithfulness", r.faithfulness)}
+        ${renderBar("Ans Relevance", r.answer_relevance)}
+      </div>
+      <div style="margin-top:8px; font-size:10px; color:var(--text-3); font-family:var(--mono);">
+        Evaluated by: ${esc(r.evaluator_model || "—")}
       </div>` : ""}
   </div>`;
 }
@@ -2813,979 +4535,5 @@ async function exportRunData(pid, rid, withEval) {
 
 
 --- END OF FILE: app/static/js/views/runs.js ---
-----------------------------------------
-
---- START OF FILE: app/static/js/views/settings.js ---
-
-/* Settings view */
-
-async function renderSettingsView() {
-  showView("view-settings");
-  document.querySelectorAll(".nav-project").forEach(el => el.classList.remove("active"));
-
-  const settings = await API.getSettings();
-  const view = document.getElementById("view-settings");
-
-  view.innerHTML = `
-    <div class="settings-layout">
-      <div class="settings-section">
-        <div class="settings-section-title">LLM Provider</div>
-        <div class="settings-row">
-          <label>PROVIDER</label>
-          <select id="s-provider" class="form-control" onchange="onProviderChange()">
-            <option value="ollama" ${settings.llm_provider === "ollama" ? "selected" : ""}>Ollama (local)</option>
-            <option value="google" ${settings.llm_provider === "google" ? "selected" : ""}>Google Gemini (cloud)</option>
-          </select>
-        </div>
-      </div>
-
-      <!-- Ollama section -->
-      <div class="settings-section" id="s-ollama-section" style="${settings.llm_provider !== "ollama" ? "opacity:0.4;pointer-events:none" : ""}">
-        <div class="settings-section-title">
-          Ollama
-          <span id="ollama-status-dot" class="status-dot" style="margin-left:8px;vertical-align:middle"></span>
-          <span id="ollama-status-text" class="text-muted" style="font-size:11px;margin-left:6px"></span>
-        </div>
-        <div class="settings-row">
-          <label>BASE URL</label>
-          <input id="s-ollama-url" class="form-control" value="${esc(settings.ollama_base_url || "")}" />
-          <button class="btn-secondary btn-sm" onclick="checkOllamaStatus()">Test</button>
-        </div>
-        <div class="settings-row">
-          <label>DEFAULT MODEL</label>
-          <select id="s-ollama-model" class="form-control">
-            <option value="${esc(settings.ollama_model || "")}">${esc(settings.ollama_model || "loading…")}</option>
-          </select>
-          <button class="btn-secondary btn-sm" onclick="refreshOllamaModels()">↻</button>
-        </div>
-        <div class="settings-row">
-          <label>EMBEDDING MODEL</label>
-          <input id="s-ollama-embed" class="form-control" value="${esc(settings.ollama_embed_model || "")}" />
-        </div>
-      </div>
-
-      <!-- Google section -->
-      <div class="settings-section" id="s-google-section" style="${settings.llm_provider !== "google" ? "opacity:0.4;pointer-events:none" : ""}">
-        <div class="settings-section-title">Google Gemini</div>
-        <div class="settings-row">
-          <label>API KEY</label>
-          <input id="s-google-key" class="form-control" type="password" placeholder="${settings.google_api_key ? "••••••••" : "Enter API key"}" />
-        </div>
-        <div class="settings-row">
-          <label>DEFAULT MODEL</label>
-          <select id="s-google-model" class="form-control">
-            ${["gemini-2.0-flash","gemini-2.0-flash-lite","gemini-1.5-pro","gemini-1.5-flash"].map(m =>
-              `<option value="${m}" ${settings.google_model === m ? "selected" : ""}>${m}</option>`
-            ).join("")}
-          </select>
-        </div>
-      </div>
-
-      <!-- Per-role model overrides -->
-      <div class="settings-section">
-        <div class="settings-section-title">Model per Phase</div>
-        <div class="text-muted" style="margin-bottom:12px;font-size:12px">
-          Leave blank to use the default model above.
-        </div>
-        <div class="settings-row">
-          <label>QUESTION GEN</label>
-          <input id="s-qgen-model" class="form-control" value="${esc(settings.question_gen_model || "")}" placeholder="(default)" />
-        </div>
-        <div class="settings-row">
-          <label>EVALUATOR</label>
-          <input id="s-eval-model" class="form-control" value="${esc(settings.evaluator_model || "")}" placeholder="(default)" />
-        </div>
-      </div>
-
-      <!-- Evaluation params -->
-      <div class="settings-section">
-        <div class="settings-section-title">Evaluation Parameters</div>
-        <div class="settings-row">
-          <label>TEMPERATURE</label>
-          <input id="s-temp" type="number" step="0.05" min="0" max="1" class="form-control" value="${settings.eval_temperature || 0.2}" />
-        </div>
-        <div class="settings-row">
-          <label>TOP-P</label>
-          <input id="s-topp" type="number" step="0.05" min="0" max="1" class="form-control" value="${settings.eval_top_p || 0.95}" />
-        </div>
-        <div class="settings-row">
-          <label>DEFAULT TOP-K</label>
-          <input id="s-topk" type="number" min="1" max="50" class="form-control" value="${settings.default_top_k || 8}" />
-        </div>
-      </div>
-
-      <div class="btn-row">
-        <button class="btn-primary" onclick="saveSettings()">Save Settings</button>
-      </div>
-    </div>
-  `;
-
-  checkOllamaStatus();
-  refreshOllamaModels();
-}
-
-function onProviderChange() {
-  const provider = document.getElementById("s-provider").value;
-  const ollamaSection = document.getElementById("s-ollama-section");
-  const googleSection = document.getElementById("s-google-section");
-  if (ollamaSection) {
-    ollamaSection.style.opacity = provider === "ollama" ? "1" : "0.4";
-    ollamaSection.style.pointerEvents = provider === "ollama" ? "" : "none";
-  }
-  if (googleSection) {
-    googleSection.style.opacity = provider === "google" ? "1" : "0.4";
-    googleSection.style.pointerEvents = provider === "google" ? "" : "none";
-  }
-}
-
-async function checkOllamaStatus() {
-  const dot = document.getElementById("ollama-status-dot");
-  const txt = document.getElementById("ollama-status-text");
-  if (!dot) return;
-  try {
-    const res = await API.ollamaStatus();
-    dot.className = `status-dot ${res.online ? "online" : "offline"}`;
-    txt.textContent = res.online ? "online" : "offline";
-  } catch {
-    if (dot) dot.className = "status-dot offline";
-    if (txt) txt.textContent = "unreachable";
-  }
-}
-
-async function refreshOllamaModels() {
-  const sel = document.getElementById("s-ollama-model");
-  if (!sel) return;
-  try {
-    const res = await API.ollamaModels();
-    if (res.models && res.models.length) {
-      const current = sel.value;
-      sel.innerHTML = res.models.map(m =>
-        `<option value="${esc(m)}" ${m === current ? "selected" : ""}>${esc(m)}</option>`
-      ).join("");
-    }
-  } catch { /* Ollama offline, keep current value */ }
-}
-
-async function saveSettings() {
-  const apiKeyInput = document.getElementById("s-google-key")?.value?.trim();
-  const data = {
-    llm_provider:       document.getElementById("s-provider")?.value,
-    ollama_base_url:    document.getElementById("s-ollama-url")?.value?.trim(),
-    ollama_model:       document.getElementById("s-ollama-model")?.value,
-    ollama_embed_model: document.getElementById("s-ollama-embed")?.value?.trim(),
-    google_model:       document.getElementById("s-google-model")?.value,
-    question_gen_model: document.getElementById("s-qgen-model")?.value?.trim(),
-    evaluator_model:    document.getElementById("s-eval-model")?.value?.trim(),
-    eval_temperature:   document.getElementById("s-temp")?.value,
-    eval_top_p:         document.getElementById("s-topp")?.value,
-    default_top_k:      document.getElementById("s-topk")?.value,
-  };
-  if (apiKeyInput) data.google_api_key = apiKeyInput;
-
-  try {
-    await API.saveSettings(data);
-    toast("Settings saved", "success");
-  } catch (e) {
-    toast(e.message, "error");
-  }
-}
-
-
---- END OF FILE: app/static/js/views/settings.js ---
-----------------------------------------
-
---- START OF FILE: app/static/css/main.css ---
-
-/* ── Variables ──────────────────────────────────────────────────────────────── */
-:root {
-  --bg: #0e0f11;
-  --bg-1: #141518;
-  --bg-2: #1c1d22;
-  --bg-3: #24262d;
-  --border: #2e3038;
-  --border-light: #3a3d47;
-  --text: #e2e4ea;
-  --text-2: #9198a8;
-  --text-3: #5e6373;
-  --accent: #5b9cf6;
-  --accent-dim: #1d3558;
-  --accent-hover: #7ab3ff;
-  --green: #4ade80;
-  --green-dim: #0f3320;
-  --red: #f87171;
-  --red-dim: #3b1212;
-  --yellow: #fbbf24;
-  --yellow-dim: #3b2800;
-  --mono: 'IBM Plex Mono', monospace;
-  --sans: 'IBM Plex Sans', sans-serif;
-  --radius: 6px;
-  --sidebar-w: 240px;
-}
-
-/* ── Reset ──────────────────────────────────────────────────────────────────── */
-*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-html, body { height: 100%; }
-body { font-family: var(--sans); background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.6; }
-button { font-family: inherit; cursor: pointer; border: none; background: none; }
-input, textarea, select { font-family: inherit; }
-a { color: var(--accent); text-decoration: none; }
-
-/* ── Layout ─────────────────────────────────────────────────────────────────── */
-#app { display: flex; height: 100vh; overflow: hidden; }
-
-#sidebar {
-  width: var(--sidebar-w);
-  min-width: var(--sidebar-w);
-  background: var(--bg-1);
-  border-right: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-#main {
-  flex: 1;
-  overflow-y: auto;
-  position: relative;
-}
-
-/* ── Sidebar ─────────────────────────────────────────────────────────────────── */
-.sidebar-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 16px 14px;
-  border-bottom: 1px solid var(--border);
-}
-
-.logo {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-family: var(--mono);
-  font-size: 14px;
-  letter-spacing: 0.01em;
-}
-
-.logo-icon { color: var(--accent); font-size: 18px; }
-.logo-text { color: var(--text-2); }
-.logo-text b { color: var(--text); }
-
-#project-list {
-  flex: 1;
-  overflow-y: auto;
-  padding: 8px 0;
-}
-
-.nav-empty { padding: 20px 16px; color: var(--text-3); font-size: 12px; }
-
-.nav-project {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 14px;
-  cursor: pointer;
-  border-left: 2px solid transparent;
-  transition: all 0.15s;
-  color: var(--text-2);
-}
-
-.nav-project:hover { background: var(--bg-2); color: var(--text); }
-.nav-project.active { border-left-color: var(--accent); background: var(--bg-2); color: var(--text); }
-
-.nav-project-dot {
-  width: 7px; height: 7px;
-  border-radius: 50%;
-  background: var(--bg-3);
-  border: 1px solid var(--border-light);
-  flex-shrink: 0;
-}
-.nav-project.active .nav-project-dot { background: var(--accent); border-color: var(--accent); }
-
-.nav-project-name {
-  font-size: 13px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.nav-project-meta {
-  margin-left: auto;
-  font-family: var(--mono);
-  font-size: 10px;
-  color: var(--text-3);
-}
-
-.sidebar-footer {
-  padding: 12px 14px;
-  border-top: 1px solid var(--border);
-}
-
-/* ── Views ───────────────────────────────────────────────────────────────────── */
-.view { display: none; }
-.view.active { display: block; }
-
-/* ── Welcome ─────────────────────────────────────────────────────────────────── */
-.welcome-content {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  height: 100vh;
-  gap: 16px;
-  color: var(--text-2);
-  text-align: center;
-}
-
-.welcome-icon { font-size: 48px; color: var(--accent); opacity: 0.4; }
-.welcome-content h1 { font-size: 28px; font-weight: 300; color: var(--text); }
-.welcome-content p { font-size: 14px; }
-
-/* ── Project view ────────────────────────────────────────────────────────────── */
-.project-header {
-  padding: 24px 32px 0;
-  border-bottom: 1px solid var(--border);
-}
-
-.project-title-row {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-  margin-bottom: 4px;
-}
-
-.project-title {
-  font-size: 20px;
-  font-weight: 600;
-}
-
-.project-endpoint {
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--text-3);
-  background: var(--bg-2);
-  padding: 2px 8px;
-  border-radius: 3px;
-  border: 1px solid var(--border);
-}
-
-.tab-bar {
-  display: flex;
-  gap: 0;
-  margin-top: 16px;
-}
-
-.tab-btn {
-  padding: 8px 18px;
-  font-size: 13px;
-  color: var(--text-3);
-  border-bottom: 2px solid transparent;
-  transition: all 0.15s;
-  font-family: var(--mono);
-  letter-spacing: 0.02em;
-}
-
-.tab-btn:hover { color: var(--text-2); }
-.tab-btn.active { color: var(--accent); border-bottom-color: var(--accent); }
-
-.tab-content { display: none; padding: 24px 32px; }
-.tab-content.active { display: block; }
-
-/* ── Cards / panels ──────────────────────────────────────────────────────────── */
-.card {
-  background: var(--bg-1);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 20px;
-}
-
-.panel-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 16px;
-}
-
-.panel-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-2);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  font-family: var(--mono);
-}
-
-/* ── Table ───────────────────────────────────────────────────────────────────── */
-.data-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-
-.data-table th {
-  text-align: left;
-  padding: 8px 12px;
-  font-family: var(--mono);
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-3);
-  border-bottom: 1px solid var(--border);
-  font-weight: 500;
-}
-
-.data-table td {
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--border);
-  vertical-align: top;
-  color: var(--text-2);
-}
-
-.data-table tr:last-child td { border-bottom: none; }
-.data-table tr:hover td { background: var(--bg-2); }
-
-.data-table .col-query { max-width: 300px; color: var(--text); }
-.data-table .col-answer { max-width: 260px; }
-.data-table .col-mono { font-family: var(--mono); font-size: 11px; }
-
-.truncate {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  display: block;
-}
-
-/* ── Scores ──────────────────────────────────────────────────────────────────── */
-.score-pill {
-  display: inline-block;
-  font-family: var(--mono);
-  font-size: 11px;
-  padding: 2px 7px;
-  border-radius: 3px;
-  font-weight: 500;
-}
-
-.score-high { background: var(--green-dim); color: var(--green); }
-.score-mid { background: var(--yellow-dim); color: var(--yellow); }
-.score-low { background: var(--red-dim); color: var(--red); }
-
-.status-badge {
-  font-family: var(--mono);
-  font-size: 10px;
-  padding: 2px 7px;
-  border-radius: 3px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-.status-success { background: var(--green-dim); color: var(--green); }
-.status-error { background: var(--red-dim); color: var(--red); }
-.status-pending { background: var(--bg-3); color: var(--text-3); }
-.status-running { background: var(--accent-dim); color: var(--accent); }
-.status-completed { background: var(--green-dim); color: var(--green); }
-
-/* ── Metrics grid ────────────────────────────────────────────────────────────── */
-.metrics-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: 12px;
-  margin-bottom: 24px;
-}
-
-.metric-card {
-  background: var(--bg-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 16px;
-}
-
-.metric-label {
-  font-family: var(--mono);
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--text-3);
-  margin-bottom: 8px;
-}
-
-.metric-value {
-  font-family: var(--mono);
-  font-size: 24px;
-  font-weight: 500;
-  color: var(--text);
-}
-
-.metric-unit { font-size: 12px; color: var(--text-3); margin-left: 2px; }
-
-/* ── Progress bar ────────────────────────────────────────────────────────────── */
-.progress-wrap {
-  background: var(--bg-3);
-  border-radius: 3px;
-  height: 4px;
-  overflow: hidden;
-  margin: 8px 0;
-}
-
-.progress-bar {
-  height: 100%;
-  background: var(--accent);
-  transition: width 0.3s ease;
-  border-radius: 3px;
-}
-
-/* ── Buttons ─────────────────────────────────────────────────────────────────── */
-.btn-primary {
-  background: var(--accent);
-  color: #fff;
-  padding: 8px 18px;
-  border-radius: var(--radius);
-  font-size: 13px;
-  font-weight: 500;
-  transition: background 0.15s;
-}
-.btn-primary:hover { background: var(--accent-hover); }
-.btn-primary:disabled { opacity: 0.4; cursor: not-allowed; }
-
-.btn-secondary {
-  background: var(--bg-3);
-  color: var(--text-2);
-  padding: 8px 16px;
-  border-radius: var(--radius);
-  font-size: 13px;
-  border: 1px solid var(--border);
-  transition: all 0.15s;
-}
-.btn-secondary:hover { border-color: var(--border-light); color: var(--text); }
-
-.btn-danger {
-  background: var(--red-dim);
-  color: var(--red);
-  padding: 6px 12px;
-  border-radius: var(--radius);
-  font-size: 12px;
-  border: 1px solid transparent;
-  transition: all 0.15s;
-}
-.btn-danger:hover { border-color: var(--red); }
-
-.btn-icon {
-  width: 28px; height: 28px;
-  display: flex; align-items: center; justify-content: center;
-  border-radius: var(--radius);
-  font-size: 18px;
-  color: var(--text-3);
-  transition: all 0.15s;
-  background: var(--bg-2);
-  border: 1px solid var(--border);
-}
-.btn-icon:hover { color: var(--text); border-color: var(--border-light); }
-
-.btn-text {
-  color: var(--text-3);
-  font-size: 12px;
-  padding: 6px 8px;
-  border-radius: var(--radius);
-  transition: all 0.15s;
-  width: 100%;
-  text-align: left;
-}
-.btn-text:hover { color: var(--text-2); background: var(--bg-2); }
-
-.btn-sm {
-  padding: 4px 10px;
-  font-size: 12px;
-  border-radius: 4px;
-}
-
-.btn-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-
-/* ── Forms ───────────────────────────────────────────────────────────────────── */
-.form-group { margin-bottom: 16px; }
-.form-group label { display: block; font-size: 12px; color: var(--text-3); margin-bottom: 6px; font-family: var(--mono); letter-spacing: 0.04em; }
-
-.form-control {
-  width: 100%;
-  background: var(--bg-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  color: var(--text);
-  padding: 8px 12px;
-  font-size: 13px;
-  transition: border-color 0.15s;
-}
-.form-control:focus { outline: none; border-color: var(--accent); }
-.form-control::placeholder { color: var(--text-3); }
-
-textarea.form-control { resize: vertical; min-height: 80px; }
-
-select.form-control { cursor: pointer; }
-
-/* ── Modal ───────────────────────────────────────────────────────────────────── */
-#modal-overlay {
-  position: fixed; inset: 0;
-  background: rgba(0,0,0,0.7);
-  display: flex; align-items: center; justify-content: center;
-  z-index: 100;
-  backdrop-filter: blur(2px);
-}
-#modal-overlay.hidden { display: none; }
-
-#modal-box {
-  background: var(--bg-1);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 28px;
-  min-width: 420px;
-  max-width: 600px;
-  width: 100%;
-  max-height: 90vh;
-  overflow-y: auto;
-  position: relative;
-}
-
-#modal-close {
-  position: absolute; top: 14px; right: 14px;
-  color: var(--text-3); font-size: 16px;
-  width: 28px; height: 28px;
-  display: flex; align-items: center; justify-content: center;
-  border-radius: 4px;
-  transition: all 0.15s;
-}
-#modal-close:hover { color: var(--text); background: var(--bg-3); }
-
-.modal-title {
-  font-size: 16px;
-  font-weight: 600;
-  margin-bottom: 20px;
-  color: var(--text);
-}
-
-/* ── Toast ───────────────────────────────────────────────────────────────────── */
-#toast-container {
-  position: fixed; bottom: 24px; right: 24px;
-  display: flex; flex-direction: column; gap: 8px;
-  z-index: 200;
-}
-
-.toast {
-  background: var(--bg-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 10px 16px;
-  font-size: 13px;
-  color: var(--text);
-  animation: slideIn 0.2s ease;
-  min-width: 240px;
-}
-.toast.success { border-left: 3px solid var(--green); }
-.toast.error { border-left: 3px solid var(--red); }
-.toast.info { border-left: 3px solid var(--accent); }
-
-@keyframes slideIn {
-  from { opacity: 0; transform: translateX(20px); }
-  to { opacity: 1; transform: translateX(0); }
-}
-
-/* ── Misc ────────────────────────────────────────────────────────────────────── */
-.section-gap { margin-bottom: 28px; }
-.text-muted { color: var(--text-3); font-size: 12px; }
-.text-mono { font-family: var(--mono); }
-.divider { border: none; border-top: 1px solid var(--border); margin: 20px 0; }
-
-.empty-state {
-  text-align: center;
-  padding: 40px;
-  color: var(--text-3);
-  font-size: 13px;
-}
-
-.spinner {
-  display: inline-block;
-  width: 14px; height: 14px;
-  border: 2px solid var(--border);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: spin 0.6s linear infinite;
-}
-
-@keyframes spin { to { transform: rotate(360deg); } }
-
-.inline-edit-row {
-  display: flex; gap: 8px; align-items: flex-start;
-}
-.inline-edit-row .form-control { flex: 1; }
-
-.chip {
-  display: inline-block;
-  font-family: var(--mono);
-  font-size: 10px;
-  padding: 2px 6px;
-  border-radius: 3px;
-  background: var(--bg-3);
-  border: 1px solid var(--border);
-  color: var(--text-3);
-}
-
-/* ── Settings page ───────────────────────────────────────────────────────────── */
-.settings-layout {
-  max-width: 600px;
-  padding: 32px;
-}
-
-.settings-section {
-  margin-bottom: 32px;
-}
-
-.settings-section-title {
-  font-family: var(--mono);
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--accent);
-  margin-bottom: 16px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--border);
-}
-
-.settings-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-
-.settings-row label {
-  width: 160px;
-  min-width: 160px;
-  font-size: 12px;
-  color: var(--text-2);
-  font-family: var(--mono);
-}
-
-.settings-row .form-control { flex: 1; }
-
-.status-dot {
-  width: 8px; height: 8px;
-  border-radius: 50%;
-  background: var(--text-3);
-  flex-shrink: 0;
-}
-.status-dot.online { background: var(--green); box-shadow: 0 0 6px var(--green); }
-.status-dot.offline { background: var(--red); }
-
-/* ── Run results detail ──────────────────────────────────────────────────────── */
-.result-row-expanded {
-  background: var(--bg-2);
-  padding: 16px;
-  border-radius: var(--radius);
-  margin: 4px 0;
-  border: 1px solid var(--border);
-  font-size: 12px;
-}
-
-.result-row-expanded .label {
-  color: var(--text-3);
-  font-family: var(--mono);
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  margin-bottom: 4px;
-}
-
-.result-row-expanded .value {
-  color: var(--text);
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.scores-row {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-top: 8px;
-}
-
-/* Scrollbar */
-::-webkit-scrollbar { width: 6px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
-::-webkit-scrollbar-thumb:hover { background: var(--border-light); }
-
-
---- END OF FILE: app/static/css/main.css ---
-----------------------------------------
-
---- START OF FILE: 🗄️ data/rag_tester.db ---
-
-# Database: rag_tester.db
-## Overview
-- Total Tables: 8
-- Total Rows: 17
-- File Size: 57,344 bytes (56.00 KB)
-
-## Schema Details
-
-### Table: `projects`
-- Rows: 1
-
-#### Columns:
-| Column | Type | Nullable | Default | PK |
-|--------|------|----------|---------|-----|
-| `id` | INTEGER | ✓ | - | ✓ |
-| `name` | TEXT | NOT NULL | - |  |
-| `description` | TEXT | ✓ | - |  |
-| `endpoint` | TEXT | NOT NULL | - |  |
-| `created_at` | TEXT | NOT NULL | strftime('%Y-%m-%dT%H:%M:%SZ','now') |  |
-| `updated_at` | TEXT | NOT NULL | strftime('%Y-%m-%dT%H:%M:%SZ','now') |  |
-
----
-
-### Table: `project_versions`
-- Rows: 1
-
-#### Columns:
-| Column | Type | Nullable | Default | PK |
-|--------|------|----------|---------|-----|
-| `id` | INTEGER | ✓ | - | ✓ |
-| `project_id` | INTEGER | NOT NULL | - |  |
-| `version` | TEXT | NOT NULL | 'v1' |  |
-| `notes` | TEXT | ✓ | - |  |
-| `created_at` | TEXT | NOT NULL | strftime('%Y-%m-%dT%H:%M:%SZ','now') |  |
-
-#### Foreign Keys:
-- `project_id` → `projects`.`id` (ON UPDATE: NO ACTION, ON DELETE: CASCADE)
-
-#### Indexes:
-- UNIQUE `sqlite_autoindex_project_versions_1` on (`project_id`, `version`)
-
----
-
-### Table: `documents`
-- Rows: 1
-
-#### Columns:
-| Column | Type | Nullable | Default | PK |
-|--------|------|----------|---------|-----|
-| `id` | INTEGER | ✓ | - | ✓ |
-| `project_id` | INTEGER | NOT NULL | - |  |
-| `filename` | TEXT | NOT NULL | - |  |
-| `content` | TEXT | NOT NULL | - |  |
-| `created_at` | TEXT | NOT NULL | strftime('%Y-%m-%dT%H:%M:%SZ','now') |  |
-
-#### Foreign Keys:
-- `project_id` → `projects`.`id` (ON UPDATE: NO ACTION, ON DELETE: CASCADE)
-
----
-
-### Table: `golden_items`
-- Rows: 1
-
-#### Columns:
-| Column | Type | Nullable | Default | PK |
-|--------|------|----------|---------|-----|
-| `id` | INTEGER | ✓ | - | ✓ |
-| `project_id` | INTEGER | NOT NULL | - |  |
-| `query` | TEXT | NOT NULL | - |  |
-| `expected_answer` | TEXT | NOT NULL | - |  |
-| `source_file` | TEXT | ✓ | - |  |
-| `category` | TEXT | NOT NULL | 'standard' |  |
-| `created_at` | TEXT | NOT NULL | strftime('%Y-%m-%dT%H:%M:%SZ','now') |  |
-| `updated_at` | TEXT | NOT NULL | strftime('%Y-%m-%dT%H:%M:%SZ','now') |  |
-
-#### Foreign Keys:
-- `project_id` → `projects`.`id` (ON UPDATE: NO ACTION, ON DELETE: CASCADE)
-
----
-
-### Table: `runs`
-- Rows: 1
-
-#### Columns:
-| Column | Type | Nullable | Default | PK |
-|--------|------|----------|---------|-----|
-| `id` | INTEGER | ✓ | - | ✓ |
-| `project_id` | INTEGER | NOT NULL | - |  |
-| `version_id` | INTEGER | ✓ | - |  |
-| `name` | TEXT | NOT NULL | - |  |
-| `status` | TEXT | NOT NULL | 'pending' |  |
-| `rag_model` | TEXT | ✓ | - |  |
-| `embedding_model` | TEXT | ✓ | - |  |
-| `top_k` | INTEGER | ✓ | - |  |
-| `endpoint` | TEXT | NOT NULL | - |  |
-| `started_at` | TEXT | ✓ | - |  |
-| `completed_at` | TEXT | ✓ | - |  |
-| `created_at` | TEXT | NOT NULL | strftime('%Y-%m-%dT%H:%M:%SZ','now') |  |
-
-#### Foreign Keys:
-- `version_id` → `project_versions`.`id` (ON UPDATE: NO ACTION, ON DELETE: SET NULL)
-- `project_id` → `projects`.`id` (ON UPDATE: NO ACTION, ON DELETE: CASCADE)
-
----
-
-### Table: `run_results`
-- Rows: 1
-
-#### Columns:
-| Column | Type | Nullable | Default | PK |
-|--------|------|----------|---------|-----|
-| `id` | INTEGER | ✓ | - | ✓ |
-| `run_id` | INTEGER | NOT NULL | - |  |
-| `golden_item_id` | INTEGER | ✓ | - |  |
-| `category` | TEXT | NOT NULL | 'standard' |  |
-| `query` | TEXT | NOT NULL | - |  |
-| `expected_answer` | TEXT | NOT NULL | - |  |
-| `generated_answer` | TEXT | ✓ | - |  |
-| `retrieved_contexts` | TEXT | ✓ | - |  |
-| `latency_sec` | REAL | ✓ | - |  |
-| `status` | TEXT | NOT NULL | 'pending' |  |
-| `n_retrieved` | INTEGER | ✓ | 0 |  |
-| `retrieval_scores` | TEXT | ✓ | - |  |
-| `output_token_count` | INTEGER | ✓ | 0 |  |
-
-#### Foreign Keys:
-- `golden_item_id` → `golden_items`.`id` (ON UPDATE: NO ACTION, ON DELETE: SET NULL)
-- `run_id` → `runs`.`id` (ON UPDATE: NO ACTION, ON DELETE: CASCADE)
-
----
-
-### Table: `evaluations`
-- Rows: 0
-
-#### Columns:
-| Column | Type | Nullable | Default | PK |
-|--------|------|----------|---------|-----|
-| `id` | INTEGER | ✓ | - | ✓ |
-| `result_id` | INTEGER | NOT NULL | - |  |
-| `evaluator_model` | TEXT | NOT NULL | - |  |
-| `answer_correctness` | INTEGER | ✓ | - |  |
-| `context_relevance` | INTEGER | ✓ | - |  |
-| `faithfulness` | INTEGER | ✓ | - |  |
-| `answer_relevance` | INTEGER | ✓ | - |  |
-| `evaluated_at` | TEXT | NOT NULL | strftime('%Y-%m-%dT%H:%M:%SZ','now') |  |
-
-#### Foreign Keys:
-- `result_id` → `run_results`.`id` (ON UPDATE: NO ACTION, ON DELETE: CASCADE)
-
-#### Indexes:
-- UNIQUE `sqlite_autoindex_evaluations_1` on (`result_id`)
-
----
-
-### Table: `settings`
-- Rows: 11
-
-#### Columns:
-| Column | Type | Nullable | Default | PK |
-|--------|------|----------|---------|-----|
-| `key` | TEXT | ✓ | - | ✓ |
-| `value` | TEXT | NOT NULL | - |  |
-| `updated_at` | TEXT | NOT NULL | strftime('%Y-%m-%dT%H:%M:%SZ','now') |  |
-
-#### Indexes:
-- UNIQUE `sqlite_autoindex_settings_1` on (`key`)
-
----
-
-
---- END OF FILE: data/rag_tester.db ---
 ----------------------------------------
 

@@ -1,13 +1,8 @@
 # Escludiamo le cartelle pesanti o puramente grafiche
-# ignore_dirs = [
-    "data", 
-    "app/templates", 
-    "app/static/css",
-    "doc/"
-]
+ignore_dirs = ["data", "app/templates", "app/static/css","doc"]
 
 # Escludiamo tutti i file che non riguardano i job, le run o il dataset
-# ignore_files = [
+ignore_files = [
     ".gitignore", "README.md", "requirements.txt", "run.py", "rag_tester.db",
     "app/__init__.py", "app/routes/projects.py", "app/routes/settings.py",
     "app/services/doc_parser.py", "app/services/exporter.py", "app/services/llm_client.py",
