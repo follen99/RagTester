@@ -147,4 +147,25 @@ INSERT OR IGNORE INTO question_categories (name, description, prompt_template, i
     ('edge_case', 'Domande su dettagli minori o casi limite.', 'Genera domande su eccezioni, note a piè di pagina, limiti o casi particolari menzionati nel testo.', 1),
     ('adversarial', 'Domande trabocchetto o che richiedono deduzione logica.', 'Genera domande complesse, che richiedono ragionamento multi-step o che sfidano apparenti contraddizioni nel testo.', 1),
     ('factual', 'Estrazione di dati esatti, numeri o date.', 'Genera domande la cui risposta è un numero esatto, una data, un nome proprio o una statistica precisa.', 1);
+
+CREATE TABLE IF NOT EXISTS async_jobs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_key     TEXT UNIQUE NOT NULL,
+    job_type    TEXT NOT NULL,           -- 'question_gen', 'run_execution', 'evaluation'
+    project_id  INTEGER REFERENCES projects(id) ON DELETE CASCADE,
+    run_id      INTEGER REFERENCES runs(id) ON DELETE CASCADE,
+    status      TEXT NOT NULL DEFAULT 'pending',  -- pending, running, done, error, cancelled
+    progress    INTEGER DEFAULT 0,       -- done count
+    total       INTEGER DEFAULT 0,
+    current_item TEXT,                   -- current query/file being processed
+    result_data TEXT,                    -- JSON with results (added count, etc)
+    error_msg   TEXT,
+    cancel_requested INTEGER DEFAULT 0,
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_async_jobs_key ON async_jobs(job_key);
+CREATE INDEX IF NOT EXISTS idx_async_jobs_project ON async_jobs(project_id);
+CREATE INDEX IF NOT EXISTS idx_async_jobs_run ON async_jobs(run_id);
 """

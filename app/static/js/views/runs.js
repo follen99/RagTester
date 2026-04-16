@@ -145,11 +145,16 @@ async function executeRun(pid, rid, overrideMode = null) {
   }
 
   try {
-    await fetch(`/api/projects/${pid}/runs/${rid}/execute`, {
+    const res = await fetch(`/api/projects/${pid}/runs/${rid}/execute`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mode: overrideMode })
     });
+    const data = await res.json();
+    if (data.error) {
+      toast(data.error, "error");
+      return;
+    }
     toast("Run started", "info");
     await refreshRunsList(pid);
     await openRunDetail(pid, rid);
@@ -177,11 +182,16 @@ async function startEvaluation(pid, rid, overrideMode = null) {
   }
 
   try {
-    await fetch(`/api/projects/${pid}/runs/${rid}/evaluate`, {
+    const res = await fetch(`/api/projects/${pid}/runs/${rid}/evaluate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mode: overrideMode })
     });
+    const data = await res.json();
+    if (data.error) {
+      toast(data.error, "error");
+      return;
+    }
     toast("Evaluation started", "info");
     _startEvalPolling(pid, rid);
   } catch (e) { toast(e.message, "error"); }

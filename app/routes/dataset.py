@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+import json
 from uuid import uuid4
 
 from flask import Blueprint, jsonify, request, current_app
@@ -9,6 +10,10 @@ from ..database import get_db
 from ..services.doc_parser import parse_document, SUPPORTED_EXTENSIONS
 from ..services.question_gen import generate_questions_from_document
 from ..services.exporter import export_golden_dataset_json
+from ..services.job_manager import (
+    create_job, update_job_progress, set_job_done, set_job_error,
+    request_cancel, is_cancel_requested, set_job_cancelled
+)
 
 bp = Blueprint("dataset", __name__, url_prefix="/api/projects/<int:project_id>/dataset")
 
@@ -128,18 +133,15 @@ def delete_document(project_id: int, doc_id: int):
 
 # ── Question generation ───────────────────────────────────────────────────────
 
-# Simple in-memory job tracker (per process)
-_gen_jobs: dict[str, dict] = {}
-
-
 @bp.post("/generate")
 def generate_questions(project_id: int):
     data = request.json or {}
     doc_id = data.get("doc_id")
     n_questions = int(data.get("n_questions", 5))
     category_name = data.get("category_name", "standard")
-    doc_scope = doc_id if doc_id is not None else "all"
-    job_key = f"{project_id}_{doc_scope}_{uuid4().hex[:8]}"
+    
+    # Crea job nel database
+    job_key = create_job('question_gen', project_id)
 
     with get_db() as conn:
         # Get category template
@@ -176,16 +178,18 @@ def generate_questions(project_id: int):
         return jsonify({"error": "No documents found"}), 404
 
     settings = _get_settings()
-    _gen_jobs[job_key] = {"status": "running", "added": 0, "error": None}
 
     def _run():
         total_added = 0
         try:
-            for doc in docs:
-                # Controlla se è stata richiesta la cancellazione prima del prossimo doc
-                if _gen_jobs.get(job_key, {}).get("cancel_requested"):
-                    _gen_jobs[job_key]["status"] = "cancelled"
+            for idx, doc in enumerate(docs):
+                # Controlla cancellazione
+                if is_cancel_requested(job_key):
+                    set_job_cancelled(job_key)
                     return
+
+                # Aggiorna progresso
+                update_job_progress(job_key, idx, len(docs), doc["filename"])
 
                 items = generate_questions_from_document(
                     content=doc["content"], 
@@ -206,26 +210,34 @@ def generate_questions(project_id: int):
                         total_added += 1
                         # Update existing queries to avoid duplicates within the same job run
                         existing_queries.append(item["query"])
-            _gen_jobs[job_key] = {"status": "done", "added": total_added, "error": None}
+            
+            set_job_done(job_key, {"added": total_added})
         except Exception as exc:
-            _gen_jobs[job_key] = {"status": "error", "added": total_added, "error": str(exc)}
+            set_job_error(job_key, str(exc))
 
     threading.Thread(target=_run, daemon=True).start()
     return jsonify({"job_key": job_key, "status": "running"}), 202
 
 @bp.post("/generate/cancel/<path:job_key>")
 def cancel_generation(project_id: int, job_key: str):
-    if job_key in _gen_jobs:
-        _gen_jobs[job_key]["cancel_requested"] = True
+    if request_cancel(job_key):
         return jsonify({"status": "cancelling"})
     return jsonify({"error": "Job not found"}), 404
 
 @bp.get("/generate/status/<path:job_key>")
 def generation_status(project_id: int, job_key: str):
-    job = _gen_jobs.get(job_key)
+    from ..services.job_manager import get_job
+    job = get_job(job_key)
     if not job:
         return jsonify({"status": "unknown", "error": "Job not found or expired"}), 404
-    return jsonify(job)
+
+    # Formatta risposta compatibile con frontend esistente
+    result_data = json.loads(job["result_data"]) if job.get("result_data") else {}
+    return jsonify({
+        "status": job["status"],
+        "added": result_data.get("added", 0),
+        "error": job.get("error_msg")
+    })
 
 
 # ── Export ────────────────────────────────────────────────────────────────────

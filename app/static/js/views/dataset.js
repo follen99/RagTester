@@ -169,8 +169,8 @@ async function startGeneration(pid) {
           return true;
         }
         if (s.status === "unknown") {
-          statusEl.textContent = "Error: generation job not found or expired";
-          toast("Generation job not found or expired", "error");
+          statusEl.textContent = "Error: generation job not found";
+          toast("Generation job not found - it may have been cleaned up", "error");
           return true;
         }
         if (attempts >= maxAttempts) {

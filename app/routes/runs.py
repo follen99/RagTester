@@ -10,11 +10,12 @@ from ..database import get_db
 from ..services.runner import run_tests_for_run
 from ..services.evaluator import evaluate_run
 from ..services.exporter import export_run_json
+from ..services.job_manager import (
+    create_job, update_job_progress, set_job_done, set_job_error,
+    request_cancel, is_cancel_requested, set_job_cancelled, get_run_jobs
+)
 
 bp = Blueprint("runs", __name__, url_prefix="/api/projects/<int:project_id>/runs")
-
-# Progress tracker: run_id -> {total, done, current_query, status}
-_run_progress: dict[int, dict] = {}
 
 
 def _get_settings() -> dict[str, str]:
@@ -97,7 +98,9 @@ def create_run(project_id: int):
 
 @bp.post("/<int:run_id>/execute")
 def execute_run(project_id: int, run_id: int):
-    if _run_progress.get(run_id, {}).get("status") == "running":
+    # Controlla se c'è già un job running per questa run
+    existing = get_run_jobs(run_id, 'run_execution')
+    if any(j["status"] == 'running' for j in existing):
         return jsonify({"error": "Run already in progress"}), 409
 
     data = request.json or {}
@@ -119,35 +122,41 @@ def execute_run(project_id: int, run_id: int):
             """, (run_id, project_id, run_id))
             conn.execute("UPDATE runs SET status = 'pending' WHERE id = ?", (run_id,))
 
-    _run_progress[run_id] = {"total": 0, "done": 0, "current_query": "", "status": "starting", "cancel_requested": False}
+    # Crea job nel database
+    job_key = create_job('run_execution', project_id, run_id)
 
     def _progress(done, total, query, status):
-        _run_progress[run_id].update({"total": total, "done": done, "current_query": query, "status": "running"})
-        return not _run_progress[run_id].get("cancel_requested", False)
+        update_job_progress(job_key, done, total, query[:100] if query else "")
+        return not is_cancel_requested(job_key)
 
     def _run():
         try:
             asyncio.run(run_tests_for_run(run_id, progress_callback=_progress))
-            if not _run_progress[run_id].get("cancel_requested"):
-                _run_progress[run_id]["status"] = "done"
+            if not is_cancel_requested(job_key):
+                set_job_done(job_key, {"run_id": run_id})
             else:
-                _run_progress[run_id]["status"] = "cancelled"
+                set_job_cancelled(job_key)
         except Exception as exc:
-            _run_progress[run_id] = {"status": "error", "error": str(exc)}
+            set_job_error(job_key, str(exc))
 
     threading.Thread(target=_run, daemon=True).start()
-    return jsonify({"status": "started"}), 202
+    return jsonify({"status": "started", "job_key": job_key}), 202
 
 @bp.post("/<int:run_id>/execute/cancel")
 def cancel_run(project_id: int, run_id: int):
-    if run_id in _run_progress:
-        _run_progress[run_id]["cancel_requested"] = True
-    return jsonify({"status": "cancelling"})
+    # Trova il job più recente per questa run
+    jobs = get_run_jobs(run_id, 'run_execution')
+    for job in jobs:
+        if job["status"] == 'running':
+            if request_cancel(job["job_key"]):
+                return jsonify({"status": "cancelling"})
+    return jsonify({"status": "no_active_job"})
 
 @bp.post("/<int:run_id>/evaluate")
 def evaluate(project_id: int, run_id: int):
-    eval_key = f"eval_{run_id}"
-    if _run_progress.get(eval_key, {}).get("status") == "running":
+    # Controlla job esistente
+    existing = get_run_jobs(run_id, 'evaluation')
+    if any(j["status"] == 'running' for j in existing):
         return jsonify({"error": "Evaluation already in progress"}), 409
 
     data = request.json or {}
@@ -158,38 +167,61 @@ def evaluate(project_id: int, run_id: int):
             conn.execute("DELETE FROM evaluations WHERE result_id IN (SELECT id FROM run_results WHERE run_id = ?)", (run_id,))
 
     settings = _get_settings()
-    _run_progress[eval_key] = {"total": 0, "done": 0, "status": "starting", "cancel_requested": False}
+    job_key = create_job('evaluation', project_id, run_id)
 
     def _progress(done, total, query):
-        _run_progress[eval_key].update({"total": total, "done": done, "status": "running"})
-        return not _run_progress[eval_key].get("cancel_requested", False)
+        update_job_progress(job_key, done, total, query[:100] if query else "")
+        return not is_cancel_requested(job_key)
 
     def _run():
         try:
             evaluate_run(run_id, settings, progress_callback=_progress)
-            if not _run_progress[eval_key].get("cancel_requested"):
-                _run_progress[eval_key]["status"] = "done"
+            if not is_cancel_requested(job_key):
+                set_job_done(job_key, {"run_id": run_id})
             else:
-                _run_progress[eval_key]["status"] = "cancelled"
+                set_job_cancelled(job_key)
         except Exception as exc:
-            _run_progress[eval_key] = {"status": "error", "error": str(exc)}
+            set_job_error(job_key, str(exc))
 
     threading.Thread(target=_run, daemon=True).start()
-    return jsonify({"status": "started"}), 202
+    return jsonify({"status": "started", "job_key": job_key}), 202
 
 @bp.post("/<int:run_id>/evaluate/cancel")
 def cancel_evaluate(project_id: int, run_id: int):
-    eval_key = f"eval_{run_id}"
-    if eval_key in _run_progress:
-        _run_progress[eval_key]["cancel_requested"] = True
-    return jsonify({"status": "cancelling"})
+    jobs = get_run_jobs(run_id, 'evaluation')
+    for job in jobs:
+        if job["status"] == 'running':
+            if request_cancel(job["job_key"]):
+                return jsonify({"status": "cancelling"})
+    return jsonify({"status": "no_active_job"})
 
 
 @bp.get("/<int:run_id>/progress")
 def run_progress(project_id: int, run_id: int):
-    run_p = _run_progress.get(run_id, {})
-    eval_p = _run_progress.get(f"eval_{run_id}", {})
-    return jsonify({"run": run_p, "eval": eval_p})
+    # Ottieni job più recenti per run ed eval
+    run_jobs = get_run_jobs(run_id, 'run_execution')
+    eval_jobs = get_run_jobs(run_id, 'evaluation')
+
+    # Prendi il più recente di ogni tipo
+    run_p_raw = run_jobs[0] if run_jobs else {}
+    eval_p_raw = eval_jobs[0] if eval_jobs else {}
+
+    # Formatta per compatibilità frontend
+    def fmt_job(job):
+        if not job:
+            return {}
+        return {
+            "total": job.get("total", 0),
+            "done": job.get("progress", 0),
+            "current_query": job.get("current_item", ""),
+            "status": job.get("status", "unknown"),
+            "error": job.get("error_msg")
+        }
+
+    return jsonify({
+        "run": fmt_job(run_p_raw),
+        "eval": fmt_job(eval_p_raw)
+    })
 
 
 @bp.get("/<int:run_id>")
@@ -217,39 +249,12 @@ def get_run(project_id: int, run_id: int):
 
     items = []
     for r in results:
-        d = dict(r)
-        d["retrieved_contexts"] = _parse_json_field(d.get("retrieved_contexts"))
-        d["retrieval_scores"] = _parse_json_field(d.get("retrieval_scores"))
-        items.append(d)
+        it = dict(r)
+        it["retrieved_contexts"] = _parse_json_field(it.get("retrieved_contexts"))
+        it["retrieval_scores"] = _parse_json_field(it.get("retrieval_scores"))
+        items.append(it)
 
     return jsonify({"run": dict(run), "results": items})
-
-
-@bp.get("/<int:run_id>/summary")
-def run_summary(project_id: int, run_id: int):
-    with get_db() as conn:
-        stats = conn.execute(
-            """SELECT
-                AVG(e.answer_correctness) as avg_correctness,
-                AVG(e.context_relevance) as avg_relevance,
-                AVG(e.faithfulness) as avg_faithfulness,
-                AVG(e.answer_relevance) as avg_answer_relevance,
-                AVG(rr.latency_sec) as avg_latency,
-                COUNT(e.id) as evaluated_count,
-                COUNT(rr.id) as total_count
-               FROM run_results rr
-               LEFT JOIN evaluations e ON e.result_id = rr.id
-               WHERE rr.run_id = ?""",
-            (run_id,),
-        ).fetchone()
-    return jsonify(dict(stats))
-
-
-@bp.get("/<int:run_id>/export")
-def export_run(project_id: int, run_id: int):
-    include_eval = request.args.get("evaluated", "false").lower() == "true"
-    data = export_run_json(run_id, include_evaluations=include_eval)
-    return jsonify(data)
 
 
 @bp.delete("/<int:run_id>")
@@ -257,3 +262,9 @@ def delete_run(project_id: int, run_id: int):
     with get_db() as conn:
         conn.execute("DELETE FROM runs WHERE id = ? AND project_id = ?", (run_id, project_id))
     return jsonify({"ok": True})
+
+
+@bp.get("/<int:run_id>/results/export")
+def export_run(project_id: int, run_id: int):
+    data = export_run_json(run_id)
+    return jsonify(data)

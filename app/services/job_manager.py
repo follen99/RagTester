@@ -1,0 +1,135 @@
+"""
+Job Manager - Thread-safe async job tracking using SQLite.
+Replaces in-memory dicts _gen_jobs and _run_progress.
+"""
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timezone
+from typing import Optional
+
+from ..database import get_db
+
+
+def generate_job_key(prefix: str) -> str:
+    """Generate unique job key."""
+    return f"{prefix}_{uuid.uuid4().hex[:12]}"
+
+
+def create_job(job_type: str, project_id: int, run_id: Optional[int] = None) -> str:
+    """Create a new job record and return its key."""
+    job_key = generate_job_key(job_type[:3])
+    with get_db() as conn:
+        conn.execute(
+            """INSERT INTO async_jobs (job_key, job_type, project_id, run_id, status)
+               VALUES (?, ?, ?, ?, 'pending')""",
+            (job_key, job_type, project_id, run_id)
+        )
+    return job_key
+
+
+def get_job(job_key: str) -> Optional[dict]:
+    """Get job by key."""
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT * FROM async_jobs WHERE job_key = ?",
+            (job_key,)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def update_job_progress(job_key: str, done: int, total: int, current_item: str = "") -> None:
+    """Update job progress."""
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    with get_db() as conn:
+        conn.execute(
+            """UPDATE async_jobs 
+               SET progress = ?, total = ?, current_item = ?, updated_at = ?, status = 'running'
+               WHERE job_key = ?""",
+            (done, total, current_item, now, job_key)
+        )
+
+
+def set_job_done(job_key: str, result_data: dict) -> None:
+    """Mark job as completed."""
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    with get_db() as conn:
+        conn.execute(
+            """UPDATE async_jobs 
+               SET status = 'done', result_data = ?, updated_at = ?
+               WHERE job_key = ?""",
+            (json.dumps(result_data), now, job_key)
+        )
+
+
+def set_job_error(job_key: str, error_msg: str) -> None:
+    """Mark job as failed."""
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    with get_db() as conn:
+        conn.execute(
+            """UPDATE async_jobs 
+               SET status = 'error', error_msg = ?, updated_at = ?
+               WHERE job_key = ?""",
+            (str(error_msg)[:500], now, job_key)  # Limit error length
+        )
+
+
+def request_cancel(job_key: str) -> bool:
+    """Request job cancellation. Returns True if job exists."""
+    with get_db() as conn:
+        cur = conn.execute(
+            "UPDATE async_jobs SET cancel_requested = 1 WHERE job_key = ?",
+            (job_key,)
+        )
+        return cur.rowcount > 0
+
+
+def is_cancel_requested(job_key: str) -> bool:
+    """Check if cancellation was requested."""
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT cancel_requested FROM async_jobs WHERE job_key = ?",
+            (job_key,)
+        ).fetchone()
+    return bool(row and row["cancel_requested"])
+
+
+def set_job_cancelled(job_key: str) -> None:
+    """Mark job as cancelled."""
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE async_jobs SET status = 'cancelled', updated_at = ? WHERE job_key = ?",
+            (now, job_key)
+        )
+
+
+def get_run_jobs(run_id: int, job_type: Optional[str] = None) -> list[dict]:
+    """Get all jobs for a specific run."""
+    with get_db() as conn:
+        if job_type:
+            rows = conn.execute(
+                """SELECT * FROM async_jobs 
+                   WHERE run_id = ? AND job_type = ?
+                   ORDER BY created_at DESC""",
+                (run_id, job_type)
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM async_jobs WHERE run_id = ? ORDER BY created_at DESC",
+                (run_id,)
+            ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def cleanup_old_jobs(max_age_hours: int = 24) -> int:
+    """Remove completed jobs older than specified hours. Returns count deleted."""
+    with get_db() as conn:
+        cur = conn.execute(
+            """DELETE FROM async_jobs 
+               WHERE status IN ('done', 'error', 'cancelled')
+               AND updated_at < datetime('now', ?)""",
+            (f"-{max_age_hours} hours",)
+        )
+        return cur.rowcount

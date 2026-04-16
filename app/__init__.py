@@ -18,6 +18,13 @@ def create_app() -> Flask:
     from .database import init_db
     init_db()
 
+    # Job cleanup
+    from .services.job_manager import cleanup_old_jobs
+    try:
+        cleanup_old_jobs(max_age_hours=24)
+    except Exception:
+        pass
+
     # Seed settings from .env if not already set
     _seed_settings_from_env()
 
