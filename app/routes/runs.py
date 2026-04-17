@@ -163,8 +163,42 @@ def evaluate(project_id: int, run_id: int):
     mode = data.get("mode", "resume")
 
     with get_db() as conn:
+        run = conn.execute(
+            "SELECT id FROM runs WHERE id = ? AND project_id = ?",
+            (run_id, project_id),
+        ).fetchone()
+        if not run:
+            return jsonify({"error": "Run not found"}), 404
+
         if mode == "overwrite":
-            conn.execute("DELETE FROM evaluations WHERE result_id IN (SELECT id FROM run_results WHERE run_id = ?)", (run_id,))
+            conn.execute(
+                """DELETE FROM evaluations
+                   WHERE result_id IN (
+                     SELECT id FROM run_results
+                     WHERE run_id = ? AND is_selected = 1 AND status = 'success'
+                   )""",
+                (run_id,),
+            )
+            eligible = conn.execute(
+                """SELECT COUNT(*) AS c FROM run_results
+                   WHERE run_id = ? AND is_selected = 1 AND status = 'success'""",
+                (run_id,),
+            ).fetchone()["c"]
+        else:
+            eligible = conn.execute(
+                """SELECT COUNT(*) AS c FROM run_results rr
+                   LEFT JOIN evaluations e ON e.result_id = rr.id
+                   WHERE rr.run_id = ?
+                     AND rr.is_selected = 1
+                     AND rr.status = 'success'
+                     AND e.id IS NULL""",
+                (run_id,),
+            ).fetchone()["c"]
+
+    if not eligible:
+        return jsonify({
+            "error": "No selected answered questions available for evaluation"
+        }), 400
 
     settings = _get_settings()
     job_key = create_job('evaluation', project_id, run_id)

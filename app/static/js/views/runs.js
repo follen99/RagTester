@@ -220,7 +220,7 @@ async function startEvaluation(pid, rid, overrideMode = null) {
         <p style="font-size: 14px; margin-bottom: 20px;">Questa run ha già delle valutazioni. Cosa vuoi fare?</p>
         <div class="btn-row" style="flex-direction: column; gap: 10px;">
           <button class="btn-primary" style="width:100%" onclick="startEvaluation(${pid}, ${rid}, 'resume'); closeModal();">Resume (valuta i mancanti)</button>
-          <button class="btn-danger" style="width:100%" onclick="if(confirm('Vuoi davvero sovrascrivere tutte le valutazioni?')) { startEvaluation(${pid}, ${rid}, 'overwrite'); closeModal(); }">Overwrite (cancella e rivaluta tutto)</button>
+          <button class="btn-danger" style="width:100%" onclick="if(confirm('Vuoi davvero sovrascrivere le valutazioni delle sole domande selezionate e gia risposte?')) { startEvaluation(${pid}, ${rid}, 'overwrite'); closeModal(); }">Overwrite (solo selezionate gia risposte)</button>
         </div>
       `);
       return;
