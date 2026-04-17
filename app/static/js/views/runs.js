@@ -197,7 +197,6 @@ async function executeRun(pid, rid, overrideMode = null) {
         <div class="btn-row" style="flex-direction: column; gap: 10px;">
           <button class="btn-primary" style="width:100%" onclick="executeRun(${pid}, ${rid}, 'resume'); closeModal();">Resume (esegui solo i pending)</button>
           <button class="btn-secondary" style="width:100%" onclick="processUnprocessedFromAskModal(${pid}, ${rid});">Process Unprocessed (seleziona pending + esegui)</button>
-          <button class="btn-secondary" style="width:100%" onclick="executeRun(${pid}, ${rid}, 'append'); closeModal();">Append (aggiungi nuovi dal dataset)</button>
           <button class="btn-danger" style="width:100%" onclick="if(confirm('Vuoi davvero sovrascrivere tutto perdendo i vecchi risultati?')) { executeRun(${pid}, ${rid}, 'overwrite'); closeModal(); }">Overwrite (cancella e rifai tutto)</button>
         </div>
       `);
@@ -374,6 +373,7 @@ async function openRunDetail(pid, rid) {
         <div class="btn-row">
           ${!isRunning ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${rid})">▶ ${askBtnText}</button>` : ""}
           ${isComplete ? `<button class="btn-secondary btn-sm" onclick="startEvaluation(${pid}, ${rid})">▶ ${evalBtnText}</button>` : ""}
+          <button class="btn-secondary btn-sm" onclick="refreshRunQuestions(${pid}, ${rid})">Refresh Questions</button>
           <button class="btn-secondary btn-sm" onclick="exportRunData(${pid}, ${rid}, false)">Export</button>
           ${hasEvals ? `<button class="btn-secondary btn-sm" onclick="exportRunData(${pid}, ${rid}, true)">Export+Eval</button>` : ""}
         </div>
@@ -620,4 +620,48 @@ async function processUnprocessedFromAskModal(pid, rid) {
   } catch (e) {
     toast(e.message, "error");
   }
+}
+
+async function refreshRunQuestions(pid, rid) {
+  try {
+    const res = await API.syncRunQuestions(pid, rid, { remove_orphans: false });
+
+    if ((res.orphans_count || 0) > 0) {
+      openModal(`
+        <div class="modal-title">Sync Questions: domande non piu nel golden</div>
+        <p style="font-size: 14px; margin-bottom: 16px;">Aggiunte nuove domande: <b>${res.added || 0}</b>.</p>
+        <p style="font-size: 14px; margin-bottom: 20px;">Sono presenti <b>${res.orphans_count}</b> domande nella run che non esistono piu nel golden dataset. Vuoi eliminarle dalla run o mantenerle solo qui?</p>
+        <div class="btn-row" style="flex-direction: column; gap: 10px;">
+          <button class="btn-danger" style="width:100%" onclick="confirmRemoveOrphanRunQuestions(${pid}, ${rid});">Elimina dalla run</button>
+          <button class="btn-secondary" style="width:100%" onclick="keepOrphanRunQuestions(${pid}, ${rid}, ${res.added || 0}, ${res.orphans_count || 0});">Mantieni solo nella run</button>
+        </div>
+      `);
+      return;
+    }
+
+    toast(`Sync completata: +${res.added || 0} nuove domande`, "success");
+    await refreshRunsList(pid);
+    await openRunDetail(pid, rid);
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function confirmRemoveOrphanRunQuestions(pid, rid) {
+  try {
+    const res = await API.syncRunQuestions(pid, rid, { remove_orphans: true });
+    closeModal();
+    toast(`Sync completata: +${res.added || 0}, rimosse ${res.removed || 0} domande`, "success");
+    await refreshRunsList(pid);
+    await openRunDetail(pid, rid);
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function keepOrphanRunQuestions(pid, rid, added, orphanCount) {
+  closeModal();
+  toast(`Sync completata: +${added || 0}; mantenute ${orphanCount || 0} domande solo nella run`, "info");
+  await refreshRunsList(pid);
+  await openRunDetail(pid, rid);
 }

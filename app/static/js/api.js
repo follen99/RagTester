@@ -51,6 +51,7 @@ const API = {
   executeRun:     (pid, rid) => API.post(`/api/projects/${pid}/runs/${rid}/execute`),
   evaluateRun:    (pid, rid) => API.post(`/api/projects/${pid}/runs/${rid}/evaluate`),
   getRun:         (pid, rid) => API.get(`/api/projects/${pid}/runs/${rid}`),
+  syncRunQuestions: (pid, rid, data) => API.post(`/api/projects/${pid}/runs/${rid}/questions/sync`, data || {}),
   updateRunSelection: (pid, rid, data) => API.put(`/api/projects/${pid}/runs/${rid}/selection`, data),
   selectRunUnprocessed: (pid, rid) => API.post(`/api/projects/${pid}/runs/${rid}/selection/select-unprocessed`),
   getRunSummary:  (pid, rid) => API.get(`/api/projects/${pid}/runs/${rid}/summary`),

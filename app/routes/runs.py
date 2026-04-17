@@ -350,6 +350,71 @@ def select_unprocessed(project_id: int, run_id: int):
 
     return jsonify({"ok": True, "updated": updated})
 
+
+@bp.post("/<int:run_id>/questions/sync")
+def sync_run_questions(project_id: int, run_id: int):
+    """Sync run questions with current project golden dataset."""
+    data = request.json or {}
+    remove_orphans = bool(data.get("remove_orphans", False))
+
+    with get_db() as conn:
+        run = conn.execute(
+            "SELECT id FROM runs WHERE id = ? AND project_id = ?",
+            (run_id, project_id),
+        ).fetchone()
+        if not run:
+            return jsonify({"error": "Run not found"}), 404
+
+        add_cur = conn.execute(
+            """INSERT INTO run_results (run_id, golden_item_id, is_selected, category, query, expected_answer)
+               SELECT ?, gi.id, 1, gi.category, gi.query, gi.expected_answer
+               FROM golden_items gi
+               WHERE gi.project_id = ?
+                 AND gi.id NOT IN (
+                   SELECT rr.golden_item_id FROM run_results rr WHERE rr.run_id = ?
+                 )""",
+            (run_id, project_id, run_id),
+        )
+        added = add_cur.rowcount
+
+        orphan_count = conn.execute(
+            """SELECT COUNT(*) AS c
+               FROM run_results rr
+               WHERE rr.run_id = ?
+                 AND (
+                   rr.golden_item_id IS NULL OR
+                   NOT EXISTS (
+                     SELECT 1 FROM golden_items gi
+                     WHERE gi.id = rr.golden_item_id AND gi.project_id = ?
+                   )
+                 )""",
+            (run_id, project_id),
+        ).fetchone()["c"]
+
+        removed = 0
+        if remove_orphans and orphan_count > 0:
+            del_cur = conn.execute(
+                """DELETE FROM run_results
+                   WHERE run_id = ?
+                     AND (
+                       golden_item_id IS NULL OR
+                       NOT EXISTS (
+                         SELECT 1 FROM golden_items gi
+                         WHERE gi.id = run_results.golden_item_id AND gi.project_id = ?
+                       )
+                     )""",
+                (run_id, project_id),
+            )
+            removed = del_cur.rowcount
+            orphan_count = max(0, orphan_count - removed)
+
+    return jsonify({
+        "ok": True,
+        "added": added,
+        "removed": removed,
+        "orphans_count": orphan_count,
+    })
+
 @bp.get("/<int:run_id>/summary")
 def get_run_summary(project_id: int, run_id: int):
     with get_db() as conn:
