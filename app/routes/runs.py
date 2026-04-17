@@ -257,6 +257,65 @@ def get_run(project_id: int, run_id: int):
     return jsonify({"run": dict(run), "results": items})
 
 
+@bp.put("/<int:run_id>/selection")
+def update_run_selection(project_id: int, run_id: int):
+    data = request.json or {}
+    selected = data.get("selected")
+    if selected is None:
+        return jsonify({"error": "selected is required"}), 400
+
+    selected_int = 1 if bool(selected) else 0
+    result_ids = data.get("result_ids") or []
+
+    with get_db() as conn:
+        run = conn.execute(
+            "SELECT id FROM runs WHERE id = ? AND project_id = ?",
+            (run_id, project_id),
+        ).fetchone()
+        if not run:
+            return jsonify({"error": "Run not found"}), 404
+
+        if result_ids:
+            ids = [int(x) for x in result_ids]
+            placeholders = ",".join(["?"] * len(ids))
+            params = [selected_int, run_id, *ids]
+            cur = conn.execute(
+                f"""UPDATE run_results
+                   SET is_selected = ?
+                   WHERE run_id = ? AND id IN ({placeholders})""",
+                params,
+            )
+            updated = cur.rowcount
+        else:
+            cur = conn.execute(
+                "UPDATE run_results SET is_selected = ? WHERE run_id = ?",
+                (selected_int, run_id),
+            )
+            updated = cur.rowcount
+
+    return jsonify({"ok": True, "updated": updated})
+
+
+@bp.post("/<int:run_id>/selection/select-unprocessed")
+def select_unprocessed(project_id: int, run_id: int):
+    with get_db() as conn:
+        run = conn.execute(
+            "SELECT id FROM runs WHERE id = ? AND project_id = ?",
+            (run_id, project_id),
+        ).fetchone()
+        if not run:
+            return jsonify({"error": "Run not found"}), 404
+
+        cur = conn.execute(
+            """UPDATE run_results
+               SET is_selected = 1
+               WHERE run_id = ? AND status = 'pending'""",
+            (run_id,),
+        )
+        updated = cur.rowcount
+
+    return jsonify({"ok": True, "updated": updated})
+
 @bp.get("/<int:run_id>/summary")
 def get_run_summary(project_id: int, run_id: int):
     with get_db() as conn:
@@ -267,7 +326,7 @@ def get_run_summary(project_id: int, run_id: int):
                 SUM(CASE WHEN status='error' THEN 1 ELSE 0 END) as error_count,
                 SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) as pending_count,
                 AVG(latency_sec) as avg_latency
-               FROM run_results WHERE run_id = ?""",
+               FROM run_results WHERE run_id = ? AND is_selected = 1""",
             (run_id,)
         ).fetchone()
         
@@ -280,7 +339,7 @@ def get_run_summary(project_id: int, run_id: int):
                 AVG(answer_relevance) as avg_answer_relevance
                FROM evaluations e
                JOIN run_results rr ON e.result_id = rr.id
-               WHERE rr.run_id = ?""",
+               WHERE rr.run_id = ? AND rr.is_selected = 1""",
             (run_id,)
         ).fetchone()
         
