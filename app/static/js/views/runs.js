@@ -33,6 +33,20 @@ function _isProcessedResult(r) {
   return r.status !== "pending";
 }
 
+function _getSelectedEvalState(results) {
+  const selected = results.filter(_isSelectedResult);
+  const selectedAnswered = selected.filter(r => r.status === "success");
+  const evaluatedAnswered = selectedAnswered.filter(r => r.answer_correctness != null);
+  const unevaluatedAnswered = selectedAnswered.filter(r => r.answer_correctness == null);
+  return {
+    selected,
+    selectedAnswered,
+    evaluatedAnswered,
+    unevaluatedAnswered,
+    hasMixedEvalSelection: evaluatedAnswered.length > 0 && unevaluatedAnswered.length > 0,
+  };
+}
+
 function _visibleResultsForView(results, filter, sort) {
   let rows = [...results];
 
@@ -182,6 +196,7 @@ async function executeRun(pid, rid, overrideMode = null) {
         <p style="font-size: 14px; margin-bottom: 20px;">Questa run contiene già dei risultati. Cosa vuoi fare?</p>
         <div class="btn-row" style="flex-direction: column; gap: 10px;">
           <button class="btn-primary" style="width:100%" onclick="executeRun(${pid}, ${rid}, 'resume'); closeModal();">Resume (esegui solo i pending)</button>
+          <button class="btn-secondary" style="width:100%" onclick="processUnprocessedFromAskModal(${pid}, ${rid});">Process Unprocessed (seleziona pending + esegui)</button>
           <button class="btn-secondary" style="width:100%" onclick="executeRun(${pid}, ${rid}, 'append'); closeModal();">Append (aggiungi nuovi dal dataset)</button>
           <button class="btn-danger" style="width:100%" onclick="if(confirm('Vuoi davvero sovrascrivere tutto perdendo i vecchi risultati?')) { executeRun(${pid}, ${rid}, 'overwrite'); closeModal(); }">Overwrite (cancella e rifai tutto)</button>
         </div>
@@ -212,12 +227,29 @@ async function executeRun(pid, rid, overrideMode = null) {
 async function startEvaluation(pid, rid, overrideMode = null) {
   if (!overrideMode) {
     const runData = await API.getRun(pid, rid);
-    const hasEvals = runData.results.some(r => _isSelectedResult(r) && r.answer_correctness != null);
-    
-    if (hasEvals) {
+    const evalState = _getSelectedEvalState(runData.results);
+
+    if (!evalState.selectedAnswered.length) {
+      toast("Nessuna domanda selezionata e gia processata dal RAG da valutare", "error");
+      return;
+    }
+
+    if (evalState.hasMixedEvalSelection) {
+      openModal(`
+        <div class="modal-title">Evaluate: selezione mista</div>
+        <p style="font-size: 14px; margin-bottom: 20px;">Hai selezionato domande gia valutate e non valutate. Vuoi rivalutare anche quelle gia valutate?</p>
+        <div class="btn-row" style="flex-direction: column; gap: 10px;">
+          <button class="btn-primary" style="width:100%" onclick="startEvaluation(${pid}, ${rid}, 'resume'); closeModal();">No, valuta solo le non valutate selezionate</button>
+          <button class="btn-danger" style="width:100%" onclick="startEvaluation(${pid}, ${rid}, 'overwrite'); closeModal();">Si, rivaluta anche quelle gia valutate</button>
+        </div>
+      `);
+      return;
+    }
+
+    if (evalState.evaluatedAnswered.length > 0) {
       openModal(`
         <div class="modal-title">Re-Evaluate: Vuoi riprendere o sovrascrivere?</div>
-        <p style="font-size: 14px; margin-bottom: 20px;">Questa run ha già delle valutazioni. Cosa vuoi fare?</p>
+        <p style="font-size: 14px; margin-bottom: 20px;">Le domande selezionate risultano gia valutate. Cosa vuoi fare?</p>
         <div class="btn-row" style="flex-direction: column; gap: 10px;">
           <button class="btn-primary" style="width:100%" onclick="startEvaluation(${pid}, ${rid}, 'resume'); closeModal();">Resume (valuta i mancanti)</button>
           <button class="btn-danger" style="width:100%" onclick="if(confirm('Vuoi davvero sovrascrivere le valutazioni delle sole domande selezionate e gia risposte?')) { startEvaluation(${pid}, ${rid}, 'overwrite'); closeModal(); }">Overwrite (solo selezionate gia risposte)</button>
@@ -314,18 +346,19 @@ async function cancelJob(rid, type) {
 async function openRunDetail(pid, rid) {
   const [runData, summary] = await Promise.all([
     API.getRun(pid, rid),
-    API.getRunSummary(pid, rid),
+    API.getRunSummary(pid, rid).catch(() => ({})),
   ]);
   const { run, results } = runData;
   const wrap = document.getElementById("run-detail-wrap");
 
   const selectedResults = results.filter(_isSelectedResult);
-  const hasEvals = selectedResults.some(r => r.answer_correctness != null);
+  const evalState = _getSelectedEvalState(results);
+  const hasEvals = results.some(r => r.answer_correctness != null);
   const isRunning = run.status === "running";
   const isComplete = run.status === "completed";
   
   const askBtnText = selectedResults.some(r => r.status !== "pending") ? "Re-Ask" : "Ask";
-  const evalBtnText = hasEvals ? "Re-Evaluate" : "Evaluate";
+  const evalBtnText = evalState.evaluatedAnswered.length > 0 ? "Re-Evaluate" : "Evaluate";
 
   const state = _getRunViewState(rid);
   state.results = results;
@@ -340,7 +373,6 @@ async function openRunDetail(pid, rid) {
         </div>
         <div class="btn-row">
           ${!isRunning ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${rid})">▶ ${askBtnText}</button>` : ""}
-          ${!isRunning ? `<button class="btn-secondary btn-sm" onclick="executeRun(${pid}, ${rid}, 'resume')">Process Unprocessed</button>` : ""}
           ${isComplete ? `<button class="btn-secondary btn-sm" onclick="startEvaluation(${pid}, ${rid})">▶ ${evalBtnText}</button>` : ""}
           <button class="btn-secondary btn-sm" onclick="exportRunData(${pid}, ${rid}, false)">Export</button>
           ${hasEvals ? `<button class="btn-secondary btn-sm" onclick="exportRunData(${pid}, ${rid}, true)">Export+Eval</button>` : ""}
@@ -359,8 +391,8 @@ async function openRunDetail(pid, rid) {
       <div id="progress-run-${rid}"></div>
       <div id="progress-eval-${rid}"></div>
 
-      <!-- Summary metrics (shown when evaluated) -->
-      ${hasEvals ? _renderSummaryMetrics(summary) : ""}
+      <!-- Summary metrics -->
+      ${_renderSummaryMetrics(summary)}
 
       <!-- Results table -->
       <div id="results-section-${rid}"></div>
@@ -574,6 +606,17 @@ async function selectRunUnprocessed(pid, rid) {
     toast(`Selected ${res.updated || 0} unprocessed questions`, "info");
     await refreshRunsList(pid);
     await openRunDetail(pid, rid);
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function processUnprocessedFromAskModal(pid, rid) {
+  try {
+    const res = await API.selectRunUnprocessed(pid, rid);
+    closeModal();
+    toast(`Selected ${res.updated || 0} unprocessed questions`, "info");
+    await executeRun(pid, rid, "resume");
   } catch (e) {
     toast(e.message, "error");
   }
