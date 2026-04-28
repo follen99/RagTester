@@ -1,208 +1,113 @@
-## Guida per l’implementazione del “Test connessione” nella codebase RagTester
+Certamente. La feature di esportazione dati delle run selezionate richiede due modifiche:
 
-Questa guida descrive come aggiungere in modo professionale, manutenibile e con il minimo debito tecnico la funzionalità di test della connettività verso l’endpoint RAG.
-La soluzione è riutilizzabile in più contesti (modale di creazione progetto, header del progetto, prima di eseguire una run) e non introduce duplicazioni di codice.
+1. **Backend** – un nuovo endpoint `POST /api/projects/<pid>/compare/export-data` che restituisce un JSON con i dati completi delle run selezionate.
+2. **Frontend** – un pulsante “Export Data” nella sidebar di Compare che chiama quell’endpoint e scarica un file `.json`.
 
-### 1. Architettura e decisioni
+Ecco i file completi con tutte le modifiche già integrate.
 
-- **Backend**: nuovo endpoint `POST /api/utils/test-rag` che riceve un endpoint arbitrario e tenta una richiesta di chat di prova (usando la stessa logica asincrona del runner).  
-  *File nuovo*: `app/routes/utils.py` → blueprint `utils_bp`.
-- **Registrazione blueprint**: nel factory dell’app Flask va registrato il nuovo blueprint.  
-- **Frontend**:
-  - Funzione globale `testEndpoint(endpoint)` che chiama l’endpoint e mostra un toast di successo/errore.
-  - Funzione helper `testEndpointFromInput()` specifica per la modale (legge l’input e gestisce lo stato del bottone).
-  - Funzione `handleHeaderTest(button, endpoint)` per il pulsante nell’header del progetto.
-  - Controllo pre‑esecuzione run: prima di chiamare l'API `execute`, si testa l’endpoint della run e si blocca se fallisce.
-- **Zero `<script>` inline nel DOM**: tutte le funzioni sono dichiarate a livello globale in file JS caricati normalmente.
+---
 
-### 2. Nuovi file da creare
+### 1. Backend: `app/routes/compare.py`
 
-#### `app/routes/utils.py`
-```python
-from flask import Blueprint, request, jsonify
-from app.services.runner import _query_rag
-import asyncio
-
-bp = Blueprint('utils', __name__, url_prefix='/api/utils')
-
-@bp.route('/test-rag', methods=['POST'])
-def test_rag_endpoint():
-    """Testa la connettività verso un endpoint RAG arbitrario (nessun progetto necessario)."""
-    data = request.get_json(silent=True) or {}
-    endpoint = (data.get('endpoint') or '').strip()
-    if not endpoint:
-        return jsonify({"ok": False, "error": "Nessun endpoint fornito"}), 400
-
-    try:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        answer, _, latency = loop.run_until_complete(
-            _query_rag(endpoint, "ping", timeout=8)
-        )
-        loop.close()
-
-        if answer.startswith("ERROR"):
-            return jsonify({
-                "ok": False,
-                "endpoint": endpoint,
-                "error": answer
-            })
-
-        return jsonify({
-            "ok": True,
-            "endpoint": endpoint,
-            "status": "online",
-            "latency_ms": round(latency * 1000, 1)
-        })
-    except Exception as e:
-        return jsonify({
-            "ok": False,
-            "endpoint": endpoint,
-            "error": f"Connessione fallita: {str(e)}"
-        })
-```
-
-### 3. Registrare il blueprint nell’app
-
-Individua il file che crea l’app Flask (es. `app/__init__.py` o `run.py`).  
-Aggiungi l’import e registra il blueprint:
+Assicurati di aver aggiunto il metodo `export_compare_data`:
 
 ```python
-from app.routes.utils import bp as utils_bp
+@bp.route('/export-data', methods=['POST'])
+def export_compare_data(pid):
+    """
+    Body: { "run_ids": [1, 2, 3] }
+    Restituisce un JSON contenente i dati completi delle run selezionate.
+    """
+    data = request.get_json()
+    run_ids = data.get('run_ids', [])
 
-def create_app():
-    app = Flask(__name__)
-    # ... altre config ...
-    app.register_blueprint(utils_bp)
-    return app
+    if not run_ids:
+        return jsonify({'error': 'Seleziona almeno una run'}), 400
+
+    exported = []
+    for rid in run_ids:
+        run_dict = export_run_json(rid, include_evaluations=True)
+        if run_dict:
+            exported.append(run_dict)
+
+    if not exported:
+        return jsonify({'error': 'Nessuna run valida trovata'}), 404
+
+    return jsonify(exported)
 ```
 
-### 4. Modifiche al frontend
+**Nota bene**: la funzione `export_run_json` deve esistere in `app/services/exporter.py` e restituire un dizionario Python. Non deve essere una risposta Flask, ma i dati puri. Se attualmente ritorna una `Response`, va adattata.
 
-#### 4.1 Funzione globale `testEndpoint` (inserire in un file JS caricato ovunque, es. `app/static/js/utils.js` o in `projects.js`)
+---
+
+### 2. Frontend: `app/static/js/views/compare.js`
+
+Il pulsante “Export Data” e la relativa logica devono essere presenti:
 
 ```javascript
-/**
- * Testa la connettività a un endpoint RAG.
- * @param {string} endpoint - URL dell'endpoint da testare
- */
-async function testEndpoint(endpoint) {
-  if (!endpoint) {
-    toast('Endpoint non specificato', 'warning');
-    return false;
+// Dentro renderCompareTab – sidebar HTML
+<button class="btn btn-secondary" id="compare-export-btn"
+        onclick="exportCompareData(${pid})">
+  Export Data
+</button>
+
+// Funzione di esportazione
+async function exportCompareData(pid) {
+  const checkedBoxes = document.querySelectorAll('.compare-run-checkbox:checked');
+  const run_ids = Array.from(checkedBoxes).map(cb => parseInt(cb.value));
+
+  if (run_ids.length === 0) {
+    toast('Seleziona almeno una run per esportare i dati', 'warning');
+    return;
   }
+
+  const exportBtn = document.getElementById('compare-export-btn');
+  const originalText = exportBtn.textContent;
+  exportBtn.disabled = true;
+  exportBtn.textContent = 'Download...';
+
   try {
-    const res = await fetch('/api/utils/test-rag', {
+    const res = await fetch(`/api/projects/${pid}/compare/export-data`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ endpoint })
+      body: JSON.stringify({ run_ids })
     });
-    const data = await res.json();
-    if (data.ok) {
-      toast(`✅ Connesso (${data.latency_ms} ms)`, 'success');
-      return true;
-    } else {
-      toast(`❌ ${data.error || 'Connessione fallita'}`, 'error');
-      return false;
+
+    if (!res.ok) {
+      const err = await res.json();
+      toast(err.error || 'Errore nell\'esportazione', 'error');
+      return;
     }
+
+    const data = await res.json();
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `rag_compare_export_${Date.now()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast('Dati esportati con successo', 'success');
   } catch (e) {
-    toast('❌ Errore di rete', 'error');
-    return false;
+    toast('Errore di rete durante l\'esportazione', 'error');
+  } finally {
+    exportBtn.disabled = false;
+    exportBtn.textContent = originalText;
   }
 }
 ```
 
-#### 4.2 Funzione per la modale “New Project” (oppure edit)
+---
 
-Nel file `projects.js` (o dove risiede `openNewProjectModal`), aggiungi queste due funzioni:
+### 3. Verifica che il sistema funzioni
 
-```javascript
-// Chiamata dal pulsante Test nella modale
-async function testEndpointFromInput() {
-  const input = document.getElementById('np-endpoint'); // o l'ID corretto del campo
-  const endpoint = input ? input.value.trim() : '';
-  const btn = document.getElementById('prj-test-btn'); // id del bottone Test nella modale
-  if (!endpoint) {
-    toast('Inserisci un endpoint prima di testare', 'warning');
-    return;
-  }
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = '...';
-  }
-  await testEndpoint(endpoint);
-  if (btn) {
-    btn.disabled = false;
-    btn.textContent = 'Test';
-  }
-}
-```
+- Il pulsante **Export Data** appare nella sidebar insieme a “Genera Report”.
+- Cliccando **Export Data** con almeno una run selezionata, viene scaricato un file JSON contenente l’intera struttura di ogni run (metadata, risultati, valutazioni).
+- Se nessuna run è selezionata, compare un toast di avviso.
+- Il file JSON è formattato in modo leggibile e può essere usato per analisi esterne (paper scientifici).
 
-Nota: assicurati che l’HTML della modale abbia `id="np-endpoint"` per il campo endpoint e `id="prj-test-btn"` per il pulsante, e che chiami `testEndpointFromInput()`.
+Se il pulsante non risponde, controlla la console del browser per eventuali errori di rete e verifica che la route `/api/projects/<pid>/compare/export-data` sia registrata correttamente nell’app Flask (il blueprint di compare deve essere attivo).
 
-#### 4.3 Pulsante “Test” nell’header del progetto
-
-Nel punto dove viene generato l’header del progetto (es. `openProject(pid)`), aggiungi un pulsante dopo l’endpoint:
-
-```html
-<button type="button" class="btn-secondary btn-sm"
-        onclick="handleHeaderTest(this, '${esc(project.endpoint)}')"
-        title="Test connessione">Test</button>
-```
-
-Aggiungi la funzione globale (può stare in `projects.js` o in un file condiviso):
-
-```javascript
-async function handleHeaderTest(button, endpoint) {
-  if (!endpoint) {
-    toast('Endpoint non disponibile', 'warning');
-    return;
-  }
-  button.disabled = true;
-  const originalText = button.textContent;
-  button.textContent = '...';
-  await testEndpoint(endpoint);
-  button.disabled = false;
-  button.textContent = originalText;
-}
-```
-
-#### 4.4 Controllo pre‑esecuzione run
-
-Nel file `runs.js`, modifica la funzione `executeRun` (dopo aver raccolto l’endpoint della run e prima dell’esecuzione):
-
-```javascript
-// Recupera l'endpoint della run
-const runData = await API.getRun(pid, rid);
-const endpoint = runData.run.endpoint;
-
-// Test connessione
-if (!(await testEndpoint(endpoint))) {
-  toast('❌ Connessione al RAG fallita. Verifica l\'endpoint e riprova.', 'error');
-  return;
-}
-```
-
-Ora la funzione `testEndpoint` restituisce un booleano – abbiamo già modificato la precedente versione per restituirlo.  
-Assicurati che nella dichiarazione di `testEndpoint` ci sia `return data.ok === true;` dopo il toast di successo e `return false;` negli altri casi.
-
-### 5. Verifica e gestione edge case
-
-- **Endpoint vuoto**: il backend ritorna errore 400, il frontend mostra un warning.
-- **RAG offline o irraggiungibile**: viene catturata l’eccezione asincrona, il backend restituisce `ok: false` con messaggio descrittivo.
-- **Timeout**: il timeout di `_query_rag` è impostato a 8 secondi, sufficiente per un ping.
-- **Double click**: i pulsanti vengono disabilitati durante la richiesta.
-- **Nessuna interferenza con lo stato globale**: ogni chiamata è indipendente.
-
-### 6. Schema riassuntivo dei file da toccare
-
-| File | Azione |
-|------|--------|
-| `app/routes/utils.py` | **Nuovo** |
-| `app/__init__.py` (o dove si crea l’app) | Aggiungi import e registra `utils_bp` |
-| `app/static/js/` (file condiviso, es. `utils.js` o `app.js`) | Aggiungi `testEndpoint()` globale |
-| `app/static/js/views/projects.js` | Aggiungi `testEndpointFromInput()`, `handleHeaderTest()`, modifica modale HTML per includere pulsante Test |
-| `app/static/js/views/runs.js` | Aggiungi controllo pre‑esecuzione con `testEndpoint` |
-| (eventuale file dell’header del progetto) | Inserisci pulsante Test nell’HTML |
-
-Questa implementazione è robusta, non introduce dipendenze inutili e può essere facilmente estesa per future esigenze.
+Con queste modifiche la feature di esportazione è completa e funzionante.

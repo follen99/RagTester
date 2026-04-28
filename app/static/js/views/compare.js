@@ -14,6 +14,10 @@ async function renderCompareTab(pid) {
                 onclick="generateCompareReport(${pid})" disabled>
           Genera Report
         </button>
+        <button class="btn btn-secondary" id="compare-export-btn"
+                onclick="exportCompareData(${pid})">
+          Export Data
+        </button>
       </div>
       <div class="compare-report-area" id="compare-report-area">
         <div class="compare-placeholder">
@@ -106,5 +110,51 @@ async function generateCompareReport(pid) {
 
   } finally {
     updateCompareButton();
+  }
+}
+
+async function exportCompareData(pid) {
+  const checkedBoxes = document.querySelectorAll('.compare-run-checkbox:checked');
+  const run_ids = Array.from(checkedBoxes).map(cb => parseInt(cb.value));
+
+  if (run_ids.length === 0) {
+    toast('Seleziona almeno una run per esportare i dati', 'warning');
+    return;
+  }
+
+  const exportBtn = document.getElementById('compare-export-btn');
+  const originalText = exportBtn.textContent;
+  exportBtn.disabled = true;
+  exportBtn.textContent = 'Download...';
+
+  try {
+    const res = await fetch(`/api/projects/${pid}/compare/export-data`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ run_ids })
+    });
+
+    if (!res.ok) {
+      const err = await res.json();
+      toast(err.error || 'Errore nell\'esportazione', 'error');
+      return;
+    }
+
+    const data = await res.json();
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `rag_compare_export_${Date.now()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast('Dati esportati con successo', 'success');
+  } catch (e) {
+    toast('Errore di rete durante l\'esportazione', 'error');
+  } finally {
+    exportBtn.disabled = false;
+    exportBtn.textContent = originalText;
   }
 }
