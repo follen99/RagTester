@@ -10,6 +10,7 @@ import json
 import logging
 import time
 from typing import Generator
+from datetime import datetime, timezone
 
 import httpx
 
@@ -19,6 +20,48 @@ logger = logging.getLogger(__name__)
 
 _OPENAI_CHAT_PATH = "/v1/chat/completions"
 _CUSTOM_CHAT_PATH = "/api/chat"
+
+
+def _get_hardware_info() -> dict:
+    """Collect a snapshot of system hardware (CPU, RAM, GPU, VRAM)."""
+    info = {
+        "cpu_model": None,
+        "ram_total_gb": None,
+        "gpu_model": None,
+        "vram_total_gb": None,
+    }
+    # CPU & RAM via psutil
+    try:
+        import psutil
+        info["cpu_model"] = psutil.cpu_freq().max if hasattr(psutil, "cpu_freq") else None  # not ideal; use cpu_name if available?
+        # Alternative: use platform
+        import platform
+        info["cpu_model"] = platform.processor() or None
+        mem = psutil.virtual_memory()
+        info["ram_total_gb"] = round(mem.total / (1024 ** 3), 1)
+    except Exception:
+        pass
+
+    # GPU info via GPUtil or torch
+    try:
+        import GPUtil
+        gpus = GPUtil.getGPUs()
+        if gpus:
+            gpu = gpus[0]  # take first
+            info["gpu_model"] = gpu.name
+            info["vram_total_gb"] = round(gpu.memoryTotal / 1024, 1)
+    except Exception:
+        try:
+            import torch
+            if torch.cuda.is_available():
+                info["gpu_model"] = torch.cuda.get_device_name(0)
+                mem_bytes = torch.cuda.get_device_properties(0).total_memory
+                info["vram_total_gb"] = round(mem_bytes / (1024 ** 3), 1)
+        except Exception:
+            pass
+
+    # Fallback: nvidia-smi subprocess? Not done for brevity.
+    return {k: v for k, v in info.items() if v is not None}  # remove None keys
 
 
 async def _query_rag(endpoint: str, query: str, timeout: int = 60) -> tuple[str, list[str], float]:
@@ -108,6 +151,11 @@ async def run_tests_for_run(run_id: int, progress_callback=None) -> None:
             (run_id,),
         ).fetchall()
 
+        # Capture and store hardware info if not already present
+        if not run["hardware_info"]:
+            hw_json = json.dumps(_get_hardware_info())
+            conn.execute("UPDATE runs SET hardware_info = ? WHERE id = ?", (hw_json, run_id))
+
     if not pending:
         logger.info("No pending items for run %d", run_id)
         _mark_run_complete(run_id)
@@ -146,7 +194,6 @@ async def run_tests_for_run(run_id: int, progress_callback=None) -> None:
 
 
 def _set_run_status(run_id: int, status: str) -> None:
-    from datetime import datetime, timezone
     now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     field = "started_at" if status == "running" else "completed_at"
     with get_db() as conn:

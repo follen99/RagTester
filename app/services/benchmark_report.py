@@ -57,13 +57,30 @@ paths.txt format (one per line, can be folder or .json file):
 #
 # ═══════════════════════════════════════════════════════════════════════════
 
+
+"""
+RAG Benchmark Report Generator
+Generates an HTML comparison report from multiple RAG benchmark JSON files.
+
+Usage:
+  python rag_benchmark_report.py --folder ./runs
+  python rag_benchmark_report.py --filelist paths.txt
+  python rag_benchmark_report.py  (auto-discovers in current directory)
+
+paths.txt format (one per line, can be folder or .json file):
+  ./runs/run1/
+  ./runs/run2/result.json
+  /absolute/path/to/file.json
+"""
+
+
 import argparse
 import json
 import math
 import os
 import sys
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 from collections import defaultdict
 
 
@@ -268,7 +285,7 @@ header .subtitle { font-size: .85rem; color: var(--text-muted); }
   padding: 22px 24px;
   box-shadow: var(--shadow);
 }
-.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; }
+.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
 
 /* ── Run meta card ── */
 .run-card { position: relative; overflow: hidden; }
@@ -490,11 +507,10 @@ def build_html(runs: list[dict]) -> str:
     ev_keys = ["answer_correctness", "context_relevance", "faithfulness", "answer_relevance"]
     ev_labels = ["Correctness", "Context Rel.", "Faithfulness", "Answer Rel."]
 
-    now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
+    now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     n_runs = len(runs)
 
     # ── Per-question merged table data ──
-    # Build question list (union, by query text)
     all_questions = []
     seen_q = set()
     for run in runs:
@@ -504,7 +520,6 @@ def build_html(runs: list[dict]) -> str:
                 seen_q.add(q)
                 all_questions.append(q)
 
-    # Map: query -> run_index -> result
     q_map: dict[str, list] = {q: [None] * n_runs for q in all_questions}
     for ri, run in enumerate(runs):
         for r in run.get("results", []):
@@ -526,6 +541,18 @@ def build_html(runs: list[dict]) -> str:
         except:
             pass
 
+        # Build hardware description clearly
+        hw_parts = []
+        if hw.get("cpu_model"):
+            hw_parts.append(f'<span class="k">CPU</span><span class="v">{hw["cpu_model"]}</span>')
+        if hw.get("ram_total_gb") is not None:
+            hw_parts.append(f'<span class="k">RAM</span><span class="v">{hw["ram_total_gb"]} GB</span>')
+        if hw.get("gpu_model"):
+            hw_parts.append(f'<span class="k">GPU</span><span class="v">{hw["gpu_model"]}</span>')
+        if hw.get("vram_total_gb") is not None:
+            hw_parts.append(f'<span class="k">VRAM</span><span class="v">{hw["vram_total_gb"]} GB</span>')
+        hw_html = "".join(hw_parts) if hw_parts else '<span class="k">N/A</span>'
+
         chips = ""
         if agg.get("avg_quality") is not None:
             chips += f'<div class="chip"><span class="chip-val">{agg["avg_quality"]:.1f}</span><span class="chip-lbl">avg quality</span></div>'
@@ -544,15 +571,13 @@ def build_html(runs: list[dict]) -> str:
             <span class="k">Top-K</span><span class="v">{ret.get('top_k','—')}</span>
             <span class="k">Questions</span><span class="v">{agg.get('n_questions','—')}</span>
             <span class="k">Success</span><span class="v">{agg.get('success_rate','—')}%</span>
-            <span class="k">CPU</span><span class="v">{hw.get('cpu_model','—')}</span>
-            <span class="k">GPU</span><span class="v">{hw.get('gpu_model','—')}</span>
-            <span class="k">RAM</span><span class="v">{hw.get('ram_total','—')}</span>
+            {hw_html}
             <span class="k">Timestamp</span><span class="v">{ts}</span>
           </div>
           <div class="chip-row">{chips}</div>
         </div>"""
 
-    # 2. Summary table
+    # 2. Summary table (unchanged)
     def td_best(vals, val, higher=True, fmt="dec", decimals=2):
         cls = ""
         clean = [v for v in vals if v is not None]
@@ -587,13 +612,12 @@ def build_html(runs: list[dict]) -> str:
         agg_rows += td_best(nret_vals, agg.get("avg_n_retrieved"), True, "dec", 1)
         agg_rows += "</tr>"
 
-    # 3. Per-question table
+    # 3. Per-question table (unchanged)
     q_rows = ""
     for qi, q in enumerate(all_questions):
         results_for_q = q_map[q]
         q_short = q if len(q) <= 80 else q[:77] + "…"
 
-        # collect quality scores across runs for this question
         qual_vals = []
         for r in results_for_q:
             if r:
@@ -616,61 +640,16 @@ def build_html(runs: list[dict]) -> str:
             q_rows += f'<td style="text-align:center">{badge}<br><small style="color:var(--text-muted)">{safe(lat,"dec",1)}s · {safe(tps,"dec",0)} t/s</small></td>'
         q_rows += "</tr>"
 
-    # ── Chart data as JS ──
+    # ── Chart data as JS (unchanged) ──
     labels_js = json.dumps(short_labels)
     ev_labels_js = json.dumps(ev_labels)
 
     def agg_array(key):
         return json.dumps([a.get(key) for a in aggs])
 
-    # Per-question quality per run (for line chart)
     q_labels_js = json.dumps([f"Q{i+1}" for i in range(len(all_questions))])
-    q_quality_datasets = []
-    for ri, run in enumerate(runs):
-        per_q = []
-        for q in all_questions:
-            r = q_map[q][ri]
-            if r:
-                ev = r.get("evaluation") or {}
-                vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
-                per_q.append(round(sum(vals)/len(vals), 1) if vals else None)
-            else:
-                per_q.append(None)
-        q_quality_datasets.append({
-            "label": short_labels[ri],
-            "data": per_q,
-            "borderColor": f"PALETTE[{ri % 8}]",
-            "backgroundColor": f"PALETTE_ALPHA_({ri % 8}_,_0.12)",
-            "tension": 0.35,
-            "pointRadius": 4,
-            "pointHoverRadius": 6,
-            "fill": False,
-            "spanGaps": True,
-        })
 
-    # Serialize datasets carefully
-    def make_line_dataset(ri, data):
-        return (f'{{"label":{json.dumps(short_labels[ri])},'
-                f'"data":{json.dumps(data)},'
-                f'"borderColor":PALETTE[{ri%8}],'
-                f'"backgroundColor":PALETTE_ALPHA({ri%8},0.12),'
-                f'"tension":0.35,"pointRadius":4,"pointHoverRadius":6,"fill":false,"spanGaps":true}}')
-
-    q_datasets_js_parts = []
-    for ri, run in enumerate(runs):
-        per_q = []
-        for q in all_questions:
-            r = q_map[q][ri]
-            if r:
-                ev = r.get("evaluation") or {}
-                vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
-                per_q.append(round(sum(vals)/len(vals), 1) if vals else None)
-            else:
-                per_q.append(None)
-        q_datasets_js_parts.append(make_line_dataset(ri, per_q))
-    q_datasets_js = "[" + ",".join(q_datasets_js_parts) + "]"
-
-    # Radar data (per run, 4 metrics)
+    # Radar
     radar_datasets_parts = []
     for ri, agg in enumerate(aggs):
         vals = [agg.get(f"avg_{k}") or 0 for k in ev_keys]
@@ -683,7 +662,32 @@ def build_html(runs: list[dict]) -> str:
         )
     radar_datasets_js = "[" + ",".join(radar_datasets_parts) + "]"
 
-    # Latency vs quality scatter
+    # Bar quality
+    bar_raw = [f"[{','.join(str(a.get(f'avg_{k}') or 0) for k in ev_keys)}]" for a in aggs]
+    bar_raw_js = "[" + ",".join(bar_raw) + "]"
+
+    # Line per-question quality
+    q_datasets_js_parts = []
+    for ri, run in enumerate(runs):
+        per_q = []
+        for q in all_questions:
+            r = q_map[q][ri]
+            if r:
+                ev = r.get("evaluation") or {}
+                vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
+                per_q.append(round(sum(vals)/len(vals), 1) if vals else None)
+            else:
+                per_q.append(None)
+        q_datasets_js_parts.append(
+            f'{{"label":{json.dumps(short_labels[ri])},'
+            f'"data":{json.dumps(per_q)},'
+            f'"borderColor":PALETTE[{ri%8}],'
+            f'"backgroundColor":PALETTE_ALPHA({ri%8},0.12),'
+            f'"tension":0.35,"pointRadius":4,"pointHoverRadius":6,"fill":false,"spanGaps":true}}'
+        )
+    q_datasets_js = "[" + ",".join(q_datasets_js_parts) + "]"
+
+    # Scatter latency-quality
     scatter_datasets_parts = []
     for ri, run in enumerate(runs):
         pts = []
@@ -705,17 +709,23 @@ def build_html(runs: list[dict]) -> str:
         )
     scatter_datasets_js = "[" + ",".join(scatter_datasets_parts) + "]"
 
-    # Token/s per question
+    # Tokens/s per question
     tps_datasets_parts = []
     for ri, run in enumerate(runs):
         per_q = []
         for q in all_questions:
             r = q_map[q][ri]
             per_q.append(r.get("tokens_per_sec") if r else None)
-        tps_datasets_parts.append(make_line_dataset(ri, per_q))
+        tps_datasets_parts.append(
+            f'{{"label":{json.dumps(short_labels[ri])},'
+            f'"data":{json.dumps(per_q)},'
+            f'"borderColor":PALETTE[{ri%8}],'
+            f'"backgroundColor":PALETTE_ALPHA({ri%8},0.12),'
+            f'"tension":0.35,"pointRadius":4,"pointHoverRadius":6,"fill":false,"spanGaps":true}}'
+        )
     tps_datasets_js = "[" + ",".join(tps_datasets_parts) + "]"
 
-    # Per-category (if category field present)
+    # Category bar (if categories present)
     categories = sorted(set(
         r.get("category", "—")
         for run in runs
@@ -752,12 +762,13 @@ def build_html(runs: list[dict]) -> str:
     cat_bar_datasets_js = "[" + ",".join(cat_bar_datasets_parts) + "]"
     categories_js = json.dumps(categories)
 
-    # Per-question table header for runs
+    # Per-question table header
     pq_run_headers = "".join(f'<th>{short_labels[i]} <small style="font-size:.65rem">(quality · lat · tps)</small></th>' for i in range(n_runs))
 
-    # Pre-compute conditional chart JavaScript code
-    cat_bar_chart_js = ""
+    # Conditional category tab
     cat_tab_button = ""
+    cat_tab_panel = ""
+    cat_bar_chart_js = ""
     if len(categories) > 1:
         cat_tab_button = "<button class='tab-btn' data-panel='tab-cat'>By Category</button>"
         cat_tab_panel = f"""<div class='tab-panel' id='tab-cat'><div class='card'><button class='export-btn' onclick="exportChart('barCat','bar_category')">⬇ Export PNG</button><div class='chart-container'><canvas id='barCat'></canvas></div></div></div>"""
@@ -778,8 +789,6 @@ new Chart(document.getElementById('barCat'), {{
     plugins: {{ legend: {{ position: 'bottom' }} }}
   }}
 }});"""
-    else:
-        cat_tab_panel = ""
 
     # Build HTML
     html = f"""<!DOCTYPE html>
@@ -796,7 +805,7 @@ new Chart(document.getElementById('barCat'), {{
 <header>
   <div class="header-inner">
     <h1>RAG Benchmark Report</h1>
-    <span class="subtitle">Generated {now_str} &nbsp;·&nbsp; {n_runs} run{'s' if n_runs!=1 else ''} compared</span>
+    <span class="subtitle">Generated {now_utc} &nbsp;·&nbsp; {n_runs} run{'s' if n_runs!=1 else ''} compared</span>
   </div>
 </header>
 
@@ -940,7 +949,7 @@ new Chart(document.getElementById('barCat'), {{
 </div><!-- page-wrap -->
 
 <footer class="page-wrap">
-  RAG Benchmark Report · {now_str} · {n_runs} model{'s' if n_runs!=1 else ''} evaluated
+  RAG Benchmark Report · {now_utc} · {n_runs} model{'s' if n_runs!=1 else ''} evaluated
 </footer>
 
 <script>
@@ -970,8 +979,33 @@ new Chart(document.getElementById('radarChart'), {{
   }}
 }});
 
-// ── Bar Quality — placeholder canvas, filled by IIFE below ──
-// (see re-render block at bottom)
+// ── Bar Quality (re-render) ──
+(function() {{
+  const existing = Chart.getChart('barQuality');
+  if (existing) existing.destroy();
+  const rawByRun = {bar_raw_js};
+  new Chart(document.getElementById('barQuality'), {{
+    type: 'bar',
+    data: {{
+      labels: EV_LABELS,
+      datasets: LABELS.map((lbl, i) => ({{
+        label: lbl,
+        data: rawByRun[i],
+        backgroundColor: PALETTE_ALPHA(i, 0.75),
+        borderColor: PALETTE[i],
+        borderWidth: 1.5,
+      }}))
+    }},
+    options: {{
+      responsive: true, maintainAspectRatio: false,
+      scales: {{
+        y: {{ min: 0, max: 100, grid: {{ color: '#eeecea' }}, title: {{ display: true, text: 'Score (0–100)' }} }},
+        x: {{ grid: {{ display: false }} }}
+      }},
+      plugins: {{ legend: {{ position: 'bottom' }} }}
+    }}
+  }});
+}})();
 
 // ── Line Per-Question Quality ──
 new Chart(document.getElementById('linePerQ'), {{
@@ -991,7 +1025,6 @@ new Chart(document.getElementById('linePerQ'), {{
   }}
 }});
 
-{"// ── Bar by Category ──" if len(categories) > 1 else ""}
 {cat_bar_chart_js}
 
 // ── Scatter Latency vs Quality ──
@@ -1076,34 +1109,6 @@ new Chart(document.getElementById('lineTps'), {{
         x: {{ grid: {{ display: false }} }}
       }},
       plugins: {{ legend: {{ display: false }} }}
-    }}
-  }});
-}})();
-
-// Fix barQuality — re-render with correct data
-(function() {{
-  const existing = Chart.getChart('barQuality');
-  if (existing) existing.destroy();
-  const rawByRun = [{",".join(f"[{','.join(str(a.get(f'avg_{k}') or 0) for k in ev_keys)}]" for a in aggs)}];
-  new Chart(document.getElementById('barQuality'), {{
-    type: 'bar',
-    data: {{
-      labels: EV_LABELS,
-      datasets: LABELS.map((lbl, i) => ({{
-        label: lbl,
-        data: rawByRun[i],
-        backgroundColor: PALETTE_ALPHA(i, 0.75),
-        borderColor: PALETTE[i],
-        borderWidth: 1.5,
-      }}))
-    }},
-    options: {{
-      responsive: true, maintainAspectRatio: false,
-      scales: {{
-        y: {{ min: 0, max: 100, grid: {{ color: '#eeecea' }}, title: {{ display: true, text: 'Score (0–100)' }} }},
-        x: {{ grid: {{ display: false }} }}
-      }},
-      plugins: {{ legend: {{ position: 'bottom' }} }}
     }}
   }});
 }})();

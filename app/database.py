@@ -45,6 +45,14 @@ def _run_post_init_migrations(conn: sqlite3.Connection) -> None:
             "ALTER TABLE run_results ADD COLUMN is_selected INTEGER NOT NULL DEFAULT 1"
         )
 
+    # New migration: add hardware_info column to runs table
+    run_cols = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(runs)").fetchall()
+    }
+    if "hardware_info" not in run_cols:
+        conn.execute("ALTER TABLE runs ADD COLUMN hardware_info TEXT")
+
 
 # ---------------------------------------------------------------------------
 # Schema
@@ -97,6 +105,7 @@ CREATE TABLE IF NOT EXISTS runs (
     embedding_model  TEXT,
     top_k            INTEGER,
     endpoint         TEXT NOT NULL,
+    hardware_info    TEXT,               -- JSON snapshot of system hardware
     started_at       TEXT,
     completed_at     TEXT,
     created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))

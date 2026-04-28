@@ -40,21 +40,38 @@ def generate_report(pid):
 
     runs_data = []
     for rid in run_ids:
-        # export_run_json deve ritornare un dict puro (non una Response Flask).
-        # Vedere Nota 1 in fondo al documento.
         run_dict = export_run_json(rid, include_evaluations=True)
         if run_dict:
-            # _source_file è obbligatorio: run_label() lo usa come fallback
-            # se run_metadata.rag_model è assente. Accesso diretto (non .get()),
-            # genera KeyError se mancante. Vedere Nota 2.
-            run_dict['_source_file'] = f"run_{rid}.json"
+            # Ensure _source_file is present for report generation
+            run_dict.setdefault('_source_file', f"run_{rid}.json")
             runs_data.append(run_dict)
 
     if len(runs_data) < 2:
         return jsonify({'error': 'Dati insufficienti per il confronto'}), 400
 
-    # build_html chiama internamente enrich_run e aggregate_run.
-    # Passare i dict raw con _source_file aggiunto è sufficiente. Vedere Nota 3.
     html_content = build_html(runs_data)
-
     return Response(html_content, mimetype='text/html')
+
+
+@bp.route('/export-data', methods=['POST'])
+def export_compare_data(pid):
+    """
+    Body: { "run_ids": [1, 2, 3] }
+    Restituisce un JSON contenente i dati completi delle run selezionate.
+    """
+    data = request.get_json()
+    run_ids = data.get('run_ids', [])
+
+    if not run_ids:
+        return jsonify({'error': 'Seleziona almeno una run'}), 400
+
+    exported = []
+    for rid in run_ids:
+        run_dict = export_run_json(rid, include_evaluations=True)
+        if run_dict:
+            exported.append(run_dict)
+
+    if not exported:
+        return jsonify({'error': 'Nessuna run valida trovata'}), 404
+
+    return jsonify(exported)
