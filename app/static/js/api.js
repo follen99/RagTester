@@ -37,6 +37,7 @@ const API = {
   updateItem:     (pid, iid, data) => API.put(`/api/projects/${pid}/dataset/items/${iid}`, data),
   deleteItem:     (pid, iid) => API.delete(`/api/projects/${pid}/dataset/items/${iid}`),
   exportDataset:  (pid) => API.get(`/api/projects/${pid}/dataset/export`),
+  importDataset:  (pid, data) => API.post(`/api/projects/${pid}/dataset/import`, data),
 
   // Documents
   listDocs:       (pid) => API.get(`/api/projects/${pid}/dataset/documents`),

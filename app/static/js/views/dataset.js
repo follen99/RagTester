@@ -49,6 +49,10 @@ async function renderDatasetTab(pid) {
           <div class="btn-row">
             <span id="dataset-count" class="text-muted"></span>
             <button class="btn-secondary btn-sm" onclick="openAddItemModal(${pid})">＋ Add item</button>
+            <label class="btn-secondary btn-sm" style="cursor:pointer; margin-bottom:0">
+              Import JSON
+              <input id="dataset-import-input" type="file" accept=".json" style="display:none" onchange="importDatasetJson(${pid})" />
+            </label>
             <button class="btn-secondary btn-sm" onclick="exportDataset(${pid})">Export JSON</button>
           </div>
         </div>
@@ -423,4 +427,63 @@ async function cancelGeneration(pid, jobKey) {
   } catch (e) {
     toast("Failed to cancel", "error");
   }
+}
+
+async function importDatasetJson(pid) {
+  const input = document.getElementById("dataset-import-input");
+  if (!input.files.length) return;
+  const file = input.files[0];
+  
+  const reader = new FileReader();
+  reader.onload = async (e) => {
+    try {
+      const data = JSON.parse(e.target.result);
+      if (!Array.isArray(data)) {
+        throw new Error("Invalid format: expected a JSON array of objects.");
+      }
+      
+      openModal(`
+        <div class="modal-title">Import Dataset</div>
+        <p>Trovati ${data.length} elementi nel file JSON.</p>
+        <p>Come vuoi procedere con l'importazione?</p>
+        <div class="form-group">
+            <label>
+              <input type="radio" name="import-mode" value="append" checked> Aggiungi agli elementi esistenti
+            </label>
+        </div>
+        <div class="form-group" style="margin-top:10px;">
+            <label>
+              <input type="radio" name="import-mode" value="replace"> Sovrascrivi (eliminerà tutti gli elementi attuali)
+            </label>
+        </div>
+        <div class="btn-row" style="margin-top: 20px;">
+          <button class="btn-primary" id="btn-do-import">Importa</button>
+          <button class="btn-secondary" onclick="closeModal()">Annulla</button>
+        </div>
+      `);
+      
+      document.getElementById("btn-do-import").onclick = async () => {
+         const btn = document.getElementById("btn-do-import");
+         btn.disabled = true;
+         btn.textContent = "Importazione...";
+         const mode = document.querySelector('input[name="import-mode"]:checked').value;
+         
+         try {
+           const res = await API.importDataset(pid, { items: data, mode });
+           toast(`Importati ${res.imported} elementi`, "success");
+           closeModal();
+           await refreshDatasetTable(pid);
+         } catch (err) {
+           toast(err.message, "error");
+           btn.disabled = false;
+           btn.textContent = "Importa";
+         }
+      };
+    } catch(err) {
+      toast("Errore validazione JSON: " + err.message, "error");
+    } finally {
+      input.value = "";
+    }
+  };
+  reader.readAsText(file);
 }
