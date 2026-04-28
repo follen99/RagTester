@@ -139,10 +139,10 @@ async function startGeneration(pid) {
   statusEl.innerHTML = '<span class="spinner"></span> Generating…';
 
   try {
-    const res = await API.generateQs(pid, { 
-      doc_id: docId || undefined, 
-      n_questions: n, 
-      category_name: categoryName 
+    const res = await API.generateQs(pid, {
+      doc_id: docId || undefined,
+      n_questions: n,
+      category_name: categoryName
     });
     const jobKey = res.job_key;
     if (!jobKey) {
@@ -233,7 +233,7 @@ async function refreshDatasetTable(pid) {
 
 function _itemModalHtml(title, item = {}) {
   // Use current categories for the dropdown
-  const catOptions = _categories.map(c => 
+  const catOptions = _categories.map(c =>
     `<option value="${c.name}" ${item.category === c.name ? "selected" : ""}>${c.name}</option>`
   ).join("");
 
@@ -433,7 +433,7 @@ async function importDatasetJson(pid) {
   const input = document.getElementById("dataset-import-input");
   if (!input.files.length) return;
   const file = input.files[0];
-  
+
   const reader = new FileReader();
   reader.onload = async (e) => {
     try {
@@ -441,7 +441,7 @@ async function importDatasetJson(pid) {
       if (!Array.isArray(data)) {
         throw new Error("Invalid format: expected a JSON array of objects.");
       }
-      
+
       openModal(`
         <div class="modal-title">Import Dataset</div>
         <p>Trovati ${data.length} elementi nel file JSON.</p>
@@ -461,25 +461,25 @@ async function importDatasetJson(pid) {
           <button class="btn-secondary" onclick="closeModal()">Annulla</button>
         </div>
       `);
-      
+
       document.getElementById("btn-do-import").onclick = async () => {
-         const btn = document.getElementById("btn-do-import");
-         btn.disabled = true;
-         btn.textContent = "Importazione...";
-         const mode = document.querySelector('input[name="import-mode"]:checked').value;
-         
-         try {
-           const res = await API.importDataset(pid, { items: data, mode });
-           toast(`Importati ${res.imported} elementi`, "success");
-           closeModal();
-           await refreshDatasetTable(pid);
-         } catch (err) {
-           toast(err.message, "error");
-           btn.disabled = false;
-           btn.textContent = "Importa";
-         }
+        const btn = document.getElementById("btn-do-import");
+        btn.disabled = true;
+        btn.textContent = "Importazione...";
+        const mode = document.querySelector('input[name="import-mode"]:checked').value;
+
+        try {
+          const res = await API.importDataset(pid, { items: data, mode });
+          toast(`Importati ${res.imported} elementi`, "success");
+          closeModal();
+          await refreshDatasetTable(pid);
+        } catch (err) {
+          toast(err.message, "error");
+          btn.disabled = false;
+          btn.textContent = "Importa";
+        }
       };
-    } catch(err) {
+    } catch (err) {
       toast("Errore validazione JSON: " + err.message, "error");
     } finally {
       input.value = "";
