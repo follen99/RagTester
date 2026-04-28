@@ -34,6 +34,10 @@ def create_app() -> Flask:
     from .routes.runs import bp as runs_bp
     from .routes.settings import bp as settings_bp
     from .routes.compare import bp as compare_bp
+    from .routes.utils import bp as utils_bp
+
+    # Blueprint per API di utilità (es. test endpoint, health check)
+    app.register_blueprint(utils_bp)
 
     app.register_blueprint(projects_bp)
     app.register_blueprint(dataset_bp)

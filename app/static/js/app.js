@@ -34,8 +34,8 @@ async function openProject(pid) {
 
   const versionsHtml = project.versions?.length
     ? project.versions.map(v =>
-        `<span class="chip" style="cursor:pointer" title="${esc(v.notes || "")}">${esc(v.version)}</span>`
-      ).join(" ")
+      `<span class="chip" style="cursor:pointer" title="${esc(v.notes || "")}">${esc(v.version)}</span>`
+    ).join(" ")
     : "";
 
   view.innerHTML = `
@@ -43,6 +43,9 @@ async function openProject(pid) {
       <div class="project-title-row">
         <span class="project-title">${esc(project.name)}</span>
         <span class="project-endpoint">${esc(project.endpoint)}</span>
+        <button type="button" class="btn-secondary btn-sm"
+                onclick="handleHeaderTest(this, '${esc(project.endpoint)}')"
+                title="Test connessione">Test</button>
         ${versionsHtml}
         <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
           <button class="btn-secondary btn-sm" onclick="closeCurrentProject()" title="Close current project">← Home</button>
@@ -86,7 +89,11 @@ function openEditProjectModal(pid) {
       </div>
       <div class="form-group">
         <label>RAG ENDPOINT</label>
-        <input id="ep-endpoint" class="form-control" value="${esc(p.endpoint)}" />
+        <div style="display: flex; gap: 8px; align-items: center;">
+          <input id="ep-endpoint" class="form-control" value="${esc(p.endpoint)}" style="flex:1" />
+          <button type="button" class="btn-secondary btn-sm" id="ep-test-btn"
+                  onclick="testEditProjectEndpoint()">Test</button>
+        </div>
       </div>
       <div class="form-group">
         <label>DESCRIPTION</label>
@@ -146,4 +153,23 @@ async function confirmDeleteProject(pid) {
   _currentProjectId = null;
   showView("view-welcome");
   await loadProjects();
+}
+
+async function testEditProjectEndpoint() {
+  const input = document.getElementById('ep-endpoint');
+  const endpoint = input ? input.value.trim() : '';
+  const btn = document.getElementById('ep-test-btn');
+  if (!endpoint) {
+    toast('Inserisci un endpoint prima di testare', 'warning');
+    return;
+  }
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '...';
+  }
+  await testEndpoint(endpoint);
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = 'Test';
+  }
 }

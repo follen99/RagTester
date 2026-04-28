@@ -108,10 +108,10 @@ async function refreshRunsList(pid) {
     </thead>
     <tbody>
       ${runs.map(r => {
-        const avgScore = r.evaluated_count > 0 ? "—" : "—";
-        const askBtnText = r.success_count > 0 ? "Re-Ask" : "Ask";
-        const evalBtnText = r.evaluated_count > 0 ? "Re-Evaluate" : "Evaluate";
-        return `<tr>
+    const avgScore = r.evaluated_count > 0 ? "—" : "—";
+    const askBtnText = r.success_count > 0 ? "Re-Ask" : "Ask";
+    const evalBtnText = r.evaluated_count > 0 ? "Re-Evaluate" : "Evaluate";
+    return `<tr>
           <td><b>${esc(r.name)}</b></td>
           <td class="text-mono" style="font-size:11px">${esc(r.rag_model || "—")}</td>
           <td class="text-mono">${r.success_count || 0}/${r.total_items || 0}</td>
@@ -128,7 +128,7 @@ async function refreshRunsList(pid) {
             </div>
           </td>
         </tr>`;
-      }).join("")}
+  }).join("")}
     </tbody>
   </table>`;
 }
@@ -184,12 +184,19 @@ async function submitNewRun(pid) {
 }
 
 async function executeRun(pid, rid, overrideMode = null) {
+  const runData = await API.getRun(pid, rid);
+  const run = runData.run;
+
+  // Test connessione prima di eseguire
+  if (!(await testEndpoint(run.endpoint))) {
+    toast('❌ Connessione al RAG fallita. Verifica l\'endpoint e riprova.', 'error');
+    return;
+  }
+
   // Se non specifichiamo il mode, controlliamo lo stato della run prima
   if (!overrideMode) {
-    const runData = await API.getRun(pid, rid);
-    const run = runData.run;
-    const hasResults = runData.results.some(r => _isSelectedResult(r) && r.status !== "pending");
-    
+    const hasResults = runData.results.some(r => r.status !== "pending" && _isSelectedResult(r));
+
     if (hasResults && run.status !== 'running') {
       openModal(`
         <div class="modal-title">Ask RAG: Vuoi riprendere, aggiungere o sovrascrivere?</div>
@@ -337,7 +344,7 @@ async function cancelJob(rid, type) {
   try {
     await fetch(endpoint, { method: 'POST' });
     toast("Stopping...", "info");
-  } catch(e) {}
+  } catch (e) { }
 }
 
 // ── Run detail ────────────────────────────────────────────────────────────────
@@ -355,7 +362,7 @@ async function openRunDetail(pid, rid) {
   const hasEvals = results.some(r => r.answer_correctness != null);
   const isRunning = run.status === "running";
   const isComplete = run.status === "completed";
-  
+
   const askBtnText = selectedResults.some(r => r.status !== "pending") ? "Re-Ask" : "Ask";
   const evalBtnText = evalState.evaluatedAnswered.length > 0 ? "Re-Evaluate" : "Evaluate";
 
@@ -506,7 +513,7 @@ function _renderResultsTable(pid, rid, results, hasEvals, allSelected) {
 
 function _renderResultDetail(r, hasEvals) {
   const contexts = Array.isArray(r.retrieved_contexts) ? r.retrieved_contexts : [];
-  
+
   const getBarColor = (val) => {
     if (val <= 40) return 'var(--red)';
     if (val <= 75) return 'var(--yellow)';

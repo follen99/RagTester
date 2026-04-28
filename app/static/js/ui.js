@@ -74,3 +74,33 @@ function poll(fn, intervalMs = 1500) {
   tick();
   return { stop: () => { stopped = true; } };
 }
+
+// ── RAG Endpoint Testing ──────────────────────────────────────────────────────
+/**
+ * Testa la connettività a un endpoint RAG.
+ * @param {string} endpoint - URL dell'endpoint da testare
+ */
+async function testEndpoint(endpoint) {
+  if (!endpoint) {
+    toast('Endpoint non specificato', 'warning');
+    return false;
+  }
+  try {
+    const res = await fetch('/api/utils/test-rag', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ endpoint })
+    });
+    const data = await res.json();
+    if (data.ok) {
+      toast(`✅ Connesso (${data.latency_ms} ms)`, 'success');
+      return true;
+    } else {
+      toast(`❌ ${data.error || 'Connessione fallita'}`, 'error');
+      return false;
+    }
+  } catch (e) {
+    toast('❌ Errore di rete', 'error');
+    return false;
+  }
+}
