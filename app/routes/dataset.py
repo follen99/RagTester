@@ -53,6 +53,39 @@ def create_item(project_id: int):
     return jsonify({"id": cur.lastrowid}), 201
 
 
+@bp.post("/import")
+def import_dataset(project_id: int):
+    data = request.json
+    items = data.get("items", [])
+    mode = data.get("mode", "append")
+
+    if not isinstance(items, list):
+        return jsonify({"error": "items must be a list"}), 400
+
+    with get_db() as conn:
+        if mode == "replace":
+            conn.execute("DELETE FROM golden_items WHERE project_id = ?", (project_id,))
+
+        for item in items:
+            query = (item.get("query") or "").strip()
+            expected = (item.get("expected_answer") or "").strip()
+            if not query or not expected:
+                continue
+
+            conn.execute(
+                """INSERT INTO golden_items (project_id, query, expected_answer, source_file, category)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (
+                    project_id,
+                    query,
+                    expected,
+                    item.get("source_file", ""),
+                    item.get("category", "standard"),
+                ),
+            )
+    return jsonify({"imported": len(items), "ok": True})
+
+
 @bp.put("/items/<int:item_id>")
 def update_item(project_id: int, item_id: int):
     data = request.json

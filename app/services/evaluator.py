@@ -105,7 +105,7 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None) 
         pending = conn.execute(
             """SELECT rr.* FROM run_results rr
                LEFT JOIN evaluations e ON e.result_id = rr.id
-               WHERE rr.run_id = ? AND rr.status = 'success' AND e.id IS NULL""",
+               WHERE rr.run_id = ? AND rr.is_selected = 1 AND rr.status = 'success' AND e.id IS NULL""",
             (run_id,),
         ).fetchall()
 

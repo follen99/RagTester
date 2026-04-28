@@ -103,7 +103,8 @@ async def run_tests_for_run(run_id: int, progress_callback=None) -> None:
 
         # Load pending results
         pending = conn.execute(
-            "SELECT * FROM run_results WHERE run_id = ? AND status = 'pending'",
+            """SELECT * FROM run_results
+               WHERE run_id = ? AND status = 'pending' AND is_selected = 1""",
             (run_id,),
         ).fetchall()
 

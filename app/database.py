@@ -31,6 +31,19 @@ def get_db():
 def init_db() -> None:
     with get_db() as conn:
         conn.executescript(SCHEMA_SQL)
+        _run_post_init_migrations(conn)
+
+
+def _run_post_init_migrations(conn: sqlite3.Connection) -> None:
+    """Apply additive migrations needed by older local DBs."""
+    cols = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(run_results)").fetchall()
+    }
+    if "is_selected" not in cols:
+        conn.execute(
+            "ALTER TABLE run_results ADD COLUMN is_selected INTEGER NOT NULL DEFAULT 1"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -93,6 +106,7 @@ CREATE TABLE IF NOT EXISTS run_results (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id              INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
     golden_item_id      INTEGER REFERENCES golden_items(id) ON DELETE SET NULL,
+    is_selected         INTEGER NOT NULL DEFAULT 1,
     category            TEXT NOT NULL DEFAULT 'standard',
     query               TEXT NOT NULL,
     expected_answer     TEXT NOT NULL,
