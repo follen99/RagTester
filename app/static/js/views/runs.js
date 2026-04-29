@@ -686,15 +686,15 @@ function _renderBodyForFormat(raw, fmt) {
 }
 
 /* ── Master answer field renderer — now with switcher ── */
-function _renderAnswerField(raw, fieldId) {
+function _renderAnswerField(raw, fieldId, showFormatSwitcher = true) {
   if (!raw) return `<span class="text-muted">—</span>`;
 
   const autoFmt = _detectFormat(raw);
-  const activeFmt = _fieldFormatOverride.get(fieldId) || autoFmt;
+  const activeFmt = showFormatSwitcher ? (_fieldFormatOverride.get(fieldId) || autoFmt) : 'raw';
   const encoded = btoa(unescape(encodeURIComponent(raw)));
 
   return `
-    ${_formatSwitcher(fieldId, activeFmt)}
+    ${showFormatSwitcher ? _formatSwitcher(fieldId, activeFmt) : ''}
     <div class="fmt-body" id="fmt-body-${fieldId}" data-raw="${encoded}">
       ${_renderBodyForFormat(raw, activeFmt)}
     </div>
@@ -853,7 +853,7 @@ function _renderResultDetail(r, hasEvals) {
             ${r.expected_answer ? _copyBtn(r.expected_answer) : ''}
           </div>
           <div class="detail-answer-box detail-answer-expected">
-            ${_renderAnswerField(r.expected_answer, 'exp-' + r.id)}
+            ${_renderAnswerField(r.expected_answer, 'exp-' + r.id, false)}
           </div>
         </div>
         <div class="detail-answer-col">
