@@ -745,3 +745,293 @@ select.form-control { cursor: pointer; }
   border: none;
   border-radius: var(--radius);
 }
+
+
+/* stili di runs.js */
+/* ============================================================
+   runs.js – CSS additions
+   Incolla questi stili nel tuo stylesheet principale
+   (o in un file separato che importi nella pagina)
+   ============================================================ */
+
+/* ── Responsive table wrapper ── */
+.results-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Adatta la query column alla larghezza disponibile */
+.results-table .col-query {
+  max-width: 0;           /* trick: si estende riempiendo lo spazio */
+  width: 99%;
+}
+
+.results-table .query-truncate {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+/* Su schermi stretti nascondi colonne secondarie */
+@media (max-width: 768px) {
+  .col-hide-sm { display: none; }
+
+  .results-table .query-truncate {
+    max-width: 180px;
+  }
+}
+
+@media (min-width: 769px) and (max-width: 1100px) {
+  .results-table .query-truncate {
+    max-width: 300px;
+  }
+}
+
+@media (min-width: 1101px) {
+  .results-table .query-truncate {
+    max-width: 420px;
+  }
+}
+
+/* ── Bar zero fix ── */
+.bar-row-zero .bar-fill {
+  background: var(--red) !important;
+  min-width: 3px;
+}
+
+.bar-val-zero {
+  color: var(--red) !important;
+  font-weight: 700;
+}
+
+/* ── Result row expanded ── */
+.result-row-expanded {
+  padding: 16px 20px;
+  background: var(--bg-2, #f8f9fa);
+  border-top: 1px solid var(--border);
+}
+
+/* ── Detail sections ── */
+.detail-section {
+  margin-bottom: 14px;
+}
+
+.detail-section-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-3, #888);
+  margin-bottom: 6px;
+}
+
+.detail-label-hint {
+  font-weight: 400;
+  font-size: 9px;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--text-3, #aaa);
+}
+
+.detail-label-expected { color: var(--green, #22c55e); }
+.detail-label-generated { color: var(--blue, #3b82f6); }
+
+/* Full query text */
+.detail-query-text {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-1);
+  background: var(--bg-1, #fff);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  word-break: break-word;
+}
+
+/* Answers side-by-side grid */
+.detail-answers-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+
+@media (max-width: 820px) {
+  .detail-answers-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.detail-answer-box {
+  font-size: 13px;
+  line-height: 1.55;
+  border-radius: 6px;
+  padding: 10px 12px;
+  word-break: break-word;
+  min-height: 60px;
+  border: 1px solid var(--border);
+}
+
+.detail-answer-expected {
+  background: color-mix(in srgb, var(--green, #22c55e) 6%, var(--bg-1, #fff));
+  border-color: color-mix(in srgb, var(--green, #22c55e) 25%, var(--border));
+  white-space: pre-wrap;
+}
+
+.detail-answer-generated {
+  background: color-mix(in srgb, var(--blue, #3b82f6) 5%, var(--bg-1, #fff));
+  border-color: color-mix(in srgb, var(--blue, #3b82f6) 20%, var(--border));
+}
+
+/* Fallback per browser che non supportano color-mix */
+@supports not (color: color-mix(in srgb, red 50%, blue)) {
+  .detail-answer-expected {
+    background: var(--bg-1, #fff);
+    border-color: var(--green, #22c55e);
+  }
+  .detail-answer-generated {
+    background: var(--bg-1, #fff);
+    border-color: var(--blue, #3b82f6);
+  }
+}
+
+/* Plain text answer */
+.answer-plain {
+  white-space: pre-wrap;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-1);
+}
+
+/* Contexts row */
+.detail-contexts-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+.detail-contexts-count {
+  font-size: 13px;
+  font-weight: 700;
+  font-family: var(--mono);
+  background: var(--bg-1, #fff);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 7px;
+}
+
+/* ── JSON viewer ── */
+.json-viewer {
+  font-family: var(--mono, monospace);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.json-obj {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.json-obj-nested {
+  border-left: 2px solid var(--border);
+  padding-left: 10px;
+  margin-left: 2px;
+}
+
+.json-field {
+  display: grid;
+  grid-template-columns: minmax(80px, auto) 1fr;
+  gap: 6px 10px;
+  align-items: start;
+  padding: 3px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+}
+
+.json-field:last-child {
+  border-bottom: none;
+}
+
+@supports not (color: color-mix(in srgb, red 50%, blue)) {
+  .json-field {
+    border-bottom-color: var(--border);
+  }
+}
+
+.json-key {
+  font-weight: 700;
+  color: var(--blue, #3b82f6);
+  white-space: nowrap;
+  padding-top: 1px;
+}
+
+.json-field-val {
+  color: var(--text-1);
+  word-break: break-word;
+}
+
+/* Arrays */
+.json-array {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-left: 2px solid var(--border);
+  padding-left: 10px;
+  margin-left: 2px;
+}
+
+.json-array-item {
+  display: grid;
+  grid-template-columns: 32px 1fr;
+  gap: 6px;
+  align-items: start;
+}
+
+.json-idx {
+  color: var(--text-3, #aaa);
+  font-size: 10px;
+  padding-top: 2px;
+  text-align: right;
+}
+
+.json-array-val {
+  color: var(--text-1);
+  word-break: break-word;
+}
+
+/* Primitives */
+.json-str {
+  color: var(--green, #22c55e);
+}
+
+.json-str-block {
+  display: block;
+  white-space: pre-wrap;
+}
+
+.json-num {
+  color: var(--orange, #f97316);
+}
+
+.json-bool {
+  color: var(--yellow, #eab308);
+  font-weight: 700;
+}
+
+.json-null {
+  color: var(--text-3, #aaa);
+  font-style: italic;
+}
+
+.json-empty {
+  color: var(--text-3, #aaa);
+}
