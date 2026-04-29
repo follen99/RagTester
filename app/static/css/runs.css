@@ -281,11 +281,11 @@
 }
 /* ============================================================
    runs.js – CSS additions v2
-   Aggiunge: copy button, format badges, XML/CSV/MD viewers,
-   JSON card-list per array di oggetti
+   Aggiunge: copy button, format switcher tabs, micro-copy,
+   XML/CSV/MD viewers, JSON card-list per array di oggetti
    ============================================================ */
 
-/* ── Copy button ── */
+/* ── Main copy button (header-level) ── */
 .copy-btn {
   display: inline-flex;
   align-items: center;
@@ -310,25 +310,64 @@
   border-color: var(--text-3, #aaa);
 }
 
-.copy-btn-success {
+.copy-btn-success,
+.copy-btn-micro.copy-btn-success {
   background: color-mix(in srgb, var(--green, #22c55e) 15%, var(--bg-1, #fff)) !important;
   color: var(--green, #22c55e) !important;
   border-color: var(--green, #22c55e) !important;
 }
+
 @supports not (color: color-mix(in srgb, red 50%, blue)) {
-  .copy-btn-success {
-    background: var(--bg-1, #fff) !important;
-    color: var(--green, #22c55e) !important;
-  }
+  .copy-btn-success { background: var(--bg-1, #fff) !important; color: var(--green, #22c55e) !important; }
 }
 
-/* ── Field header (label row with copy btn) ── */
+/* ── Micro copy button (inline, icon-only) ── */
+.copy-btn-micro {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 3px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-3, #bbb);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s, background 0.12s, color 0.12s, border-color 0.12s;
+  vertical-align: middle;
+  flex-shrink: 0;
+  margin-right: 2px;
+}
+
+/* Show micro-copy on hover of parent json-str-wrap */
+.json-str-wrap:hover .copy-btn-micro,
+.json-field-val:hover .copy-btn-micro {
+  opacity: 1;
+}
+
+.copy-btn-micro:hover {
+  background: var(--bg-2, #f0f0f0);
+  color: var(--text-1);
+  border-color: var(--border);
+  opacity: 1;
+}
+
+.json-str-wrap {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  max-width: 100%;
+}
+
+/* ── Field header (label + copy btn row) ── */
 .detail-field-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
 }
 
 .detail-field-header .detail-section-label {
@@ -337,61 +376,63 @@
   min-width: 0;
 }
 
-/* ── Format badge ── */
-.format-badge {
-  display: inline-block;
-  font-size: 9px;
-  font-weight: 700;
-  font-family: var(--mono, monospace);
-  letter-spacing: 0.05em;
-  padding: 1px 5px;
-  border-radius: 3px;
-  vertical-align: middle;
-  margin-left: 4px;
+/* ── Format switcher tabs ── */
+.fmt-switcher {
+  display: flex;
+  gap: 2px;
+  margin-bottom: 6px;
+  flex-wrap: wrap;
 }
 
-.badge-json { background: color-mix(in srgb, var(--orange, #f97316) 15%, transparent); color: var(--orange, #f97316); }
-.badge-xml  { background: color-mix(in srgb, var(--blue, #3b82f6) 15%, transparent);   color: var(--blue, #3b82f6); }
-.badge-csv  { background: color-mix(in srgb, var(--green, #22c55e) 15%, transparent);  color: var(--green, #22c55e); }
-.badge-md   { background: color-mix(in srgb, var(--text-3, #888) 20%, transparent);    color: var(--text-2, #666); }
-.badge-text { background: var(--bg-3, #e8e8e8); color: var(--text-3, #999); }
+.fmt-tab {
+  font-size: 10px;
+  font-family: var(--mono, monospace);
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-1, #fff);
+  color: var(--text-3, #999);
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+  white-space: nowrap;
+}
+
+.fmt-tab:hover {
+  background: var(--bg-2, #f0f0f0);
+  color: var(--text-1);
+  border-color: var(--text-3, #aaa);
+}
+
+.fmt-tab-active {
+  background: var(--text-1, #111) !important;
+  color: var(--bg-1, #fff) !important;
+  border-color: var(--text-1, #111) !important;
+}
+
+/* ── Format error message ── */
+.fmt-error {
+  font-size: 11px;
+  color: var(--red, #ef4444);
+  font-family: var(--mono, monospace);
+  margin-bottom: 6px;
+  padding: 4px 8px;
+  background: color-mix(in srgb, var(--red, #ef4444) 8%, transparent);
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--red, #ef4444) 25%, transparent);
+}
 
 @supports not (color: color-mix(in srgb, red 50%, blue)) {
-  .badge-json { background: transparent; border: 1px solid var(--orange, #f97316); }
-  .badge-xml  { background: transparent; border: 1px solid var(--blue, #3b82f6); }
-  .badge-csv  { background: transparent; border: 1px solid var(--green, #22c55e); }
-  .badge-md   { background: transparent; border: 1px solid var(--text-3, #aaa); }
+  .fmt-error { background: transparent; border-color: var(--red, #ef4444); }
 }
 
-/* ── JSON card-list (array of objects) ── */
-.json-card-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.json-card {
-  position: relative;
-  background: var(--bg-1, #fff);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 8px 10px 8px 36px;
-}
-
-.json-card-idx {
-  position: absolute;
-  left: 8px;
-  top: 9px;
-  font-size: 9px;
-  font-family: var(--mono, monospace);
-  color: var(--text-3, #aaa);
-  font-weight: 700;
+/* ── fmt-body wrapper ── */
+.fmt-body {
+  min-height: 20px;
 }
 
 /* ── XML viewer ── */
-.xml-viewer {
-  overflow-x: auto;
-}
+.xml-viewer { overflow-x: auto; }
 
 .xml-pre {
   margin: 0;
@@ -441,16 +482,10 @@
 }
 
 /* ── Markdown-lite viewer ── */
-.md-viewer {
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--text-1);
-}
-
+.md-viewer { font-size: 13px; line-height: 1.6; color: var(--text-1); }
 .md-h2 { font-size: 15px; font-weight: 700; margin: 8px 0 4px; }
 .md-h3 { font-size: 14px; font-weight: 700; margin: 6px 0 3px; }
 .md-h4 { font-size: 13px; font-weight: 700; margin: 4px 0 2px; }
-
 .md-code {
   font-family: var(--mono, monospace);
   font-size: 11px;
@@ -467,9 +502,33 @@
   white-space: pre-wrap;
   word-break: break-word;
   color: var(--text-1);
+  line-height: 1.6;
+}
+
+/* ── JSON card-list (array of objects) ── */
+.json-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.json-card {
+  position: relative;
+  background: var(--bg-1, #fff);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px 8px 36px;
+}
+
+.json-card-idx {
+  position: absolute;
+  left: 8px;
+  top: 9px;
+  font-size: 9px;
+  font-family: var(--mono, monospace);
+  color: var(--text-3, #aaa);
+  font-weight: 700;
 }
 
 /* ── Score bar: zero highlight ── */
-.bar-row-zero .bar-track {
-  border-color: var(--red) !important;
-}
+.bar-row-zero .bar-track { border-color: var(--red) !important; }

@@ -530,17 +530,21 @@ function _renderResultsTable(pid, rid, results, hasEvals, allSelected) {
 
 // ── Result detail (expanded row) ──────────────────────────────────────────────
 
+/* ── Per-field format override state: Map<fieldId, formatKey> ── */
+const _fieldFormatOverride = new Map();
+
 /* ── Copy to clipboard helper ── */
 function copyToClipboard(text, btnEl) {
   navigator.clipboard.writeText(text).then(() => {
     const orig = btnEl.innerHTML;
-    btnEl.innerHTML = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"/></svg> Copiato`;
+    btnEl.innerHTML = `<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"/></svg>`;
     btnEl.classList.add('copy-btn-success');
     setTimeout(() => { btnEl.innerHTML = orig; btnEl.classList.remove('copy-btn-success'); }, 1600);
   }).catch(() => toast('Copia non riuscita', 'error'));
 }
 
-function _copyBtn(rawText, uniqueId) {
+/* ── Main copy button (header-level, shows icon + label) ── */
+function _copyBtn(rawText) {
   const encoded = btoa(unescape(encodeURIComponent(rawText)));
   return `<button class="copy-btn" title="Copia testo raw"
     onclick="copyToClipboard(decodeURIComponent(escape(atob('${encoded}'))), this)">
@@ -550,9 +554,20 @@ function _copyBtn(rawText, uniqueId) {
   </button>`;
 }
 
+/* ── Inline micro copy button (for individual JSON values) ── */
+function _microCopyBtn(rawText) {
+  const encoded = btoa(unescape(encodeURIComponent(rawText)));
+  return `<button class="copy-btn-micro" title="Copia"
+    onclick="event.stopPropagation();copyToClipboard(decodeURIComponent(escape(atob('${encoded}'))), this)">
+    <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+      <rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+    </svg>
+  </button>`;
+}
+
 /* ── Format detection ── */
 function _detectFormat(str) {
-  if (!str) return 'empty';
+  if (!str) return 'raw';
   const t = str.trim();
 
   // Strict JSON
@@ -561,9 +576,9 @@ function _detectFormat(str) {
   }
 
   // Python-style dict/list (single quotes)
-  if (t.startsWith("{'") || t.startsWith("{'") || t.startsWith("['")) {
+  if (t.startsWith("{'") || t.startsWith("['")) {
     const j = t.replace(/'/g, '"').replace(/\bTrue\b/g, 'true').replace(/\bFalse\b/g, 'false').replace(/\bNone\b/g, 'null');
-    try { JSON.parse(j); return 'python_dict'; } catch (_) { }
+    try { JSON.parse(j); return 'json'; } catch (_) { }
   }
 
   // XML / HTML
@@ -579,7 +594,7 @@ function _detectFormat(str) {
   // Markdown-lite
   if (/^#{1,3} /m.test(t) || /\*\*.+\*\*/m.test(t)) return 'markdown';
 
-  return 'text';
+  return 'raw';
 }
 
 function _pyDictToJson(str) {
@@ -591,30 +606,113 @@ function _pyDictToJson(str) {
   try { return JSON.parse(j); } catch (_) { return null; }
 }
 
-/* ── Format badge ── */
-function _formatBadge(fmt) {
-  const map = {
-    json: ['JSON', 'badge-json'],
-    python_dict: ['JSON', 'badge-json'],
-    xml: ['XML', 'badge-xml'],
-    csv: ['CSV', 'badge-csv'],
-    markdown: ['MD', 'badge-md'],
-    text: ['TEXT', 'badge-text'],
-  };
-  if (fmt === 'empty' || !map[fmt]) return '';
-  const [label, cls] = map[fmt];
-  return `<span class="format-badge ${cls}">${label}</span>`;
+/* ── All available view modes ── */
+const _VIEW_MODES = [
+  { key: 'raw', label: 'Raw' },
+  { key: 'json', label: 'JSON' },
+  { key: 'xml', label: 'XML' },
+  { key: 'csv', label: 'CSV' },
+  { key: 'markdown', label: 'MD' },
+];
+
+/* ── Format switcher tabs ── */
+function _formatSwitcher(fieldId, activeFmt) {
+  return `<div class="fmt-switcher" id="fmt-switcher-${fieldId}">
+    ${_VIEW_MODES.map(m => `
+      <button
+        class="fmt-tab ${activeFmt === m.key ? 'fmt-tab-active' : ''}"
+        onclick="_switchFieldFormat('${fieldId}', '${m.key}')"
+        title="Visualizza come ${m.label}"
+      >${m.label}</button>
+    `).join('')}
+  </div>`;
 }
 
-/* ── JSON renderer ── */
+/* ── Switch handler: updates override map and re-renders the field body ── */
+function _switchFieldFormat(fieldId, newFmt) {
+  _fieldFormatOverride.set(fieldId, newFmt);
+
+  // Update tab active states
+  const switcher = document.getElementById(`fmt-switcher-${fieldId}`);
+  if (switcher) {
+    switcher.querySelectorAll('.fmt-tab').forEach(btn => {
+      btn.classList.toggle('fmt-tab-active', btn.textContent.trim().toLowerCase() === newFmt || btn.textContent.trim() === newFmt);
+    });
+    // Re-match by onclick attribute to be safe
+    switcher.querySelectorAll('.fmt-tab').forEach(btn => {
+      const match = btn.getAttribute('onclick').includes(`'${newFmt}'`);
+      btn.classList.toggle('fmt-tab-active', match);
+    });
+  }
+
+  // Re-render just the body div
+  const bodyEl = document.getElementById(`fmt-body-${fieldId}`);
+  if (bodyEl) {
+    const raw = decodeURIComponent(escape(atob(bodyEl.dataset.raw || '')));
+    bodyEl.innerHTML = _renderBodyForFormat(raw, newFmt);
+  }
+}
+
+/* ── Renders the content area for a given format ── */
+function _renderBodyForFormat(raw, fmt) {
+  if (!raw) return `<span class="text-muted">—</span>`;
+
+  if (fmt === 'json') {
+    // Try strict JSON first, then python dict
+    let parsed = null;
+    try { parsed = JSON.parse(raw); } catch (_) { }
+    if (parsed === null) parsed = _pyDictToJson(raw);
+    if (parsed !== null) {
+      return `<div class="json-viewer">${_renderJsonValue(parsed, 0)}</div>`;
+    }
+    return `<div class="fmt-error">⚠ Non è JSON valido</div><pre class="answer-pre">${esc(raw)}</pre>`;
+  }
+
+  if (fmt === 'xml') {
+    return _renderXml(raw);
+  }
+
+  if (fmt === 'csv') {
+    const result = _renderCsv(raw);
+    return result || `<div class="fmt-error">⚠ Non sembra CSV valido</div><pre class="answer-pre">${esc(raw)}</pre>`;
+  }
+
+  if (fmt === 'markdown') {
+    return _renderMarkdownLite(raw);
+  }
+
+  // 'raw' or fallback
+  return `<pre class="answer-pre">${esc(raw)}</pre>`;
+}
+
+/* ── Master answer field renderer — now with switcher ── */
+function _renderAnswerField(raw, fieldId) {
+  if (!raw) return `<span class="text-muted">—</span>`;
+
+  const autoFmt = _detectFormat(raw);
+  const activeFmt = _fieldFormatOverride.get(fieldId) || autoFmt;
+  const encoded = btoa(unescape(encodeURIComponent(raw)));
+
+  return `
+    ${_formatSwitcher(fieldId, activeFmt)}
+    <div class="fmt-body" id="fmt-body-${fieldId}" data-raw="${encoded}">
+      ${_renderBodyForFormat(raw, activeFmt)}
+    </div>
+  `;
+}
+
+/* ── JSON renderer (with inline micro-copy on string values) ── */
 function _renderJsonValue(val, depth) {
   depth = depth || 0;
   if (val === null) return `<span class="json-null">null</span>`;
   if (typeof val === 'boolean') return `<span class="json-bool">${val}</span>`;
   if (typeof val === 'number') return `<span class="json-num">${val}</span>`;
   if (typeof val === 'string') {
-    if (val.length > 80) return `<span class="json-str json-str-block">${esc(val)}</span>`;
-    return `<span class="json-str">"${esc(val)}"</span>`;
+    const copyIcon = val.length > 0 ? _microCopyBtn(val) : '';
+    if (val.length > 60) {
+      return `<span class="json-str-wrap">${copyIcon}<span class="json-str json-str-block">${esc(val)}</span></span>`;
+    }
+    return `<span class="json-str-wrap">${copyIcon}<span class="json-str">"${esc(val)}"</span></span>`;
   }
   if (Array.isArray(val)) {
     if (val.length === 0) return `<span class="json-empty">[]</span>`;
@@ -668,14 +766,14 @@ function _renderXml(str) {
     if (doc.querySelector('parsererror')) throw new Error();
     return `<div class="xml-viewer"><pre class="xml-pre">${_syntaxHighlightXml(str.trim())}</pre></div>`;
   } catch (_) {
-    return `<pre class="answer-pre">${esc(str)}</pre>`;
+    return `<div class="fmt-error">⚠ Non è XML valido</div><pre class="answer-pre">${esc(str)}</pre>`;
   }
 }
 
 /* ── CSV renderer ── */
 function _renderCsv(str) {
   const lines = str.trim().split('\n').filter(l => l.trim());
-  if (lines.length < 2) return `<pre class="answer-pre">${esc(str)}</pre>`;
+  if (lines.length < 2) return null;
   const headers = lines[0].split(',').map(h => h.trim().replace(/^"|"$/g, ''));
   const rows = lines.slice(1).map(l => l.split(',').map(c => c.trim().replace(/^"|"$/g, '')));
   return `<div class="csv-viewer">
@@ -699,40 +797,13 @@ function _renderMarkdownLite(str) {
   return `<div class="md-viewer">${html}</div>`;
 }
 
-/* ── Master answer field renderer ── */
-function _renderAnswerField(raw, fieldId) {
-  if (!raw) return `<span class="text-muted">—</span>`;
-  const fmt = _detectFormat(raw);
-
-  let body = '';
-  if (fmt === 'json') {
-    try { body = `<div class="json-viewer">${_renderJsonValue(JSON.parse(raw), 0)}</div>`; }
-    catch (_) { body = `<div class="answer-plain">${esc(raw)}</div>`; }
-  } else if (fmt === 'python_dict') {
-    const parsed = _pyDictToJson(raw);
-    body = parsed
-      ? `<div class="json-viewer">${_renderJsonValue(parsed, 0)}</div>`
-      : `<div class="answer-plain">${esc(raw)}</div>`;
-  } else if (fmt === 'xml') {
-    body = _renderXml(raw);
-  } else if (fmt === 'csv') {
-    body = _renderCsv(raw);
-  } else if (fmt === 'markdown') {
-    body = _renderMarkdownLite(raw);
-  } else {
-    body = `<div class="answer-plain">${esc(raw)}</div>`;
-  }
-
-  return body;
-}
-
 
 
 function _renderResultDetail(r, hasEvals) {
   const contexts = Array.isArray(r.retrieved_contexts) ? r.retrieved_contexts : [];
 
   const getBarColor = (val) => {
-    if (val === 0) return 'var(--red)';        // FIX: zero is explicitly red
+    if (val === 0) return 'var(--red)';
     if (val <= 40) return 'var(--red)';
     if (val <= 75) return 'var(--yellow)';
     return 'var(--green)';
@@ -742,7 +813,6 @@ function _renderResultDetail(r, hasEvals) {
     if (val == null) return "";
     const pct = Math.max(0, Math.min(100, val));
     const color = getBarColor(pct);
-    // FIX: zero-value bars get a minimum visible width + red color
     const fillStyle = pct === 0
       ? `width:3px; background:${color}`
       : `width:${pct}%; background:${color}`;
@@ -750,16 +820,11 @@ function _renderResultDetail(r, hasEvals) {
     return `
       <div class="bar-row ${isZero ? 'bar-row-zero' : ''}">
         <div class="bar-label">${label}</div>
-        <div class="bar-track">
-          <div class="bar-fill" style="${fillStyle}"></div>
-        </div>
+        <div class="bar-track"><div class="bar-fill" style="${fillStyle}"></div></div>
         <div class="bar-val ${isZero ? 'bar-val-zero' : ''}">${Math.round(pct)}</div>
       </div>
     `;
   };
-
-  const expFmt = _detectFormat(r.expected_answer);
-  const genFmt = _detectFormat(r.generated_answer);
 
   return `
     <div class="result-row-expanded">
@@ -771,9 +836,9 @@ function _renderResultDetail(r, hasEvals) {
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
             Query
           </div>
-          ${_copyBtn(r.query || '', 'q-' + r.id)}
+          ${r.query ? _copyBtn(r.query) : ''}
         </div>
-        <div class="detail-query-text">${esc(r.query)}</div>
+        <div class="detail-query-text">${esc(r.query || '')}</div>
       </div>
 
       <!-- Expected vs Generated -->
@@ -784,9 +849,8 @@ function _renderResultDetail(r, hasEvals) {
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
               Expected Answer
               <span class="detail-label-hint">(golden dataset)</span>
-              ${_formatBadge(expFmt)}
             </div>
-            ${r.expected_answer ? _copyBtn(r.expected_answer, 'exp-' + r.id) : ''}
+            ${r.expected_answer ? _copyBtn(r.expected_answer) : ''}
           </div>
           <div class="detail-answer-box detail-answer-expected">
             ${_renderAnswerField(r.expected_answer, 'exp-' + r.id)}
@@ -798,9 +862,8 @@ function _renderResultDetail(r, hasEvals) {
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
               Generated Answer
               <span class="detail-label-hint">(RAG output)</span>
-              ${_formatBadge(genFmt)}
             </div>
-            ${r.generated_answer ? _copyBtn(r.generated_answer, 'gen-' + r.id) : ''}
+            ${r.generated_answer ? _copyBtn(r.generated_answer) : ''}
           </div>
           <div class="detail-answer-box detail-answer-generated">
             ${_renderAnswerField(r.generated_answer, 'gen-' + r.id)}
