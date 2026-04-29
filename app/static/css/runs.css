@@ -405,9 +405,9 @@
 }
 
 .fmt-tab-active {
-  background: var(--text-1, #111) !important;
+  background: var(--blue, #3b82f6) !important;
   color: var(--bg-1, #fff) !important;
-  border-color: var(--text-1, #111) !important;
+  border-color: var(--blue, #3b82f6) !important;
 }
 
 /* ── Format error message ── */
