@@ -38,9 +38,29 @@ Scoring range: integer 0-100 for each metric.
 - faithfulness: whether the answer is grounded in the provided contexts (no hallucinations).
 - answer_relevance: directness and pertinence of the answer to the user query.
 
+{context_note}
+
 Return ONLY this JSON object, no text before or after:
 {{"answer_correctness": 0, "context_relevance": 0, "faithfulness": 0, "answer_relevance": 0}}
 """
+
+
+def _contexts_have_text(contexts: list) -> bool:
+    if not contexts:
+        return False
+        
+    # Chiavi comuni per il testo in vari standard (incluso Langchain, OpenAI, etc.)
+    text_keys = {"text", "content", "page_content", "document", "snippet"}
+    
+    for ctx in contexts:
+        if isinstance(ctx, str) and ctx.strip():
+            return True
+        if isinstance(ctx, dict):
+            for key in text_keys:
+                val = ctx.get(key)
+                if isinstance(val, str) and val.strip():
+                    return True
+    return False
 
 
 def _extract_json(text: str) -> dict | None:
@@ -67,11 +87,25 @@ def _evaluate_single(item: dict, settings: dict[str, str]) -> dict | None:
             contexts = [contexts]
     contexts_text = "\n".join(str(c) for c in contexts) if contexts else "No contexts retrieved"
 
+    if not _contexts_have_text(contexts):
+        context_note = (
+            "IMPORTANT: The retrieved contexts contain only metadata (titles, URLs, scores) "
+            "without the actual document text. Therefore, it is IMPOSSIBLE to reliably assess "
+            "faithfulness and context relevance. For this evaluation ONLY, set:\n"
+            "- context_relevance = 0\n"
+            "- faithfulness = 0\n"
+            "These two scores will be 0 by default for all runs where full texts are not exposed, "
+            "ensuring consistent comparisons."
+        )
+    else:
+        context_note = ""
+
     prompt = _EVAL_PROMPT.format(
         query=item.get("query", ""),
         expected_answer=item.get("expected_answer", ""),
         generated_answer=item.get("generated_answer", ""),
         contexts=contexts_text,
+        context_note=context_note,
     )
 
     temperature = float(settings.get("eval_temperature", "0.2"))
