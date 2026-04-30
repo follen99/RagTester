@@ -18,6 +18,14 @@ async function renderCompareTab(pid) {
                 onclick="exportCompareData(${pid})">
           Export Data
         </button>
+        <button class="btn btn-secondary" id="compare-pdf-btn"
+                onclick="downloadComparePdf()" disabled>
+          Scarica PDF
+        </button>
+        <button class="btn btn-secondary" id="compare-html-btn"
+                onclick="downloadCompareHtml()" disabled>
+          Scarica HTML
+        </button>
       </div>
       <div class="compare-report-area" id="compare-report-area">
         <div class="compare-placeholder">
@@ -70,6 +78,12 @@ async function generateCompareReport(pid) {
   btn.disabled = true;
   btn.textContent = 'Generazione...';
 
+  const pdfBtn = document.getElementById('compare-pdf-btn');
+  if (pdfBtn) pdfBtn.disabled = true;
+
+  const htmlBtn = document.getElementById('compare-html-btn');
+  if (htmlBtn) htmlBtn.disabled = true;
+
   try {
     const res = await fetch(`/api/projects/${pid}/compare/report`, {
       method: 'POST',
@@ -87,9 +101,11 @@ async function generateCompareReport(pid) {
     const html = await res.text();
 
     // iframe con allow-scripts: obbligatorio per Chart.js CDN. Vedere Nota 4.
+    // allow-modals: obbligatorio per usare window.print() all'interno dell'iframe
     const iframe = document.createElement('iframe');
+    iframe.id = 'compare-report-iframe';
     iframe.className = 'compare-iframe';
-    iframe.sandbox = 'allow-scripts allow-same-origin';
+    iframe.sandbox = 'allow-scripts allow-same-origin allow-modals';
     area.innerHTML = '';
     area.appendChild(iframe);
 
@@ -100,11 +116,13 @@ async function generateCompareReport(pid) {
     // Chart.js è sincrono ma i canvas vengono disegnati dopo onload.
     // Delay 600ms necessario per auto-resize corretto. Vedere Nota 5.
     iframe.addEventListener('load', () => {
+      if (pdfBtn) pdfBtn.disabled = false;
+      if (htmlBtn) htmlBtn.disabled = false;
       setTimeout(() => {
         try {
           const h = iframe.contentDocument.body.scrollHeight;
           if (h > 100) iframe.style.height = h + 'px';
-        } catch (e) {}
+        } catch (e) { }
       }, 600);
     });
 
@@ -156,5 +174,33 @@ async function exportCompareData(pid) {
   } finally {
     exportBtn.disabled = false;
     exportBtn.textContent = originalText;
+  }
+}
+
+function downloadComparePdf() {
+  const iframe = document.getElementById('compare-report-iframe');
+  if (iframe && iframe.contentWindow) {
+    iframe.contentWindow.focus();
+    iframe.contentWindow.print();
+  } else {
+    toast('Genera prima il report per scaricare il PDF', 'warning');
+  }
+}
+
+function downloadCompareHtml() {
+  const iframe = document.getElementById('compare-report-iframe');
+  if (iframe && iframe.contentDocument) {
+    const htmlContent = "<!DOCTYPE html>\n" + iframe.contentDocument.documentElement.outerHTML;
+    const blob = new Blob([htmlContent], { type: 'text/html' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `rag_compare_report_${Date.now()}.html`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  } else {
+    toast("Genera prima il report per scaricare l'HTML", 'warning');
   }
 }

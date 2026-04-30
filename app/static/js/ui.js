@@ -85,9 +85,9 @@ async function testEndpoint(endpoint) {
     toast('Endpoint non specificato', 'warning');
     return false;
   }
-  
+
   toast('Test della connessione in corso...', 'info', 3000);
-  
+
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       const res = await fetch('/api/utils/test-rag', {
@@ -111,7 +111,7 @@ async function testEndpoint(endpoint) {
         return false;
       }
     }
-    
+
     if (attempt === 1) {
       toast('Connessione al RAG lenta o fallita, ritento...', 'warning', 3000);
       await new Promise(r => setTimeout(r, 1000));
