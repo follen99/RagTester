@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 
 import httpx
 
+import ast
+
 from ..database import get_db
 
 logger = logging.getLogger(__name__)
@@ -130,6 +132,31 @@ def _parse_retrieval_scores(contexts: list[str]) -> list[float]:
                 pass
     return scores
 
+def _extract_answer_and_sources(answer_text: str):
+    """
+    Tenta di parsare un testo che ha la forma di una dict Python con chiavi
+    'answer' e 'sources'. Se riesce, restituisce (answer_pulita, lista_sources, lista_score).
+    Altrimenti restituisce (answer_originale, [], []).
+    """
+    # Verifica rapida che inizi con '{' e contenga 'sources'
+    if not (answer_text.startswith("{") and "'sources':" in answer_text):
+        return answer_text, [], []
+
+    try:
+        parsed = ast.literal_eval(answer_text)
+        if isinstance(parsed, dict):
+            real_answer = parsed.get("answer", answer_text)
+            sources = parsed.get("sources", [])
+            # Estrai score se i sources sono liste di dict con 'score'
+            scores = [
+                s["score"] for s in sources
+                if isinstance(s, dict) and "score" in s
+            ]
+            return real_answer, sources, scores
+    except (ValueError, SyntaxError):
+        pass
+    return answer_text, [], []
+
 
 async def run_tests_for_run(run_id: int, progress_callback=None) -> None:
     """
@@ -168,6 +195,14 @@ async def run_tests_for_run(run_id: int, progress_callback=None) -> None:
     for i, row in enumerate(pending):
         answer, contexts, latency = await _query_rag(endpoint, row["query"])
         scores = _parse_retrieval_scores(contexts)
+
+        # Se contexts è vuoto ma la risposta potrebbe contenere i sources nidificati
+        if not contexts:
+            answer, contexts_from_text, scores_from_text = _extract_answer_and_sources(answer)
+            if contexts_from_text:
+                contexts = contexts_from_text
+                scores = scores_from_text  # sovrascrivi gli score con quelli estratti
+        
         token_count = len(answer.split())
         status = "error" if answer.startswith("ERROR") else "success"
 
