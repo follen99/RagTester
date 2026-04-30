@@ -184,7 +184,11 @@ def run_short_label(run: dict) -> str:
 
 def aggregate_run(run: dict) -> dict:
     """Compute per-run aggregated stats."""
-    results = [r for r in run.get("results", []) if r.get("status") == "success"]
+    # Only consider results that have a successful status AND have been evaluated
+    results = [
+        r for r in run.get("results", []) 
+        if r.get("status") == "success" and r.get("evaluation") is not None and len(r.get("evaluation", {})) > 0
+    ]
     if not results:
         return {}
 

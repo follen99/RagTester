@@ -351,6 +351,75 @@ def select_unprocessed(project_id: int, run_id: int):
     return jsonify({"ok": True, "updated": updated})
 
 
+@bp.delete("/<int:run_id>/results/<int:result_id>")
+def delete_result(project_id: int, run_id: int, result_id: int):
+    with get_db() as conn:
+        run = conn.execute(
+            "SELECT id FROM runs WHERE id = ? AND project_id = ?",
+            (run_id, project_id),
+        ).fetchone()
+        if not run:
+            return jsonify({"error": "Run not found"}), 404
+
+        conn.execute("DELETE FROM evaluations WHERE result_id = ?", (result_id,))
+        cur = conn.execute(
+            "DELETE FROM run_results WHERE id = ? AND run_id = ?",
+            (result_id, run_id),
+        )
+        
+        if cur.rowcount == 0:
+            return jsonify({"error": "Result not found"}), 404
+            
+    return jsonify({"ok": True})
+
+
+@bp.delete("/<int:run_id>/results/<int:result_id>/answer")
+def clear_generated_answer(project_id: int, run_id: int, result_id: int):
+    with get_db() as conn:
+        run = conn.execute(
+            "SELECT id FROM runs WHERE id = ? AND project_id = ?",
+            (run_id, project_id),
+        ).fetchone()
+        if not run:
+            return jsonify({"error": "Run not found"}), 404
+
+        conn.execute("DELETE FROM evaluations WHERE result_id = ?", (result_id,))
+        cur = conn.execute(
+            """UPDATE run_results 
+               SET status = 'pending', 
+                   generated_answer = NULL, 
+                   retrieved_contexts = NULL, 
+                   retrieval_scores = NULL, 
+                   latency_sec = NULL, 
+                   error_msg = NULL
+               WHERE id = ? AND run_id = ?""",
+            (result_id, run_id),
+        )
+        
+        if cur.rowcount == 0:
+            return jsonify({"error": "Result not found"}), 404
+
+    return jsonify({"ok": True})
+
+
+@bp.delete("/<int:run_id>/results/<int:result_id>/evaluation")
+def clear_evaluation(project_id: int, run_id: int, result_id: int):
+    with get_db() as conn:
+        run = conn.execute(
+            "SELECT id FROM runs WHERE id = ? AND project_id = ?",
+            (run_id, project_id),
+        ).fetchone()
+        if not run:
+            return jsonify({"error": "Run not found"}), 404
+
+        cur = conn.execute("DELETE FROM evaluations WHERE result_id = ?", (result_id,))
+        
+        if cur.rowcount == 0:
+            return jsonify({"error": "Evaluation not found or already deleted"}), 404
+
+    return jsonify({"ok": True})
+
+
 @bp.post("/<int:run_id>/questions/sync")
 def sync_run_questions(project_id: int, run_id: int):
     """Sync run questions with current project golden dataset."""
@@ -420,11 +489,10 @@ def get_run_summary(project_id: int, run_id: int):
     with get_db() as conn:
         stats = conn.execute(
             """SELECT 
-                SUM(CASE WHEN status='success' THEN 1 ELSE 0 END) as total_count,
+                COUNT(*) as total_count,
                 SUM(CASE WHEN status='success' THEN 1 ELSE 0 END) as success_count,
                 SUM(CASE WHEN status='error' THEN 1 ELSE 0 END) as error_count,
-                SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) as pending_count,
-                AVG(CASE WHEN status='success' THEN latency_sec END) as avg_latency
+                SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) as pending_count
                FROM run_results WHERE run_id = ?""",
             (run_id,)
         ).fetchone()
@@ -435,7 +503,8 @@ def get_run_summary(project_id: int, run_id: int):
                 AVG(answer_correctness) as avg_correctness,
                 AVG(context_relevance) as avg_relevance,
                 AVG(faithfulness) as avg_faithfulness,
-                AVG(answer_relevance) as avg_answer_relevance
+                AVG(answer_relevance) as avg_answer_relevance,
+                AVG(latency_sec) as avg_latency
                FROM evaluations e
                JOIN run_results rr ON e.result_id = rr.id
                WHERE rr.run_id = ? AND rr.status = 'success'""",
@@ -455,7 +524,8 @@ def delete_run(project_id: int, run_id: int):
     return jsonify({"ok": True})
 
 
-@bp.get("/<int:run_id>/results/export")
+@bp.get("/<int:run_id>/export-data")
 def export_run(project_id: int, run_id: int):
-    data = export_run_json(run_id)
+    with_eval = request.args.get('with_eval', type=int, default=0)
+    data = export_run_json(run_id, include_evaluations=bool(with_eval))
     return jsonify(data)

@@ -188,6 +188,7 @@ async function executeRun(pid, rid, overrideMode = null) {
   const run = runData.run;
 
   // Test connessione prima di eseguire
+  toast('Inizio test di connessione...', 'info');
   if (!(await testEndpoint(run.endpoint))) {
     toast('❌ Connessione al RAG fallita. Verifica l\'endpoint e riprova.', 'error');
     return;
@@ -232,6 +233,7 @@ async function executeRun(pid, rid, overrideMode = null) {
 
 async function startEvaluation(pid, rid, overrideMode = null) {
   if (!overrideMode) {
+    toast('Avvio valutazione in corso...', 'info');
     const runData = await API.getRun(pid, rid);
     const evalState = _getSelectedEvalState(runData.results);
 
@@ -381,8 +383,8 @@ async function openRunDetail(pid, rid) {
           ${!isRunning ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${rid})">▶ ${askBtnText}</button>` : ""}
           ${isComplete ? `<button class="btn-secondary btn-sm" onclick="startEvaluation(${pid}, ${rid})">▶ ${evalBtnText}</button>` : ""}
           <button class="btn-secondary btn-sm" onclick="refreshRunQuestions(${pid}, ${rid})">Refresh Questions</button>
-          <button class="btn-secondary btn-sm" id="export-btn-${rid}" onclick="exportRunData(${pid}, ${rid}, false)">Export</button>
-          ${hasEvals ? `<button class="btn-secondary btn-sm" id="export-eval-btn-${rid}" onclick="exportRunData(${pid}, ${rid}, true)">Export+Eval</button>` : ""}
+          <button class="btn-secondary btn-sm" id="export-btn-${rid}" onclick="exportRunData(${pid}, ${rid}, false)">Export Q&A</button>
+          ${hasEvals ? `<button class="btn-secondary btn-sm" id="export-eval-btn-${rid}" onclick="exportRunData(${pid}, ${rid}, true)">Export evaluation</button>` : ""}
         </div>
       </div>
 
@@ -518,7 +520,7 @@ function _renderResultsTable(pid, rid, results, hasEvals, allSelected) {
             </tr>
             <tr id="detail-${r.id}" style="display:none">
               <td colspan="7" style="padding:0">
-                ${_renderResultDetail(r, hasEvals)}
+                ${_renderResultDetail(pid, rid, r, hasEvals)}
               </td>
             </tr>
           `).join("")}
@@ -799,7 +801,7 @@ function _renderMarkdownLite(str) {
 
 
 
-function _renderResultDetail(r, hasEvals) {
+function _renderResultDetail(pid, rid, r, hasEvals) {
   const contexts = Array.isArray(r.retrieved_contexts) ? r.retrieved_contexts : [];
 
   const getBarColor = (val) => {
@@ -904,6 +906,14 @@ function _renderResultDetail(r, hasEvals) {
           </div>
         </div>
       ` : ""}
+
+      <!-- Action buttons -->
+      <div class="detail-section btn-row" style="margin-top: 16px; border-top: 1px solid var(--border-2); padding-top: 12px; display: flex; gap: 8px;">
+        <button class="btn-danger btn-sm" onclick="clearResultEvaluation(${pid}, ${rid}, ${r.id})">Rimuovi Valutazione</button>
+        <button class="btn-danger btn-sm" onclick="clearResultGeneratedAnswer(${pid}, ${rid}, ${r.id})">Cancella Risposta (+ Valutazione)</button>
+        <button class="btn-danger btn-sm" onclick="removeResultFromRun(${pid}, ${rid}, ${r.id})">Rimuovi Domanda dalla Run</button>
+      </div>
+
     </div>
   `;
 }
@@ -1061,4 +1071,64 @@ async function keepOrphanRunQuestions(pid, rid, added, orphanCount) {
   toast(`Sync completata: +${added || 0}; mantenute ${orphanCount || 0} domande solo nella run`, "info");
   await refreshRunsList(pid);
   await openRunDetail(pid, rid);
+}
+
+// ── Clear / Delete Actions ──────────────────────────────────────────────────
+
+async function clearResultEvaluation(pid, rid, resultId) {
+  if (!confirm("Sei sicuro di voler rimuovere la valutazione per questa domanda?")) return;
+  try {
+    const res = await fetch(`/api/projects/${pid}/runs/${rid}/results/${resultId}/evaluation`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" }
+    });
+    if (!res.ok) {
+      const data = await res.json();
+      toast(data.error || "Errore nella rimozione della valutazione", "error");
+      return;
+    }
+    toast("Valutazione rimossa", "success");
+    await openRunDetail(pid, rid);
+  } catch (e) {
+    toast("Errore di rete", "error");
+  }
+}
+
+async function clearResultGeneratedAnswer(pid, rid, resultId) {
+  if (!confirm("Sei sicuro di voler rimuovere la risposta generata? ATTENZIONE: Questo eliminerà anche la relativa valutazione per questa domanda.")) return;
+  try {
+    const res = await fetch(`/api/projects/${pid}/runs/${rid}/results/${resultId}/answer`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" }
+    });
+    if (!res.ok) {
+      const data = await res.json();
+      toast(data.error || "Errore nella rimozione della risposta generata", "error");
+      return;
+    }
+    toast("Risposta e valutazione rimosse", "success");
+    await openRunDetail(pid, rid);
+  } catch (e) {
+    toast("Errore di rete", "error");
+  }
+}
+
+async function removeResultFromRun(pid, rid, resultId) {
+  if (!confirm("Sei sicuro di voler rimuovere questa domanda dalla list della run? (Verrà eliminata per sempre da questa esecuzione).")) return;
+  try {
+    const res = await fetch(`/api/projects/${pid}/runs/${rid}/results/${resultId}`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" }
+    });
+    if (!res.ok) {
+      const data = await res.json();
+      toast(data.error || "Errore nella rimozione della query", "error");
+      return;
+    }
+    toast("Domanda rimossa dalla run", "success");
+    await refreshRunsList(pid);
+    await openRunDetail(pid, rid);
+  } catch (e) {
+    toast("Errore di rete", "error");
+  }
 }
