@@ -871,14 +871,19 @@ function _renderResultDetail(r, hasEvals) {
         </div>
       </div>
 
-      <!-- Retrieved contexts count -->
-      <div class="detail-section detail-contexts-row">
-        <div class="detail-section-label">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-          Retrieved Contexts
+      <!-- Retrieved contexts count & list -->
+      <div class="detail-section">
+        <div class="detail-field-header" style="cursor: pointer; user-select: none;" onclick="const content = this.nextElementSibling; const icon = this.querySelector('.toggle-icon'); if(content.style.display === 'none') { content.style.display = 'block'; icon.style.transform = 'rotate(180deg)'; } else { content.style.display = 'none'; icon.style.transform = 'rotate(0deg)'; }">
+          <div class="detail-section-label" style="display: flex; align-items: center; width: 100%;">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="margin-right: 6px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+            Retrieved Contexts (${contexts.length})
+            <div style="flex-grow: 1;"></div>
+            <svg class="toggle-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="transition: transform 0.2s;"><polyline points="6 9 12 15 18 9"/></svg>
+          </div>
         </div>
-        <span class="detail-contexts-count">${contexts.length}</span>
-        <span class="text-muted" style="font-size:11px; font-style:italic">Per i dettagli dei contesti e raw data, usa l'Export JSON</span>
+        <div style="display: none; margin-top: 8px;">
+          ${contexts.length ? _renderJsonValue(contexts, 0) : '<div class="text-muted" style="padding:6px 0">No contexts retrieved</div>'}
+        </div>
       </div>
 
       <!-- Eval bars -->
