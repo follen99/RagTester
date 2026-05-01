@@ -44,6 +44,10 @@ def _run_post_init_migrations(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE run_results ADD COLUMN is_selected INTEGER NOT NULL DEFAULT 1"
         )
+    if "raw_response" not in cols:
+        conn.execute(
+            "ALTER TABLE run_results ADD COLUMN raw_response TEXT"
+        )
 
     # New migration: add hardware_info column to runs table
     run_cols = {
@@ -120,6 +124,7 @@ CREATE TABLE IF NOT EXISTS run_results (
     query               TEXT NOT NULL,
     expected_answer     TEXT NOT NULL,
     generated_answer    TEXT,
+    raw_response        TEXT,
     retrieved_contexts  TEXT,
     latency_sec         REAL,
     status              TEXT NOT NULL DEFAULT 'pending',

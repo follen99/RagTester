@@ -117,6 +117,13 @@ def export_run_json(run_id: int, include_evaluations: bool = False) -> dict:
                 retrieval_scores = json.loads(retrieval_scores)
             except Exception:
                 retrieval_scores = []
+        
+        raw_response = r.get("raw_response")
+        if isinstance(raw_response, str) and raw_response:
+            try:
+                raw_response = json.loads(raw_response)
+            except Exception:
+                pass
 
         item = {
             "id": i,
@@ -124,6 +131,7 @@ def export_run_json(run_id: int, include_evaluations: bool = False) -> dict:
             "query": r.get("query", ""),
             "expected_answer": r.get("expected_answer", ""),
             "generated_answer": r.get("generated_answer", ""),
+            "raw_response": raw_response or "",
             "retrieved_contexts": retrieved_contexts or [],
             "latency_sec": r.get("latency_sec", 0.0),
             "status": r.get("status", "pending"),

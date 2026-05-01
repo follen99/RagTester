@@ -66,10 +66,10 @@ def _get_hardware_info() -> dict:
     return {k: v for k, v in info.items() if v is not None}  # remove None keys
 
 
-async def _query_rag(endpoint: str, query: str, timeout: int = 60) -> tuple[str, list[str], float]:
+async def _query_rag(endpoint: str, query: str, timeout: int = 60) -> tuple[str, list[str], float, str]:
     """
     Query RAG endpoint. Tries OpenAI-compatible format first, then custom.
-    Returns (answer, contexts, latency_sec).
+    Returns (answer, contexts, latency_sec, raw_response_json_string).
     """
     endpoint = endpoint.rstrip("/")
     start = time.monotonic()
@@ -89,7 +89,7 @@ async def _query_rag(endpoint: str, query: str, timeout: int = 60) -> tuple[str,
                 answer = data["choices"][0]["message"]["content"]
                 # Extract contexts from metadata if present
                 contexts = _extract_contexts_openai(data)
-                return answer, contexts, time.monotonic() - start
+                return answer, contexts, time.monotonic() - start, json.dumps(data, ensure_ascii=False)
         except Exception:
             pass
 
@@ -101,9 +101,9 @@ async def _query_rag(endpoint: str, query: str, timeout: int = 60) -> tuple[str,
             data = resp.json()
             answer = data.get("response") or data.get("message") or str(data)
             contexts = data.get("contexts") or data.get("retrieved_contexts") or []
-            return answer, contexts, time.monotonic() - start
+            return answer, contexts, time.monotonic() - start, json.dumps(data, ensure_ascii=False)
         except Exception as exc:
-            return f"ERROR: {exc}", [], time.monotonic() - start
+            return f"ERROR: {exc}", [], time.monotonic() - start, json.dumps({"error": str(exc)}, ensure_ascii=False)
 
 
 def _extract_contexts_openai(data: dict) -> list[str]:
@@ -193,7 +193,7 @@ async def run_tests_for_run(run_id: int, progress_callback=None) -> None:
 
     total = len(pending)
     for i, row in enumerate(pending):
-        answer, contexts, latency = await _query_rag(endpoint, row["query"])
+        answer, contexts, latency, raw_response = await _query_rag(endpoint, row["query"])
         scores = _parse_retrieval_scores(contexts)
 
         # Se contexts è vuoto ma la risposta potrebbe contenere i sources nidificati
@@ -209,10 +209,10 @@ async def run_tests_for_run(run_id: int, progress_callback=None) -> None:
         with get_db() as conn:
             conn.execute(
                 """UPDATE run_results SET
-                    generated_answer = ?, retrieved_contexts = ?, latency_sec = ?,
+                    generated_answer = ?, raw_response = ?, retrieved_contexts = ?, latency_sec = ?,
                     status = ?, n_retrieved = ?, retrieval_scores = ?, output_token_count = ?
                 WHERE id = ?""",
-                (answer, json.dumps(contexts, ensure_ascii=False), latency, status,
+                (answer, raw_response, json.dumps(contexts, ensure_ascii=False), latency, status,
                  len(contexts), json.dumps(scores), token_count, row["id"])
             )
 

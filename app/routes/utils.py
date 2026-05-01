@@ -15,7 +15,7 @@ def test_rag_endpoint():
     try:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
-        answer, _, latency = loop.run_until_complete(
+        answer, _, latency, _ = loop.run_until_complete(
             _query_rag(endpoint, "ping", timeout=8)
         )
         loop.close()

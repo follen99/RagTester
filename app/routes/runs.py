@@ -110,7 +110,7 @@ def execute_run(project_id: int, run_id: int):
         if mode == "overwrite":
             # Elimina le valutazioni esistenti e resetta lo stato dei risultati
             conn.execute("DELETE FROM evaluations WHERE result_id IN (SELECT id FROM run_results WHERE run_id = ?)", (run_id,))
-            conn.execute("""UPDATE run_results SET status = 'pending', generated_answer = NULL, 
+            conn.execute("""UPDATE run_results SET status = 'pending', generated_answer = NULL, raw_response = NULL,
                             retrieved_contexts = NULL, latency_sec = NULL, retrieval_scores = NULL WHERE run_id = ?""", (run_id,))
             conn.execute("UPDATE runs SET status = 'pending' WHERE id = ?", (run_id,))
         elif mode == "append":
@@ -281,11 +281,20 @@ def get_run(project_id: int, run_id: int):
                 return []
         return val or []
 
+    def _parse_raw_response(val):
+        if isinstance(val, str):
+            try:
+                return json.loads(val)
+            except Exception:
+                return val
+        return val
+
     items = []
     for r in results:
         it = dict(r)
         it["retrieved_contexts"] = _parse_json_field(it.get("retrieved_contexts"))
         it["retrieval_scores"] = _parse_json_field(it.get("retrieval_scores"))
+        it["raw_response"] = _parse_raw_response(it.get("raw_response"))
         items.append(it)
 
     return jsonify({"run": dict(run), "results": items})
@@ -388,10 +397,10 @@ def clear_generated_answer(project_id: int, run_id: int, result_id: int):
             """UPDATE run_results 
                SET status = 'pending', 
                    generated_answer = NULL, 
+                   raw_response = NULL, 
                    retrieved_contexts = NULL, 
                    retrieval_scores = NULL, 
-                   latency_sec = NULL, 
-                   error_msg = NULL
+                   latency_sec = NULL
                WHERE id = ? AND run_id = ?""",
             (result_id, run_id),
         )

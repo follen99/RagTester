@@ -658,6 +658,7 @@ function _switchFieldFormat(fieldId, newFmt) {
 /* ── Renders the content area for a given format ── */
 function _renderBodyForFormat(raw, fmt) {
   if (!raw) return `<span class="text-muted">—</span>`;
+  raw = raw.trim(); // ← rimuove leading/trailing whitespace e newline nascosti
 
   if (fmt === 'json') {
     // Try strict JSON first, then python dict
@@ -690,6 +691,7 @@ function _renderBodyForFormat(raw, fmt) {
 /* ── Master answer field renderer — now with switcher ── */
 function _renderAnswerField(raw, fieldId, showFormatSwitcher = true) {
   if (!raw) return `<span class="text-muted">—</span>`;
+  raw = raw.trim(); // ← pulisce il testo prima di qualsiasi elaborazione
 
   const autoFmt = _detectFormat(raw);
   const activeFmt = showFormatSwitcher ? (_fieldFormatOverride.get(fieldId) || autoFmt) : 'raw';
@@ -859,17 +861,32 @@ function _renderResultDetail(pid, rid, r, hasEvals) {
           </div>
         </div>
         <div class="detail-answer-col">
-          <div class="detail-field-header">
-            <div class="detail-section-label detail-label-generated">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-              Generated Answer
-              <span class="detail-label-hint">(RAG output)</span>
+          <div class="detail-field-header" style="justify-content: space-between; display: flex; width: 100%;">
+            <div style="display:flex; align-items:center; gap: 8px;">
+              <div class="detail-section-label detail-label-generated" style="margin-bottom:0;">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                Generated Answer
+                <span class="detail-label-hint">(RAG output)</span>
+              </div>
             </div>
-            ${r.generated_answer ? _copyBtn(r.generated_answer) : ''}
+            <div style="display:flex; gap: 8px; align-items:center;">
+                ${r.raw_response ? `<button class="copy-btn" onclick="const el = document.getElementById('raw-res-${r.id}'); el.style.display = el.style.display === 'none' ? 'block' : 'none';">RAW Response</button>` : ''}
+                ${r.generated_answer ? _copyBtn(r.generated_answer) : ''}
+            </div>
           </div>
           <div class="detail-answer-box detail-answer-generated">
             ${_renderAnswerField(r.generated_answer, 'gen-' + r.id)}
           </div>
+          ${r.raw_response ? `
+          <div id="raw-res-${r.id}" style="display: none; margin-top: 12px; border-radius: 8px; overflow: hidden;">
+            <div class="detail-answer-box" style="background: color-mix(in srgb, var(--purple, #8b5cf6) 8%, var(--bg-1, #fff)); border-color: color-mix(in srgb, var(--purple, #8b5cf6) 25%, var(--border)); padding: 0;">
+              <div style="padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: right;">
+                ${_copyBtn(typeof r.raw_response === 'object' ? JSON.stringify(r.raw_response, null, 2) : String(r.raw_response))}
+              </div>
+              <pre class="answer-pre" style="margin: 0; padding: 10px 12px; white-space: pre-wrap; font-family: monospace; background: transparent;">${esc(typeof r.raw_response === 'object' ? JSON.stringify(r.raw_response, null, 2) : String(r.raw_response))}</pre>
+            </div>
+          </div>
+          ` : ''}
         </div>
       </div>
 
