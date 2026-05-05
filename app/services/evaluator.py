@@ -45,22 +45,33 @@ Return ONLY this JSON object, no text before or after:
 """
 
 
+def _extract_context_texts(value: object, text_keys: set[str]) -> list[str]:
+    texts: list[str] = []
+    if isinstance(value, str):
+        if value.strip():
+            texts.append(value)
+        return texts
+    if isinstance(value, dict):
+        for key, val in value.items():
+            if key in text_keys and isinstance(val, str) and val.strip():
+                texts.append(val)
+            else:
+                texts.extend(_extract_context_texts(val, text_keys))
+        return texts
+    if isinstance(value, list):
+        for item in value:
+            texts.extend(_extract_context_texts(item, text_keys))
+        return texts
+    return texts
+
+
 def _contexts_have_text(contexts: list) -> bool:
     if not contexts:
         return False
-        
+
     # Chiavi comuni per il testo in vari standard (incluso Langchain, OpenAI, etc.)
     text_keys = {"text", "content", "page_content", "document", "snippet"}
-    
-    for ctx in contexts:
-        if isinstance(ctx, str) and ctx.strip():
-            return True
-        if isinstance(ctx, dict):
-            for key in text_keys:
-                val = ctx.get(key)
-                if isinstance(val, str) and val.strip():
-                    return True
-    return False
+    return bool(_extract_context_texts(contexts, text_keys))
 
 
 def _extract_json(text: str) -> dict | None:
@@ -78,6 +89,15 @@ def _extract_json(text: str) -> dict | None:
     return None
 
 
+def _coerce_score(value: object) -> int:
+    try:
+        if value is None:
+            return 0
+        return int(float(value))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _evaluate_single(item: dict, settings: dict[str, str]) -> dict | None:
     contexts = item.get("retrieved_contexts") or []
     if isinstance(contexts, str):
@@ -85,7 +105,12 @@ def _evaluate_single(item: dict, settings: dict[str, str]) -> dict | None:
             contexts = json.loads(contexts)
         except Exception:
             contexts = [contexts]
-    contexts_text = "\n".join(str(c) for c in contexts) if contexts else "No contexts retrieved"
+    text_keys = {"text", "content", "page_content", "document", "snippet"}
+    extracted_texts = _extract_context_texts(contexts, text_keys)
+    if extracted_texts:
+        contexts_text = "\n\n".join(extracted_texts)
+    else:
+        contexts_text = "\n".join(str(c) for c in contexts) if contexts else "No contexts retrieved"
 
     if not _contexts_have_text(contexts):
         context_note = (
@@ -94,7 +119,9 @@ def _evaluate_single(item: dict, settings: dict[str, str]) -> dict | None:
             "faithfulness and context relevance. For this evaluation ONLY, set:\n"
             "- context_relevance = 0\n"
             "- faithfulness = 0\n"
-            "These two scores will be 0 by default for all runs where full texts are not exposed, "
+            "Still evaluate answer_correctness and answer_relevance normally by comparing "
+            "EXPECTED ANSWER and GENERATED ANSWER.\n"
+            "These two scores will be 0 by default for runs where full texts are not exposed, "
             "ensuring consistent comparisons."
         )
     else:
@@ -111,23 +138,31 @@ def _evaluate_single(item: dict, settings: dict[str, str]) -> dict | None:
     temperature = float(settings.get("eval_temperature", "0.2"))
     client = get_llm_client(settings, role="evaluator")
 
-    try:
-        raw = client.generate(prompt, temperature=temperature)
-        parsed = _extract_json(raw)
-        if not parsed:
-            logger.warning("Could not parse evaluation JSON: %s", raw[:200])
-            return None
+    last_error: Exception | None = None
+    for attempt in range(1, 4):
+        try:
+            raw = client.generate(prompt, temperature=temperature)
+            parsed = _extract_json(raw)
+            if not parsed:
+                logger.warning("Could not parse evaluation JSON (attempt %d): %s", attempt, raw[:200])
+                last_error = None
+            else:
+                result = {
+                    "answer_correctness": max(0, min(100, _coerce_score(parsed.get("answer_correctness", 0)))),
+                    "context_relevance":  max(0, min(100, _coerce_score(parsed.get("context_relevance", 0)))),
+                    "faithfulness":       max(0, min(100, _coerce_score(parsed.get("faithfulness", 0)))),
+                    "answer_relevance":   max(0, min(100, _coerce_score(parsed.get("answer_relevance", 0)))),
+                }
+                return result
+        except Exception as exc:
+            last_error = exc
 
-        result = {
-            "answer_correctness": max(0, min(100, int(parsed.get("answer_correctness", 0)))),
-            "context_relevance":  max(0, min(100, int(parsed.get("context_relevance", 0)))),
-            "faithfulness":       max(0, min(100, int(parsed.get("faithfulness", 0)))),
-            "answer_relevance":   max(0, min(100, int(parsed.get("answer_relevance", 0)))),
-        }
-        return result
-    except Exception as exc:
-        logger.error("Evaluation error: %s", exc)
-        return None
+        if attempt < 3:
+            time.sleep(0.3)
+
+    if last_error is not None:
+        logger.error("Evaluation error after retries: %s", last_error)
+    return None
 
 
 def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None) -> None:
