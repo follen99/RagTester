@@ -8,7 +8,7 @@ import json
 import logging
 import re
 
-from .llm_client import get_llm_client
+from .llm_client import get_llm_client, generate_with_limits
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +95,7 @@ def generate_questions_from_document(
     )
 
     try:
-        raw = client.generate(prompt, temperature=0.7)
+        raw = generate_with_limits(client, settings, prompt, 0.7)
         items = _extract_json_array(raw)
     except Exception as exc:
         logger.error("LLM call failed during question generation: %s", exc)

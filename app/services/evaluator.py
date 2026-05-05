@@ -11,7 +11,7 @@ import re
 import time
 
 from ..database import get_db
-from .llm_client import get_llm_client
+from .llm_client import get_llm_client, generate_with_limits
 
 logger = logging.getLogger(__name__)
 
@@ -141,7 +141,7 @@ def _evaluate_single(item: dict, settings: dict[str, str]) -> dict | None:
     last_error: Exception | None = None
     for attempt in range(1, 4):
         try:
-            raw = client.generate(prompt, temperature=temperature)
+            raw = generate_with_limits(client, settings, prompt, temperature)
             parsed = _extract_json(raw)
             if not parsed:
                 logger.warning("Could not parse evaluation JSON (attempt %d): %s", attempt, raw[:200])

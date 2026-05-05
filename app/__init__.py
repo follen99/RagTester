@@ -69,6 +69,9 @@ def _seed_settings_from_env() -> None:
         "GOOGLE_API_KEY": "google_api_key",
         "GOOGLE_MODEL": "google_model",
         "LLM_PROVIDER": "llm_provider",
+        "LLM_TPM": "llm_tpm",
+        "LLM_RPM": "llm_rpm",
+        "LLM_RPD": "llm_rpd",
     }
     with get_db() as conn:
         rows = conn.execute("SELECT key, value FROM settings").fetchall()

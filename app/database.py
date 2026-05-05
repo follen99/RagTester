@@ -161,7 +161,12 @@ INSERT OR IGNORE INTO settings (key, value) VALUES
     ('evaluator_model',     ''),
     ('default_top_k',       '8'),
     ('eval_temperature',    '0.2'),
-    ('eval_top_p',          '0.95');
+    ('eval_top_p',          '0.95'),
+    ('llm_tpm',             '0'),
+    ('llm_rpm',             '0'),
+    ('llm_rpd',             '0'),
+    ('llm_rate_preset',     'none'),
+    ('llm_rate_presets',    '[{"name":"gemini 3.1 flash lite","tpm":250000,"rpm":15,"rpd":500},{"name":"gemma 4 31B","tpm":0,"rpm":15,"rpd":1500},{"name":"gemma 3 27B","tpm":15000,"rpm":30,"rpd":14400}]');
 
 CREATE TABLE IF NOT EXISTS question_categories (
     name            TEXT PRIMARY KEY,
