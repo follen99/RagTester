@@ -164,6 +164,106 @@ function openNewRunModal(pid) {
   setTimeout(() => document.getElementById("nr-name")?.focus(), 50);
 }
 
+async function showQuestionSelectionModal(pid, options = {}) {
+  const {
+    title = "Select Questions",
+    preSelectedIds = new Set(),
+    onConfirm,
+    showAutoSync = false,
+    onAutoSync = null,
+    goldenQuestions = null,
+  } = options;
+
+  try {
+    const questions = Array.isArray(goldenQuestions)
+      ? goldenQuestions
+      : await API.listGoldenQuestions(pid);
+
+    const normalizedPreselected = new Set(
+      Array.from(preSelectedIds || []).map(id => Number(id)).filter(id => Number.isFinite(id))
+    );
+
+    const content = `
+      <div class="modal-title">${esc(title)}</div>
+      <div class="form-group" style="max-height: 60vh; overflow-y: auto;">
+        <input type="text" id="question-filter" class="form-control" placeholder="Filtra domande..." />
+        <div style="margin: 8px 0;">
+          <button class="btn-secondary btn-sm" id="qs-select-all">Select All</button>
+          <button class="btn-secondary btn-sm" id="qs-deselect-all">Deselect All</button>
+        </div>
+        <div id="question-list" class="question-list">
+          ${questions.length ? questions.map(q => `
+            <label class="question-item">
+              <input type="checkbox" value="${q.id}" ${normalizedPreselected.has(q.id) ? "checked" : ""} />
+              <span class="question-text">${esc(q.query)}</span>
+            </label>
+          `).join("") : "<div class=\"text-muted\" style=\"padding:6px 0\">Nessuna domanda nel golden dataset</div>"}
+        </div>
+      </div>
+      <div class="btn-row">
+        <button class="btn-primary" id="confirm-selection-btn">Conferma</button>
+        ${showAutoSync ? '<button class="btn-secondary" id="auto-sync-btn">Auto-Sync (importa tutto)</button>' : ""}
+        <button class="btn-secondary" id="cancel-selection-btn">Annulla</button>
+      </div>
+    `;
+
+    openModal(content);
+
+    const listEl = document.getElementById("question-list");
+    const filterEl = document.getElementById("question-filter");
+    const selectAllBtn = document.getElementById("qs-select-all");
+    const deselectAllBtn = document.getElementById("qs-deselect-all");
+    const confirmBtn = document.getElementById("confirm-selection-btn");
+    const cancelBtn = document.getElementById("cancel-selection-btn");
+    const autoSyncBtn = document.getElementById("auto-sync-btn");
+
+    if (selectAllBtn) {
+      selectAllBtn.addEventListener("click", () => {
+        listEl?.querySelectorAll('input[type="checkbox"]').forEach(cb => { cb.checked = true; });
+      });
+    }
+
+    if (deselectAllBtn) {
+      deselectAllBtn.addEventListener("click", () => {
+        listEl?.querySelectorAll('input[type="checkbox"]').forEach(cb => { cb.checked = false; });
+      });
+    }
+
+    if (filterEl) {
+      filterEl.addEventListener("input", () => {
+        const filter = filterEl.value.toLowerCase();
+        listEl?.querySelectorAll(".question-item").forEach(item => {
+          const text = item.querySelector(".question-text")?.textContent?.toLowerCase() || "";
+          item.style.display = text.includes(filter) ? "" : "none";
+        });
+      });
+    }
+
+    if (confirmBtn) {
+      confirmBtn.addEventListener("click", () => {
+        const checkedIds = Array.from(
+          listEl?.querySelectorAll('input[type="checkbox"]:checked') || []
+        ).map(cb => Number(cb.value)).filter(id => Number.isFinite(id));
+        closeModal();
+        if (onConfirm) onConfirm(checkedIds);
+      });
+    }
+
+    if (cancelBtn) {
+      cancelBtn.addEventListener("click", () => closeModal());
+    }
+
+    if (showAutoSync && autoSyncBtn && onAutoSync) {
+      autoSyncBtn.addEventListener("click", () => {
+        closeModal();
+        onAutoSync();
+      });
+    }
+  } catch (e) {
+    toast("Errore nel caricamento delle domande", "error");
+  }
+}
+
 async function submitNewRun(pid) {
   const name = document.getElementById("nr-name").value.trim();
   if (!name) { toast("Run name is required", "error"); return; }
@@ -174,12 +274,32 @@ async function submitNewRun(pid) {
       rag_model: document.getElementById("nr-rag-model").value.trim() || undefined,
       embedding_model: document.getElementById("nr-emb-model").value.trim() || undefined,
       top_k: parseInt(document.getElementById("nr-top-k").value || "8"),
+      question_ids: [],
     });
+    const newRunId = res.id;
     closeModal();
-    toast("Run created", "success");
+    toast("Run creata. Scegli le domande da includere.", "info");
+
     await refreshRunsList(pid);
-    // Auto-open detail
-    await openRunDetail(pid, res.id);
+
+    const golden = await API.listGoldenQuestions(pid);
+    const allIds = golden.map(q => q.id);
+
+    showQuestionSelectionModal(pid, {
+      title: "Domande da importare nella run",
+      preSelectedIds: new Set(allIds),
+      goldenQuestions: golden,
+      onConfirm: async (selectedIds) => {
+        try {
+          await API.setRunQuestions(pid, newRunId, { question_ids: selectedIds });
+          toast("Domande importate con successo", "success");
+          await refreshRunsList(pid);
+          await openRunDetail(pid, newRunId);
+        } catch (e) {
+          toast(e.message, "error");
+        }
+      }
+    });
   } catch (e) { toast(e.message, "error"); }
 }
 
@@ -1048,24 +1168,76 @@ async function processUnprocessedFromAskModal(pid, rid) {
 
 async function refreshRunQuestions(pid, rid) {
   try {
-    const res = await API.syncRunQuestions(pid, rid, { remove_orphans: false });
+    const [runData, golden] = await Promise.all([
+      API.getRun(pid, rid),
+      API.listGoldenQuestions(pid)
+    ]);
 
-    if ((res.orphans_count || 0) > 0) {
-      openModal(`
-        <div class="modal-title">Sync Questions: domande non piu nel golden</div>
-        <p style="font-size: 14px; margin-bottom: 16px;">Aggiunte nuove domande: <b>${res.added || 0}</b>.</p>
-        <p style="font-size: 14px; margin-bottom: 20px;">Sono presenti <b>${res.orphans_count}</b> domande nella run che non esistono piu nel golden dataset. Vuoi eliminarle dalla run o mantenerle solo qui?</p>
-        <div class="btn-row" style="flex-direction: column; gap: 10px;">
-          <button class="btn-danger" style="width:100%" onclick="confirmRemoveOrphanRunQuestions(${pid}, ${rid});">Elimina dalla run</button>
-          <button class="btn-secondary" style="width:100%" onclick="keepOrphanRunQuestions(${pid}, ${rid}, ${res.added || 0}, ${res.orphans_count || 0});">Mantieni solo nella run</button>
-        </div>
-      `);
-      return;
-    }
+    const allGoldenIds = golden.map(q => q.id);
+    const goldenIdSet = new Set(allGoldenIds);
+    const runGoldenIds = new Set(
+      runData.results
+        .map(r => r.golden_item_id)
+        .filter(id => id != null)
+        .map(id => Number(id))
+        .filter(id => Number.isFinite(id))
+    );
 
-    toast(`Sync completata: +${res.added || 0} nuove domande`, "success");
-    await refreshRunsList(pid);
-    await openRunDetail(pid, rid);
+    const orphanCount = runData.results.filter(r => {
+      const gid = r.golden_item_id;
+      return gid == null || !goldenIdSet.has(gid);
+    }).length;
+
+    showQuestionSelectionModal(pid, {
+      title: "Aggiorna domande della run",
+      preSelectedIds: new Set(allGoldenIds),
+      showAutoSync: true,
+      goldenQuestions: golden,
+      onConfirm: async (selectedIds) => {
+        const selectedSet = new Set(selectedIds);
+        const toAdd = selectedIds.filter(id => !runGoldenIds.has(id));
+        const toRemove = Array.from(runGoldenIds).filter(id => !selectedSet.has(id));
+        const removedCount = toRemove.length + orphanCount;
+
+        if (removedCount > 0) {
+          const orphanMsg = orphanCount > 0
+            ? `, oltre a ${orphanCount} domande non piu presenti nel golden`
+            : "";
+          if (!confirm(`Stai per rimuovere ${toRemove.length} domande dalla run${orphanMsg}. Continuare?`)) {
+            return;
+          }
+        }
+
+        try {
+          await API.setRunQuestions(pid, rid, { question_ids: selectedIds });
+          toast(`Run aggiornata: +${toAdd.length} aggiunte, -${removedCount} rimosse.`, "success");
+          await refreshRunsList(pid);
+          await openRunDetail(pid, rid);
+        } catch (e) {
+          toast(e.message, "error");
+        }
+      },
+      onAutoSync: async () => {
+        const res = await API.syncRunQuestions(pid, rid, { remove_orphans: false });
+
+        if ((res.orphans_count || 0) > 0) {
+          openModal(`
+            <div class="modal-title">Sync Questions: domande non piu nel golden</div>
+            <p style="font-size: 14px; margin-bottom: 16px;">Aggiunte nuove domande: <b>${res.added || 0}</b>.</p>
+            <p style="font-size: 14px; margin-bottom: 20px;">Sono presenti <b>${res.orphans_count}</b> domande nella run che non esistono piu nel golden dataset. Vuoi eliminarle dalla run o mantenerle solo qui?</p>
+            <div class="btn-row" style="flex-direction: column; gap: 10px;">
+              <button class="btn-danger" style="width:100%" onclick="confirmRemoveOrphanRunQuestions(${pid}, ${rid});">Elimina dalla run</button>
+              <button class="btn-secondary" style="width:100%" onclick="keepOrphanRunQuestions(${pid}, ${rid}, ${res.added || 0}, ${res.orphans_count || 0});">Mantieni solo nella run</button>
+            </div>
+          `);
+          return;
+        }
+
+        toast(`Sync completata: +${res.added || 0} nuove domande`, "success");
+        await refreshRunsList(pid);
+        await openRunDetail(pid, rid);
+      }
+    });
   } catch (e) {
     toast(e.message, "error");
   }

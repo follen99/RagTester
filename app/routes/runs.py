@@ -51,6 +51,15 @@ def create_run(project_id: int):
     if not name:
         return jsonify({"error": "name is required"}), 400
 
+    question_ids = data.get("question_ids")
+    if question_ids is not None:
+        if not isinstance(question_ids, list):
+            return jsonify({"error": "question_ids must be a list of integer IDs"}), 400
+        try:
+            question_ids = [int(x) for x in question_ids]
+        except (TypeError, ValueError):
+            return jsonify({"error": "question_ids must be a list of integer IDs"}), 400
+
     settings = _get_settings()
 
     # Resolve endpoint: use project endpoint or override from request
@@ -67,14 +76,25 @@ def create_run(project_id: int):
         top_k = int(data.get("top_k") or settings.get("default_top_k", 8))
         version_id = data.get("version_id")
 
-        # Load golden items
+        # Load golden items (for validation or default population)
         golden_items = conn.execute(
             "SELECT * FROM golden_items WHERE project_id = ? ORDER BY id",
             (project_id,),
         ).fetchall()
 
-        if not golden_items:
+        if question_ids is None and not golden_items:
             return jsonify({"error": "No golden items in dataset"}), 400
+
+        if question_ids:
+            placeholders = ",".join("?" for _ in question_ids)
+            valid_rows = conn.execute(
+                f"SELECT id FROM golden_items WHERE project_id = ? AND id IN ({placeholders})",
+                (project_id, *question_ids),
+            ).fetchall()
+            valid_ids = {row["id"] for row in valid_rows}
+            invalid = [qid for qid in question_ids if qid not in valid_ids]
+            if invalid:
+                return jsonify({"error": f"Invalid golden item IDs: {invalid}"}), 400
 
         cur = conn.execute(
             """INSERT INTO runs (project_id, version_id, name, status, rag_model,
@@ -84,14 +104,21 @@ def create_run(project_id: int):
         )
         run_id = cur.lastrowid
 
-        # Pre-populate run_results as pending
-        for item in golden_items:
-            conn.execute(
-                """INSERT INTO run_results
-                   (run_id, golden_item_id, category, query, expected_answer)
-                   VALUES (?, ?, ?, ?, ?)""",
-                (run_id, item["id"], item["category"], item["query"], item["expected_answer"]),
-            )
+        # Pre-populate run_results when requested; otherwise leave empty for manual selection.
+        items_to_insert = None
+        if question_ids is None:
+            items_to_insert = golden_items
+        elif question_ids:
+            items_to_insert = [item for item in golden_items if item["id"] in set(question_ids)]
+
+        if items_to_insert:
+            for item in items_to_insert:
+                conn.execute(
+                    """INSERT INTO run_results
+                       (run_id, golden_item_id, category, query, expected_answer)
+                       VALUES (?, ?, ?, ?, ?)""",
+                    (run_id, item["id"], item["category"], item["query"], item["expected_answer"]),
+                )
 
     return jsonify({"id": run_id}), 201
 
@@ -492,6 +519,92 @@ def sync_run_questions(project_id: int, run_id: int):
         "removed": removed,
         "orphans_count": orphan_count,
     })
+
+
+@bp.put("/<int:run_id>/questions")
+def set_run_questions(project_id: int, run_id: int):
+    """Replace the run questions with the provided golden item IDs."""
+    data = request.json or {}
+    question_ids = data.get("question_ids")
+
+    if not isinstance(question_ids, list):
+        return jsonify({"error": "question_ids must be a list of integer IDs"}), 400
+
+    try:
+        normalized_ids = [int(x) for x in question_ids]
+    except (TypeError, ValueError):
+        return jsonify({"error": "question_ids must be a list of integer IDs"}), 400
+
+    if any(x <= 0 for x in normalized_ids):
+        return jsonify({"error": "question_ids must contain only positive IDs"}), 400
+
+    # Deduplicate while preserving order.
+    seen = set()
+    normalized_ids = [x for x in normalized_ids if not (x in seen or seen.add(x))]
+
+    with get_db() as conn:
+        run = conn.execute(
+            "SELECT id FROM runs WHERE id = ? AND project_id = ?",
+            (run_id, project_id),
+        ).fetchone()
+        if not run:
+            return jsonify({"error": "Run not found"}), 404
+
+        if normalized_ids:
+            placeholders = ",".join("?" for _ in normalized_ids)
+            valid_rows = conn.execute(
+                f"SELECT id FROM golden_items WHERE project_id = ? AND id IN ({placeholders})",
+                (project_id, *normalized_ids),
+            ).fetchall()
+            valid_ids = {row["id"] for row in valid_rows}
+            invalid = [qid for qid in normalized_ids if qid not in valid_ids]
+            if invalid:
+                return jsonify({"error": f"Invalid golden item IDs: {invalid}"}), 400
+
+            to_remove = conn.execute(
+                f"""SELECT id FROM run_results
+                    WHERE run_id = ? AND golden_item_id NOT IN ({placeholders})""",
+                (run_id, *normalized_ids),
+            ).fetchall()
+        else:
+            to_remove = conn.execute(
+                "SELECT id FROM run_results WHERE run_id = ?",
+                (run_id,),
+            ).fetchall()
+
+        if to_remove:
+            result_ids = [row["id"] for row in to_remove]
+            placeholders = ",".join("?" for _ in result_ids)
+            conn.execute(
+                f"DELETE FROM evaluations WHERE result_id IN ({placeholders})",
+                result_ids,
+            )
+            conn.execute(
+                f"DELETE FROM run_results WHERE id IN ({placeholders})",
+                result_ids,
+            )
+
+        if normalized_ids:
+            placeholders = ",".join("?" for _ in normalized_ids)
+            conn.execute(
+                f"""INSERT INTO run_results
+                    (run_id, golden_item_id, is_selected, category, query, expected_answer)
+                    SELECT ?, gi.id, 1, gi.category, gi.query, gi.expected_answer
+                    FROM golden_items gi
+                    WHERE gi.project_id = ?
+                      AND gi.id IN ({placeholders})
+                      AND gi.id NOT IN (
+                          SELECT rr.golden_item_id FROM run_results rr WHERE rr.run_id = ?
+                      )""",
+                (run_id, project_id, *normalized_ids, run_id),
+            )
+
+        conn.execute(
+            "UPDATE run_results SET is_selected = 1 WHERE run_id = ?",
+            (run_id,),
+        )
+
+    return jsonify({"ok": True})
 
 @bp.get("/<int:run_id>/summary")
 def get_run_summary(project_id: int, run_id: int):

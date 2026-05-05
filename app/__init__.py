@@ -31,6 +31,7 @@ def create_app() -> Flask:
     # Register blueprints
     from .routes.projects import bp as projects_bp
     from .routes.dataset import bp as dataset_bp
+    from .routes.golden import bp as golden_bp
     from .routes.runs import bp as runs_bp
     from .routes.settings import bp as settings_bp
     from .routes.compare import bp as compare_bp
@@ -41,6 +42,7 @@ def create_app() -> Flask:
 
     app.register_blueprint(projects_bp)
     app.register_blueprint(dataset_bp)
+    app.register_blueprint(golden_bp)
     app.register_blueprint(runs_bp)
     app.register_blueprint(settings_bp)
     app.register_blueprint(compare_bp)
