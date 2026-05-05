@@ -110,14 +110,12 @@ async function renderSettingsView() {
         <div class="settings-section-title">Google Gemini</div>
         <div class="settings-row">
           <label>API KEY</label>
-          <input id="s-google-key" class="form-control" data-setting-key="google_api_key" type="password" placeholder="${settings.google_api_key ? "••••••••" : "Enter API key"}" />
+          <input id="s-google-key" class="form-control" data-setting-key="google_api_key" type="password" value="${settings.google_api_key ? esc(settings.google_api_key) : ""}" placeholder="${settings.google_api_key ? "••••••••" : "Enter API key"}" />
         </div>
         <div class="settings-row">
           <label>DEFAULT MODEL</label>
           <select id="s-google-model" class="form-control" data-setting-key="google_model">
-            ${GOOGLE_MODELS.map(m =>
-              `<option value="${m}" ${settings.google_model === m ? "selected" : ""}>${m}</option>`
-            ).join("")}
+            ${_renderOptions(GOOGLE_MODELS, settings.google_model, false)}
           </select>
         </div>
       </div>
@@ -239,7 +237,10 @@ async function saveSettings() {
     if (!key) return;
 
     const value = typeof el.value === "string" ? el.value.trim() : el.value;
-    if (key === "google_api_key" && !value) return;
+    if (key === "google_api_key") {
+      if (!value) return;
+      if (value.includes("*")) return;
+    }
     data[key] = value;
   });
 

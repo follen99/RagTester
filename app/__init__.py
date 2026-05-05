@@ -55,8 +55,12 @@ def create_app() -> Flask:
 
 
 def _seed_settings_from_env() -> None:
-    """Write .env values into settings table (only if the DB value is empty)."""
+    """Write .env values into settings table if DB value is empty or default."""
     from .database import get_db
+
+    defaults = {
+        "google_model": "gemini-2.0-flash",
+    }
 
     env_map = {
         "OLLAMA_BASE_URL": "ollama_base_url",
@@ -67,13 +71,21 @@ def _seed_settings_from_env() -> None:
         "LLM_PROVIDER": "llm_provider",
     }
     with get_db() as conn:
+        rows = conn.execute("SELECT key, value FROM settings").fetchall()
+        existing = {row["key"]: row["value"] for row in rows}
+
         for env_key, db_key in env_map.items():
             val = os.getenv(env_key, "").strip()
-            if val:
-                conn.execute(
-                    """INSERT INTO settings (key, value)
-                       VALUES (?, ?)
-                       ON CONFLICT(key) DO UPDATE SET value = excluded.value
-                       WHERE settings.value = ''""",
-                    (db_key, val),
-                )
+            if not val:
+                continue
+
+            current = existing.get(db_key, "")
+            if current and current != defaults.get(db_key, current):
+                continue
+
+            conn.execute(
+                """INSERT INTO settings (key, value)
+                   VALUES (?, ?)
+                   ON CONFLICT(key) DO UPDATE SET value = excluded.value""",
+                (db_key, val),
+            )
