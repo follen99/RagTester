@@ -257,6 +257,30 @@ def cancel_evaluate(project_id: int, run_id: int):
     return jsonify({"status": "no_active_job"})
 
 
+@bp.post("/<int:run_id>/jobs/reset")
+def reset_run_jobs(project_id: int, run_id: int):
+    with get_db() as conn:
+        run = conn.execute(
+            "SELECT id FROM runs WHERE id = ? AND project_id = ?",
+            (run_id, project_id),
+        ).fetchone()
+        if not run:
+            return jsonify({"error": "Run not found"}), 404
+
+        cur = conn.execute(
+            """UPDATE async_jobs
+               SET status = 'error',
+                   error_msg = 'force reset by user',
+                   cancel_requested = 1,
+                   updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
+               WHERE run_id = ? AND status IN ('running', 'pending')""",
+            (run_id,),
+        )
+        updated = cur.rowcount
+
+    return jsonify({"ok": True, "updated": updated})
+
+
 @bp.get("/<int:run_id>/progress")
 def run_progress(project_id: int, run_id: int):
     # Ottieni job più recenti per run ed eval

@@ -18,6 +18,11 @@ async function renderCompareTab(pid) {
                 onclick="exportCompareData(${pid})">
           Export Data
         </button>
+
+        <button class="btn btn-secondary" onclick="exportCompareMetrics(${pid})">
+          Export Metrics (JSON/CSV)
+        </button>
+
         <button class="btn btn-secondary" id="compare-pdf-btn"
                 onclick="downloadComparePdf()" disabled>
           Scarica PDF
@@ -177,6 +182,39 @@ async function exportCompareData(pid) {
   }
 }
 
+async function exportCompareMetrics(pid) {
+  const checkedBoxes = document.querySelectorAll('.compare-run-checkbox:checked');
+  const run_ids = Array.from(checkedBoxes).map(cb => parseInt(cb.value));
+  if (run_ids.length === 0) {
+    toast('Seleziona almeno una run', 'warning');
+    return;
+  }
+
+  // Scegli formato: json o csv
+  const fmt = confirm("Vuoi esportare in CSV? (OK = CSV, Cancel = JSON)") ? 'csv' : 'json';
+  const res = await fetch(`/api/projects/${pid}/compare/export-metrics`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ run_ids, format: fmt })
+  });
+
+  if (!res.ok) {
+    toast('Errore export', 'error');
+    return;
+  }
+
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fmt === 'csv' ? `compare_metrics_${Date.now()}.csv` : `compare_metrics_${Date.now()}.json`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  toast('Export completato', 'success');
+}
+
 function downloadComparePdf() {
   const iframe = document.getElementById('compare-report-iframe');
   if (iframe && iframe.contentWindow) {
@@ -204,3 +242,4 @@ function downloadCompareHtml() {
     toast("Genera prima il report per scaricare l'HTML", 'warning');
   }
 }
+

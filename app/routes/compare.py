@@ -75,3 +75,39 @@ def export_compare_data(pid):
         return jsonify({'error': 'Nessuna run valida trovata'}), 404
 
     return jsonify(exported)
+
+
+@bp.route('/export-metrics', methods=['POST'])
+def export_metrics(pid):
+    """
+    Body: { "run_ids": [1,2], "format": "json" | "csv" }
+    Restituisce metriche aggregate + per-query (JSON) o solo aggregate (CSV).
+    """
+    data = request.get_json()
+    run_ids = data.get('run_ids', [])
+    fmt = data.get('format', 'json').lower()
+
+    if not run_ids:
+        return jsonify({'error': 'Seleziona almeno una run'}), 400
+
+    from app.services.exporter import export_compare_metrics, export_compare_metrics_csv
+
+    if fmt == 'csv':
+        csv_data = export_compare_metrics_csv(run_ids)
+        return Response(csv_data, mimetype='text/csv',
+                        headers={'Content-Disposition': f'attachment; filename=compare_metrics_{pid}.csv'})
+    else:
+        metrics = export_compare_metrics(run_ids)
+        return jsonify(metrics)
+
+
+@bp.route('/export-single-metrics/<int:run_id>', methods=['GET'])
+def export_single_run_metrics(pid, run_id):
+    """Esporta metriche lean di una singola run (JSON)."""
+    # Opzionale: verifica che la run appartenga al progetto pid
+    from app.services.exporter import export_run_metrics
+    try:
+        metrics = export_run_metrics(run_id, include_per_query=True)
+        return jsonify(metrics)
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 404

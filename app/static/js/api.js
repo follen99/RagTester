@@ -61,6 +61,7 @@ const API = {
   selectRunUnprocessed: (pid, rid) => API.post(`/api/projects/${pid}/runs/${rid}/selection/select-unprocessed`),
   getRunSummary: (pid, rid) => API.get(`/api/projects/${pid}/runs/${rid}/summary`),
   getRunProgress: (pid, rid) => API.get(`/api/projects/${pid}/runs/${rid}/progress`),
+  resetRunJobs: (pid, rid) => API.post(`/api/projects/${pid}/runs/${rid}/jobs/reset`),
   exportRun: (pid, rid, ev) => API.get(`/api/projects/${pid}/runs/${rid}/export${ev ? "?evaluated=true" : ""}`),
   deleteRun: (pid, rid) => API.delete(`/api/projects/${pid}/runs/${rid}`),
 

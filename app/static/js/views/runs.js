@@ -502,6 +502,7 @@ async function openRunDetail(pid, rid) {
         <div class="btn-row">
           ${!isRunning ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${rid})">▶ ${askBtnText}</button>` : ""}
           ${isComplete ? `<button class="btn-secondary btn-sm" onclick="startEvaluation(${pid}, ${rid})">▶ ${evalBtnText}</button>` : ""}
+          <button class="btn-danger btn-sm" onclick="emergencyResetJobs(${pid}, ${rid})">Emergency Reset Jobs</button>
           <button class="btn-secondary btn-sm" onclick="refreshRunQuestions(${pid}, ${rid})">Refresh Questions</button>
           <button class="btn-secondary btn-sm" id="export-btn-${rid}" onclick="exportRunData(${pid}, ${rid}, false)">Export Q&A</button>
           ${hasEvals ? `<button class="btn-secondary btn-sm" id="export-eval-btn-${rid}" onclick="exportRunData(${pid}, ${rid}, true)">Export evaluation</button>` : ""}
@@ -1059,6 +1060,22 @@ function toggleResultDetail(resultId) {
   const row = document.getElementById(`detail-${resultId}`);
   if (!row) return;
   row.style.display = row.style.display === "none" ? "table-row" : "none";
+}
+
+async function emergencyResetJobs(pid, rid) {
+  const ok = confirm(
+    "Questa operazione forza lo stop di tutti i job della run (running/pending) e li marca come errore. Continuare?"
+  );
+  if (!ok) return;
+
+  try {
+    const res = await API.resetRunJobs(pid, rid);
+    await refreshRunsList(pid);
+    await openRunDetail(pid, rid);
+    toast(`Jobs resettati: ${res.updated || 0}`, "success");
+  } catch (e) {
+    toast("Reset jobs fallito", "error");
+  }
 }
 
 // ── Export ────────────────────────────────────────────────────────────────────
