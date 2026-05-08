@@ -17,6 +17,7 @@ function _getRunViewState(rid) {
   if (!_runViewState.has(rid)) {
     _runViewState.set(rid, {
       filter: "all",
+      categoryFilter: "all",
       sort: "default",
       results: [],
       hasEvals: false,
@@ -33,6 +34,16 @@ function _isProcessedResult(r) {
   return r.status !== "pending";
 }
 
+function _normalizeCategory(r) {
+  const raw = (r.category || "").trim();
+  return raw || "Uncategorized";
+}
+
+function _getCategoryOptions(results) {
+  const cats = new Set(results.map(_normalizeCategory));
+  return Array.from(cats).sort((a, b) => a.localeCompare(b));
+}
+
 function _getSelectedEvalState(results) {
   const selected = results.filter(_isSelectedResult);
   const selectedAnswered = selected.filter(r => r.status === "success");
@@ -47,13 +58,17 @@ function _getSelectedEvalState(results) {
   };
 }
 
-function _visibleResultsForView(results, filter, sort) {
+function _visibleResultsForView(results, filter, sort, categoryFilter) {
   let rows = [...results];
 
   if (filter === "processed") {
     rows = rows.filter(_isProcessedResult);
   } else if (filter === "unprocessed") {
     rows = rows.filter(r => !_isProcessedResult(r));
+  }
+
+  if (categoryFilter && categoryFilter !== "all") {
+    rows = rows.filter(r => _normalizeCategory(r) === categoryFilter);
   }
 
   if (sort === "processed_first") {
@@ -538,13 +553,14 @@ function _renderResultsSectionInto(pid, rid) {
   const state = _getRunViewState(rid);
   const target = document.getElementById(`results-section-${rid}`);
   if (!target) return;
-  target.innerHTML = _renderResultsSection(pid, rid, state.results, state.hasEvals, state.filter, state.sort);
+  target.innerHTML = _renderResultsSection(pid, rid, state.results, state.hasEvals, state.filter, state.sort, state.categoryFilter);
 }
 
-function _renderResultsSection(pid, rid, results, hasEvals, filter, sort) {
-  const selectedCount = results.filter(_isSelectedResult).length;
-  const allSelected = results.length > 0 && selectedCount === results.length;
-  const visible = _visibleResultsForView(results, filter, sort);
+function _renderResultsSection(pid, rid, results, hasEvals, filter, sort, categoryFilter) {
+  const visible = _visibleResultsForView(results, filter, sort, categoryFilter);
+  const selectedCount = visible.filter(_isSelectedResult).length;
+  const allSelected = visible.length > 0 && selectedCount === visible.length;
+  const categories = _getCategoryOptions(results);
 
   return `
     <div class="panel-header" style="margin-bottom:12px;gap:12px;align-items:flex-end;flex-wrap:wrap">
@@ -552,7 +568,7 @@ function _renderResultsSection(pid, rid, results, hasEvals, filter, sort) {
         <button class="btn-secondary btn-sm" onclick="setRunSelection(${pid}, ${rid}, true)">Select All</button>
         <button class="btn-secondary btn-sm" onclick="setRunSelection(${pid}, ${rid}, false)">Deselect All</button>
         <button class="btn-secondary btn-sm" onclick="selectRunUnprocessed(${pid}, ${rid})">Select Unprocessed</button>
-        <span class="text-muted" style="font-size:12px">Selected ${selectedCount}/${results.length}</span>
+        <span class="text-muted" style="font-size:12px">Selected ${selectedCount}/${visible.length}</span>
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <label class="text-muted" style="font-size:11px">Filter</label>
@@ -560,6 +576,13 @@ function _renderResultsSection(pid, rid, results, hasEvals, filter, sort) {
           <option value="all" ${filter === "all" ? "selected" : ""}>All</option>
           <option value="processed" ${filter === "processed" ? "selected" : ""}>Processed</option>
           <option value="unprocessed" ${filter === "unprocessed" ? "selected" : ""}>Unprocessed</option>
+        </select>
+        <label class="text-muted" style="font-size:11px">Category</label>
+        <select class="form-control" style="width:auto" onchange="setRunCategoryFilter(${pid}, ${rid}, this.value)">
+          <option value="all" ${categoryFilter === "all" ? "selected" : ""}>All</option>
+          ${categories.map(cat => `
+            <option value="${esc(cat)}" ${categoryFilter === cat ? "selected" : ""}>${esc(cat)}</option>
+          `).join("")}
         </select>
         <label class="text-muted" style="font-size:11px">Sort</label>
         <select class="form-control" style="width:auto" onchange="setRunProcessSort(${pid}, ${rid}, this.value)">
@@ -618,6 +641,7 @@ function _renderResultsTable(pid, rid, results, hasEvals, allSelected) {
             <th><input type="checkbox" ${allSelected ? "checked" : ""} onchange="setRunSelection(${pid}, ${rid}, this.checked)" title="Select/Deselect all" /></th>
             <th>#</th>
             <th>Query</th>
+            <th>Category</th>
             <th class="col-hide-sm">Ask</th>
             <th class="col-hide-sm">Eval</th>
             <th class="col-hide-sm">Latency</th>
@@ -632,6 +656,7 @@ function _renderResultsTable(pid, rid, results, hasEvals, allSelected) {
               <td class="col-query">
                 <span class="truncate query-truncate" title="${esc(r.query)}">${esc(r.query)}</span>
               </td>
+              <td>${esc(_normalizeCategory(r))}</td>
               <td class="col-hide-sm">${getIcon(r.status, 'ask')}</td>
               <td class="col-hide-sm">${getIcon(r.answer_correctness != null ? 'success' : 'pending', 'eval')}</td>
               <td class="col-hide-sm text-mono">${r.latency_sec != null ? r.latency_sec.toFixed(2) + "s" : "—"}</td>
@@ -640,7 +665,7 @@ function _renderResultsTable(pid, rid, results, hasEvals, allSelected) {
               </td>
             </tr>
             <tr id="detail-${r.id}" style="display:none">
-              <td colspan="7" style="padding:0">
+              <td colspan="8" style="padding:0">
                 ${_renderResultDetail(pid, rid, r, hasEvals)}
               </td>
             </tr>
@@ -1133,6 +1158,25 @@ function setRunProcessFilter(pid, rid, value) {
   _renderResultsSectionInto(pid, rid);
 }
 
+async function setRunCategoryFilter(pid, rid, value) {
+  const state = _getRunViewState(rid);
+  state.categoryFilter = value;
+  _renderResultsSectionInto(pid, rid);
+
+  try {
+    await API.updateRunSelection(pid, rid, { selected: false });
+    const visible = _visibleResultsForView(state.results, state.filter, state.sort, state.categoryFilter);
+    const ids = visible.map(r => r.id);
+    if (ids.length) {
+      await API.updateRunSelection(pid, rid, { selected: true, result_ids: ids });
+    }
+    await refreshRunsList(pid);
+    await openRunDetail(pid, rid);
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
 function setRunProcessSort(pid, rid, value) {
   const state = _getRunViewState(rid);
   state.sort = value;
@@ -1141,7 +1185,16 @@ function setRunProcessSort(pid, rid, value) {
 
 async function setRunSelection(pid, rid, selected) {
   try {
-    await API.updateRunSelection(pid, rid, { selected });
+    const state = _getRunViewState(rid);
+    const categoryFilter = state.categoryFilter || "all";
+    if (categoryFilter !== "all") {
+      const visible = _visibleResultsForView(state.results, state.filter, state.sort, categoryFilter);
+      const ids = visible.map(r => r.id);
+      if (!ids.length) return;
+      await API.updateRunSelection(pid, rid, { selected, result_ids: ids });
+    } else {
+      await API.updateRunSelection(pid, rid, { selected });
+    }
     await refreshRunsList(pid);
     await openRunDetail(pid, rid);
   } catch (e) {
