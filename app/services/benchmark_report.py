@@ -360,6 +360,15 @@ footer { text-align: center; font-size: .75rem; color: var(--text-light); paddin
   padding: 20px;
   display: inline-block;   /* fits content exactly */
 }
+
+/* Assicura che i canvas dentro le card dei tab prendano tutta la larghezza */
+.tab-panel .card .chart-container {
+    width: 100% !important;
+}
+.tab-panel .card .chart-container canvas {
+    width: 100% !important;
+    height: 100% !important;
+}
 """
 
 JS_UTILS = """
@@ -509,6 +518,40 @@ function downloadTableAsMarkdown(tableId, filename) {
 function cleanCell(text) {
     // Sostituisce newline, ritorni a capo e spazi multipli con uno spazio singolo
     return text.replace(/\\s+/g, ' ').trim();
+}
+
+// funzione che prende direttamente i dati e li converte in markdown, senza passare per la tabella HTML (utile se vogliamo includere anche dati non mostrati nella tabella)
+function downloadPerQuestionMarkdown() {
+    if (!QUESTIONS_DATA || !QUESTIONS_DATA.length) return;
+    const runsCount = LABELS.length;            // usa i nomi dei modelli
+    if (runsCount === 0) return;
+
+    let md = '| # | Query |';
+    for (let i = 0; i < runsCount; i++) {
+        md += ` ${LABELS[i]} (Quality · Lat · Tps) |`;
+    }
+    md += '\\n|' + Array(runsCount + 2).fill('---').join('|') + '|\\n';
+
+    for (const q of QUESTIONS_DATA) {
+        md += `| ${q.query_id} | ${q.query_text} |`;
+        for (let i = 0; i < runsCount; i++) {
+            const qv = q[`run${i+1}_quality`];
+            const lat = q[`run${i+1}_latency`];
+            const tps = q[`run${i+1}_tokens_per_sec`];
+            const qualityStr = (qv !== null && qv !== undefined) ? Number(qv).toFixed(1) : 'N/A';
+            const latStr = (lat !== null && lat !== undefined) ? Number(lat).toFixed(1) + 's' : 'N/A';
+            const tpsStr = (tps !== null && tps !== undefined) ? Number(tps).toFixed(0) + ' t/s' : 'N/A';
+            md += ` [${qualityStr}] - [${latStr}] - [${tpsStr}] |`;
+        }
+        md += '\\n';
+    }
+
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8;' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'per_question.md';
+    a.click();
+    URL.revokeObjectURL(a.href);
 }
 """
 
@@ -935,6 +978,7 @@ new Chart(document.getElementById('barCat'), {{
         <strong>Bold</strong> = best value per column. Quality scores: 0–100.
       </p>
       <div style="display:flex; gap:8px; margin-bottom:8px;">
+        <button class="export-btn" onclick="exportAggregateCSV()">📥 CSV</button>
         <button class="export-btn" onclick="downloadTableAsMarkdown('agg-table','aggregate_metrics')">📥 MD</button>
       </div>
       <div class="table-wrap">
@@ -1065,7 +1109,7 @@ new Chart(document.getElementById('barCat'), {{
     <div class="card">
       <div style="display:flex; gap:8px; margin-bottom:8px;">
         <button class="export-btn" onclick="exportQuestionsCSV()">📥 CSV</button>
-        <button class="export-btn" onclick="downloadTableAsMarkdown('q-table','per_question')">📥 MD</button>
+        <button class="export-btn" onclick="downloadPerQuestionMarkdown()">📥 MD</button>
       </div>
       <div class="table-wrap" style="max-height:520px;overflow-y:auto">
         <table id="q-table" class="q-table">
