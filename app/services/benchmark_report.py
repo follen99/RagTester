@@ -362,6 +362,15 @@ footer { text-align: center; font-size: .75rem; color: var(--text-light); paddin
   display: inline-block;   /* fits content exactly */
 }
 
+/* Use full width for tabbed charts to avoid horizontal squish */
+.tab-panel .export-card-wrapper {
+  display: block;
+  width: 100%;
+}
+.tab-panel .card {
+  width: 100%;
+}
+
 /* Assicura che i canvas dentro le card dei tab prendano tutta la larghezza */
 .tab-panel .card .chart-container {
     width: 100% !important;
