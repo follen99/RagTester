@@ -7,6 +7,7 @@ chart PNG exports (entire card with transparent margin), and Markdown table expo
 """
 
 import argparse
+import html
 import json
 import math
 import os
@@ -523,28 +524,31 @@ function cleanCell(text) {
 // funzione che prende direttamente i dati e li converte in markdown, senza passare per la tabella HTML (utile se vogliamo includere anche dati non mostrati nella tabella)
 function downloadPerQuestionMarkdown() {
     if (!QUESTIONS_DATA || !QUESTIONS_DATA.length) return;
-    const runsCount = LABELS.length;            // usa i nomi dei modelli
-    if (runsCount === 0) return;
+  const first = QUESTIONS_DATA[0];
+  let runsCount = 0;
+  while (first.hasOwnProperty(`run${runsCount+1}_quality`)) runsCount++;
 
-    let md = '| # | Query |';
-    for (let i = 0; i < runsCount; i++) {
-        md += ` ${LABELS[i]} (Quality · Lat · Tps) |`;
-    }
-    md += '\\n|' + Array(runsCount + 2).fill('---').join('|') + '|\\n';
+  if (runsCount === 0) return;
 
-    for (const q of QUESTIONS_DATA) {
-        md += `| ${q.query_id} | ${q.query_text} |`;
-        for (let i = 0; i < runsCount; i++) {
-            const qv = q[`run${i+1}_quality`];
-            const lat = q[`run${i+1}_latency`];
-            const tps = q[`run${i+1}_tokens_per_sec`];
-            const qualityStr = (qv !== null && qv !== undefined) ? Number(qv).toFixed(1) : 'N/A';
-            const latStr = (lat !== null && lat !== undefined) ? Number(lat).toFixed(1) + 's' : 'N/A';
-            const tpsStr = (tps !== null && tps !== undefined) ? Number(tps).toFixed(0) + ' t/s' : 'N/A';
-            md += ` [${qualityStr}] - [${latStr}] - [${tpsStr}] |`;
-        }
-        md += '\\n';
+  let md = '| # | Query | Category |';
+  for (let i = 1; i <= runsCount; i++) {
+    md += ` ${LABELS[i-1]} (Quality · Lat · Tps) |`;
+  }
+  md += '\\n|' + Array(runsCount + 3).fill('---').join('|') + '|\\n';
+
+  for (const q of QUESTIONS_DATA) {
+    md += `| ${q.query_id} | ${q.query_text} | ${q.category || ''} |`;
+    for (let i = 1; i <= runsCount; i++) {
+      const qv = q[`run${i}_quality`];
+      const lat = q[`run${i}_latency`];
+      const tps = q[`run${i}_tokens_per_sec`];
+      const qualityStr = (qv !== null && qv !== undefined) ? Number(qv).toFixed(1) : 'N/A';
+      const latStr = (lat !== null && lat !== undefined) ? Number(lat).toFixed(1) + 's' : 'N/A';
+      const tpsStr = (tps !== null && tps !== undefined) ? Number(tps).toFixed(0) + ' t/s' : 'N/A';
+      md += ` [${qualityStr}] - [${latStr}] - [${tpsStr}] |`;
     }
+    md += '\\n';
+  }
 
     const blob = new Blob([md], { type: 'text/markdown;charset=utf-8;' });
     const a = document.createElement('a');
@@ -590,6 +594,10 @@ def json_val(v):
     return str(v)
 
 
+def html_escape(value: str) -> str:
+  return html.escape(value or "", quote=True)
+
+
 def build_html(runs: list[dict]) -> str:
     runs = [enrich_run(r) for r in runs]
     aggs = [aggregate_run(r) for r in runs]
@@ -619,6 +627,13 @@ def build_html(runs: list[dict]) -> str:
             if q in q_map:
                 q_map[q][ri] = r
 
+    category_map = {}
+    for run in runs:
+      for r in run.get("results", []):
+        q = r.get("query", "")
+        if q and q not in category_map:
+          category_map[q] = r.get("category", "")
+
     # ── CSV Data ──
     agg_data = []
     for i, (run, agg) in enumerate(zip(runs, aggs)):
@@ -645,29 +660,33 @@ def build_html(runs: list[dict]) -> str:
 
     questions_data = []
     for qi, q in enumerate(all_questions):
-        row = {"query_id": qi + 1, "query_text": q[:100] + ("…" if len(q) > 100 else "")}
-        for ri in range(n_runs):
-            r = q_map[q][ri]
-            prefix = f"run{ri+1}_"
-            if r is None:
-                row.update({prefix + k: None for k in ["quality","correctness","context_rel","faithfulness","answer_rel","latency","tokens_per_sec","output_tokens","n_retrieved","retrieval_score"]})
-            else:
-                ev = r.get("evaluation") or {}
-                q_vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
-                quality = round(sum(q_vals)/len(q_vals), 1) if q_vals else None
-                row.update({
-                    prefix + "quality": quality,
-                    prefix + "correctness": ev.get("answer_correctness"),
-                    prefix + "context_rel": ev.get("context_relevance"),
-                    prefix + "faithfulness": ev.get("faithfulness"),
-                    prefix + "answer_rel": ev.get("answer_relevance"),
-                    prefix + "latency": r.get("latency_sec"),
-                    prefix + "tokens_per_sec": r.get("tokens_per_sec"),
-                    prefix + "output_tokens": r.get("output_token_count"),
-                    prefix + "n_retrieved": r.get("n_retrieved"),
-                    prefix + "retrieval_score": r.get("avg_retrieval_score"),
-                })
-        questions_data.append(row)
+      row = {
+        "query_id": qi + 1,
+        "query_text": q[:100] + ("…" if len(q) > 100 else ""),
+        "category": category_map.get(q, "")
+      }
+      for ri in range(n_runs):
+          r = q_map[q][ri]
+          prefix = f"run{ri+1}_"
+          if r is None:
+              row.update({prefix + k: None for k in ["quality","correctness","context_rel","faithfulness","answer_rel","latency","tokens_per_sec","output_tokens","n_retrieved","retrieval_score"]})
+          else:
+              ev = r.get("evaluation") or {}
+              q_vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
+              quality = round(sum(q_vals)/len(q_vals), 1) if q_vals else None
+              row.update({
+                  prefix + "quality": quality,
+                  prefix + "correctness": ev.get("answer_correctness"),
+                  prefix + "context_rel": ev.get("context_relevance"),
+                  prefix + "faithfulness": ev.get("faithfulness"),
+                  prefix + "answer_rel": ev.get("answer_relevance"),
+                  prefix + "latency": r.get("latency_sec"),
+                  prefix + "tokens_per_sec": r.get("tokens_per_sec"),
+                  prefix + "output_tokens": r.get("output_token_count"),
+                  prefix + "n_retrieved": r.get("n_retrieved"),
+                  prefix + "retrieval_score": r.get("avg_retrieval_score"),
+              })
+      questions_data.append(row)
 
     scatter_data = []
     for ri, run in enumerate(runs):
@@ -916,7 +935,8 @@ new Chart(document.getElementById('barCat'), {{
             else:
                 qual_vals.append(None)
 
-        q_rows += f'<tr><td class="mono" style="color:var(--text-muted)">Q{qi+1}</td><td style="max-width:280px;font-size:.78rem">{q_short}</td>'
+        cat = html_escape(category_map.get(q, ""))
+        q_rows += f'<tr><td class="mono" style="color:var(--text-muted)">Q{qi+1}</td><td style="max-width:280px;font-size:.78rem">{q_short}</td><td style="font-size:.78rem;color:var(--text-muted)">{cat}</td>'
         for ri, r in enumerate(results_for_q):
             if r is None:
                 q_rows += "<td>—</td>"
@@ -1117,6 +1137,7 @@ new Chart(document.getElementById('barCat'), {{
             <tr>
               <th>#</th>
               <th>Query</th>
+              <th>Category</th>
               {pq_run_headers}
             </tr>
           </thead>

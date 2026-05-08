@@ -1,136 +1,121 @@
-L’errore `AttributeError: 'sqlite3.Row' object has no attribute 'get'` si verifica perché stai chiamando il metodo `.get()` su un oggetto `sqlite3.Row`, che non lo supporta (supporta solo l’accesso per indice o per chiave con `row['colonna']`).
+Ecco le modifiche necessarie per aggiungere la colonna **Category** alla tabella *Per‑Question Detail* e agli export CSV/Markdown.
 
-## Correzione rapida in `exporter.py`
+Tutte le modifiche riguardano esclusivamente il file `benchmark_report.py`.
 
-Converti l’oggetto `Row` in dizionario subito dopo averlo recuperato, così puoi usare `.get()` tranquillamente.
+---
 
-Ecco il pezzo corretto della funzione `export_run_metrics` (righe interessate):
+### 1. Aggiungere la categoria a `questions_data` (per CSV e JSON)
+
+Dopo aver costruito `q_map`, aggiungi una mappa delle categorie e poi popola il campo `category` in ogni `row` di `questions_data`.  
+Cerca la sezione dove viene creato `questions_data` e modificala come segue:
 
 ```python
-def export_run_metrics(run_id: int, include_per_query: bool = True) -> dict:
-    with get_db() as conn:
-        run_row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
-        if not run_row:
-            raise ValueError(f"Run {run_id} not found")
-        run = dict(run_row)   # <-- conversione a dict
+    # Dopo q_map e prima di costruire questions_data, crea la mappa delle categorie
+    category_map = {}
+    for ri, run in enumerate(runs):
+        for r in run.get("results", []):
+            q = r.get("query", "")
+            if q not in category_map or not category_map[q]:
+                category_map[q] = r.get("category", "")
 
-        # ... resto del codice invariato ...
-        agg = conn.execute(...).fetchone()
-        # anche agg è una Row, ma supporta l'indicizzazione, non serve .get()
-        # ma se vuoi usare .get() anche su agg, convertilo: agg = dict(agg)
-
-        eval_agg = conn.execute(...).fetchone()
-        # idem
-
-        output = {
-            "run_id": run_id,
-            "run_name": run["name"],
-            "created_at": run["created_at"],
-            "status": run["status"],
-            "rag_model": run["rag_model"],
-            "embedding_model": run["embedding_model"],
-            "top_k": run.get("top_k", 8),   # ora funziona
-            # ...
+    questions_data = []
+    for qi, q in enumerate(all_questions):
+        row = {
+            "query_id": qi + 1,
+            "query_text": q[:100] + ("…" if len(q) > 100 else ""),
+            "category": category_map.get(q, "")          # <-- NUOVO
         }
+        # ... resto invariato (per‑run metrics)
 ```
 
-Se vuoi essere ancora più robusto, converti in dizionario anche `agg` e `eval_agg` prima di accedervi, anche se l’accesso con `agg["total_queries"]` è valido su `Row`. Ma per uniformità:
+Assicurati di mantenere il codice già esistente per i campi `run{i}_...` all'interno del ciclo.
 
-```python
-agg = dict(conn.execute(...).fetchone())
-eval_agg = dict(conn.execute(...).fetchone())
+---
+
+### 2. Aggiungere la colonna nella tabella HTML “Per‑Question Detail”
+
+Vai nella parte HTML che genera l’intestazione e le righe della tabella con id `q-table`.
+
+**a) Intestazione** – inserisci un `<th>Category</th>` dopo la colonna `Query`:
+
+```html
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Query</th>
+              <th>Category</th>                   <!-- NUOVO -->
+              {pq_run_headers}
+            </tr>
+          </thead>
 ```
 
-## Correzione completa della funzione
-
-Ecco la versione definitiva di `export_run_metrics` con le conversioni:
+**b) Righe del corpo** – nel ciclo `for qi, q in enumerate(all_questions):`, aggiungi la cella con la categoria dopo la query.  
+Modifica la riga che attualmente contiene solo `q_short`:
 
 ```python
-def export_run_metrics(run_id: int, include_per_query: bool = True) -> dict:
-    with get_db() as conn:
-        run_row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
-        if not run_row:
-            raise ValueError(f"Run {run_id} not found")
-        run = dict(run_row)
+        q_rows += f'<tr><td class="mono" style="color:var(--text-muted)">Q{qi+1}</td><td style="max-width:280px;font-size:.78rem">{q_short}</td>'
+        # Aggiungi la colonna categoria
+        cat = category_map.get(q, "")
+        q_rows += f'<td style="font-size:.78rem;color:var(--text-muted)">{esc(cat)}</td>'
+        # Poi le colonne per le run (invariate)
+```
 
-        agg = dict(conn.execute("""
-            SELECT
-                COUNT(*) as total_queries,
-                SUM(CASE WHEN status='success' THEN 1 ELSE 0 END) as success_count,
-                AVG(latency_sec) as avg_latency_sec,
-                AVG(output_token_count) as avg_output_tokens,
-                SUM(output_token_count) as total_output_tokens
-            FROM run_results WHERE run_id = ?
-        """, (run_id,)).fetchone())
+(Assicurati che la variabile `esc` sia disponibile. Se non lo è, usa semplicemente `{cat}` ma è meglio fare escaping per sicurezza. Nel contesto HTML generato dal backend Python, non c'è un `esc` automatico; puoi usare una funzione `esc` se già definita, altrimenti puoi usare `{cat.replace("<", "&lt;").replace(">", "&gt;")}`. La funzione `esc` è già usata nel file per altri valori, va bene.)
 
-        eval_agg = dict(conn.execute("""
-            SELECT
-                AVG(answer_correctness) as avg_answer_correctness,
-                AVG(context_relevance) as avg_context_relevance,
-                AVG(faithfulness) as avg_faithfulness,
-                AVG(answer_relevance) as avg_answer_relevance,
-                COUNT(e.id) as eval_count
-            FROM evaluations e
-            JOIN run_results rr ON rr.id = e.result_id
-            WHERE rr.run_id = ?
-        """, (run_id,)).fetchone())
+---
 
-        output = {
-            "run_id": run_id,
-            "run_name": run["name"],
-            "created_at": run["created_at"],
-            "status": run["status"],
-            "rag_model": run["rag_model"],
-            "embedding_model": run["embedding_model"],
-            "top_k": run.get("top_k", 8),
-            "aggregate_metrics": {
-                "total_queries": agg["total_queries"],
-                "success_rate": agg["success_count"] / agg["total_queries"] if agg["total_queries"] else 0,
-                "avg_latency_sec": round(agg["avg_latency_sec"] or 0, 3),
-                "avg_output_tokens": round(agg["avg_output_tokens"] or 0, 1),
-                "total_output_tokens": agg["total_output_tokens"] or 0,
-                "avg_answer_correctness": round(eval_agg["avg_answer_correctness"] or 0, 3),
-                "avg_context_relevance": round(eval_agg["avg_context_relevance"] or 0, 3),
-                "avg_faithfulness": round(eval_agg["avg_faithfulness"] or 0, 3),
-                "avg_answer_relevance": round(eval_agg["avg_answer_relevance"] or 0, 3),
-                "evaluated_queries": eval_agg["eval_count"] or 0,
-            }
+### 3. Aggiornare la funzione JavaScript `downloadPerQuestionMarkdown` per includere la categoria
+
+Trova la funzione `downloadPerQuestionMarkdown` all’interno di `JS_UTILS` e sostituiscila con questa versione:
+
+```javascript
+function downloadPerQuestionMarkdown() {
+    if (!QUESTIONS_DATA || !QUESTIONS_DATA.length) return;
+    const first = QUESTIONS_DATA[0];
+    let runsCount = 0;
+    while (first.hasOwnProperty(`run${runsCount+1}_quality`)) runsCount++;
+
+    if (runsCount === 0) return;
+
+    // Intestazione con colonna Category dopo Query
+    let md = '| # | Query | Category |';
+    for (let i = 1; i <= runsCount; i++) {
+        md += ` ${LABELS[i-1]} (Quality · Lat · Tps) |`;
+    }
+    md += '\\n|' + Array(runsCount + 3).fill('---').join('|') + '|\\n';
+
+    for (const q of QUESTIONS_DATA) {
+        md += `| ${q.query_id} | ${q.query_text} | ${q.category || ''} |`;
+        for (let i = 1; i <= runsCount; i++) {
+            const qv = q[`run${i}_quality`];
+            const lat = q[`run${i}_latency`];
+            const tps = q[`run${i}_tokens_per_sec`];
+            const qualityStr = (qv !== null && qv !== undefined) ? Number(qv).toFixed(1) : 'N/A';
+            const latStr = (lat !== null && lat !== undefined) ? Number(lat).toFixed(1) + 's' : 'N/A';
+            const tpsStr = (tps !== null && tps !== undefined) ? Number(tps).toFixed(0) + ' t/s' : 'N/A';
+            md += ` [${qualityStr}] - [${latStr}] - [${tpsStr}] |`;
         }
+        md += '\\n';
+    }
 
-        if include_per_query:
-            rows = conn.execute("""
-                SELECT
-                    rr.id, rr.query, rr.expected_answer, rr.generated_answer,
-                    rr.latency_sec, rr.output_token_count, rr.status,
-                    e.answer_correctness, e.context_relevance, e.faithfulness, e.answer_relevance
-                FROM run_results rr
-                LEFT JOIN evaluations e ON e.result_id = rr.id
-                WHERE rr.run_id = ?
-                ORDER BY rr.id
-            """, (run_id,)).fetchall()
-
-            output["per_query_metrics"] = [
-                {
-                    "query_id": r["id"],
-                    "query": (r["query"][:200] + "…") if r["query"] and len(r["query"]) > 200 else r["query"],
-                    "expected_answer": (r["expected_answer"][:200] + "…") if r["expected_answer"] and len(r["expected_answer"]) > 200 else r["expected_answer"],
-                    "generated_answer": (r["generated_answer"][:200] + "…") if r["generated_answer"] and len(r["generated_answer"]) > 200 else r["generated_answer"],
-                    "latency_sec": r["latency_sec"],
-                    "output_token_count": r["output_token_count"],
-                    "status": r["status"],
-                    "answer_correctness": r["answer_correctness"],
-                    "context_relevance": r["context_relevance"],
-                    "faithfulness": r["faithfulness"],
-                    "answer_relevance": r["answer_relevance"],
-                }
-                for r in rows
-            ]
-
-    return output
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8;' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'per_question.md';
+    a.click();
+    URL.revokeObjectURL(a.href);
+}
 ```
 
-## Test
+---
 
-Dopo la correzione, sia l’export JSON che CSV funzioneranno senza errori. Se hai altre funzioni che usano `.get()` su oggetti `sqlite3.Row`, applica la stessa conversione a `dict()`.
+### 4. (Opzionale) Aggiornare l’export CSV globale
 
-Ora puoi chiamare l’endpoint `/export-metrics` con `format=json` o `csv` e ottenere dati puliti e pronti per l’analisi (anche con LLM).
+Poiché ora `QUESTIONS_DATA` contiene `category`, il CSV generato da `exportQuestionsCSV` includerà automaticamente la colonna *category*. Nessuna modifica aggiuntiva necessaria.
+
+---
+
+Con queste modifiche:
+- La tabella *Per‑Question Detail* mostrerà una colonna con la categoria della domanda.
+- Il CSV e il Markdown scaricati avranno la colonna.
+- I grafici e il resto del report rimangono invariati.
