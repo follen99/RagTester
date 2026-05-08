@@ -822,6 +822,7 @@ def build_html(runs: list[dict]) -> str:
         <div class='tab-panel' id='tab-cat'>
           <div id='export-card-cat' class='export-card-wrapper'>
             <div class='card'>
+              <div style='font-weight:700;margin-bottom:8px;font-size:.85rem'>Quality by Category (bars)</div>
               <button class='export-btn' onclick="exportCardPNG('export-card-cat','bar_category')">⬇ PNG</button>
               <button class='export-btn' onclick="exportCategoriesCSV()">📥 CSV</button>
               <div class='chart-container'><canvas id='barCat'></canvas></div>
@@ -1046,6 +1047,7 @@ new Chart(document.getElementById('barCat'), {{
       <div class="tab-panel active" id="tab-radar">
         <div id='export-card-radar' class='export-card-wrapper'>
           <div class='card'>
+            <div style='font-weight:700;margin-bottom:8px;font-size:.85rem'>Quality Radar (avg by metric)</div>
             <button class='export-btn' onclick="exportCardPNG('export-card-radar','radar_quality')">⬇ PNG</button>
             <button class='export-btn' onclick="exportRadarCSV()">📥 CSV</button>
             <div class='chart-container' style='height:380px'>
@@ -1059,6 +1061,7 @@ new Chart(document.getElementById('barCat'), {{
       <div class="tab-panel" id="tab-bar">
         <div id='export-card-bar' class='export-card-wrapper'>
           <div class='card'>
+            <div style='font-weight:700;margin-bottom:8px;font-size:.85rem'>Quality by Metric (bars)</div>
             <button class='export-btn' onclick="exportCardPNG('export-card-bar','bar_quality')">⬇ PNG</button>
             <button class='export-btn' onclick="exportAggregateCSV()">📥 CSV</button>
             <div class='chart-container'>
@@ -1072,6 +1075,7 @@ new Chart(document.getElementById('barCat'), {{
       <div class="tab-panel" id="tab-perq">
         <div id='export-card-line' class='export-card-wrapper'>
           <div class='card'>
+            <div style='font-weight:700;margin-bottom:8px;font-size:.85rem'>Quality per Question (line)</div>
             <button class='export-btn' onclick="exportCardPNG('export-card-line','line_per_question')">⬇ PNG</button>
             <button class='export-btn' onclick="exportQuestionsCSV()">📥 CSV</button>
             <div class='chart-container tall'>
