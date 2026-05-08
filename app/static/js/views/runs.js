@@ -537,7 +537,7 @@ async function openRunDetail(pid, rid) {
       <div id="progress-eval-${rid}"></div>
 
       <!-- Summary metrics -->
-      ${_renderSummaryMetrics(summary)}
+      <div id="summary-metrics-${rid}">${_renderSummaryMetrics(summary)}</div>
 
       <!-- Results table -->
       <div id="results-section-${rid}"></div>
@@ -554,6 +554,7 @@ function _renderResultsSectionInto(pid, rid) {
   const target = document.getElementById(`results-section-${rid}`);
   if (!target) return;
   target.innerHTML = _renderResultsSection(pid, rid, state.results, state.hasEvals, state.filter, state.sort, state.categoryFilter);
+  _updateSummaryMetrics(rid);
 }
 
 function _renderResultsSection(pid, rid, results, hasEvals, filter, sort, categoryFilter) {
@@ -625,6 +626,55 @@ function _renderSummaryMetrics(s) {
         <div class="metric-value">${s.evaluated_count || 0}<span class="metric-unit">/${s.total_count || 0}</span></div>
       </div>
     </div>`;
+}
+
+function _mean(values) {
+  const clean = values.filter(v => v != null && !Number.isNaN(v));
+  if (!clean.length) return null;
+  const sum = clean.reduce((a, b) => a + b, 0);
+  return sum / clean.length;
+}
+
+function _computeSummaryFromResults(results) {
+  if (!results.length) {
+    return {
+      avg_correctness: null,
+      avg_relevance: null,
+      avg_faithfulness: null,
+      avg_answer_relevance: null,
+      avg_latency: null,
+      evaluated_count: 0,
+      total_count: 0,
+    };
+  }
+
+  const evaluated = results.filter(r => r.answer_correctness != null);
+  const correctnessVals = results.map(r => r.answer_correctness).filter(v => v != null);
+  const relevanceVals = results.map(r => r.context_relevance).filter(v => v != null);
+  const faithfulnessVals = results.map(r => r.faithfulness).filter(v => v != null);
+  const answerRelVals = results.map(r => r.answer_relevance).filter(v => v != null);
+  const latencyVals = results.map(r => r.latency_sec).filter(v => v != null);
+
+  return {
+    avg_correctness: _mean(correctnessVals),
+    avg_relevance: _mean(relevanceVals),
+    avg_faithfulness: _mean(faithfulnessVals),
+    avg_answer_relevance: _mean(answerRelVals),
+    avg_latency: _mean(latencyVals),
+    evaluated_count: evaluated.length,
+    total_count: results.length,
+  };
+}
+
+function _updateSummaryMetrics(rid) {
+  const state = _getRunViewState(rid);
+  const visible = _visibleResultsForView(state.results, state.filter, state.sort, state.categoryFilter);
+  const selected = visible.filter(_isSelectedResult);
+  const summary = _computeSummaryFromResults(selected);
+  const wrap = document.getElementById(`summary-metrics-${rid}`);
+  if (wrap) {
+    wrap.innerHTML = _renderSummaryMetrics(summary);
+  }
 }
 
 // ── Results table ─────────────────────────────────────────────────────────────
@@ -1209,6 +1259,7 @@ async function toggleResultSelection(pid, rid, resultId, selected) {
     state.results = state.results.map(r => r.id === resultId ? { ...r, is_selected: selected ? 1 : 0 } : r);
     _renderResultsSectionInto(pid, rid);
     await refreshRunsList(pid);
+    _updateSummaryMetrics(rid);
   } catch (e) {
     toast(e.message, "error");
   }
