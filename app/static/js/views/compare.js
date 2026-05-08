@@ -110,7 +110,7 @@ async function generateCompareReport(pid) {
     const iframe = document.createElement('iframe');
     iframe.id = 'compare-report-iframe';
     iframe.className = 'compare-iframe';
-    iframe.sandbox = 'allow-scripts allow-same-origin allow-modals';
+    iframe.sandbox = 'allow-scripts allow-same-origin allow-modals allow-downloads';
     area.innerHTML = '';
     area.appendChild(iframe);
 

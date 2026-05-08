@@ -2,77 +2,9 @@
 """
 RAG Benchmark Report Generator
 Generates an HTML comparison report from multiple RAG benchmark JSON files.
-
-Usage:
-  python rag_benchmark_report.py --folder ./runs
-  python rag_benchmark_report.py --filelist paths.txt
-  python rag_benchmark_report.py  (auto-discovers in current directory)
-
-paths.txt format (one per line, can be folder or .json file):
-  ./runs/run1/
-  ./runs/run2/result.json
-  /absolute/path/to/file.json
+Now includes one-click CSV export for aggregate metrics, per-question details,
+and individual chart data.
 """
-
-# ═══════════════════════════════════════════════════════════════════════════
-# ESTRUCTURA DEL REPORT
-# ═══════════════════════════════════════════════════════════════════════════
-#
-# 📋 SEZIONI DEL REPORT HTML:
-#
-# 1. RUN CONFIGURATION Cards
-#    - Scheda per ogni run con colore distintivo (c0-c7)
-#    - Info: modello RAG, embedding, evaluator, top-k, n_questions, success_rate
-#    - HW: CPU, GPU, RAM, timestamp
-#
-# 2. AGGREGATE METRICS Table
-#    - Tabella con bold sul valore migliore per colonna
-#    - Colonne: I 4 metriche di quality (correctness, context_rel, faithfulness, answer_rel)
-#    - Colonne perf: avg_quality, avg_latency (↓ lower is better), avg_tok/s (↑), 
-#      avg_output_tokens, avg_retrieval_score, avg_n_retrieved
-#
-# 3. QUALITY ANALYSIS Section (4 tabs)
-#    - Radar chart: visualizza i 4 metric di quality per run (0-100)
-#    - Bar chart: metriche di quality raggruppate per metrica
-#    - Line chart: qualità media per ogni domanda (per-question)
-#    - Bar by category: qualità media per categoria (se presenti)
-#    - Tutti con Export PNG button
-#
-# 4. PERFORMANCE Section
-#    - Scatter plot: latency (x) vs quality (y) per ogni question
-#    - Line chart: tokens/s per question
-#    - Bar chart: avg latency per run (lower is better)
-#    - Bar chart: avg tok/s per run (higher is better)
-#
-# 5. PER-QUESTION DETAIL Table
-#    - Riga per domanda con badge colorato (verde ≥80, giallo ≥50, rosso <50)
-#    - Colonna per run: badge qualità + latenza + tok/s
-#
-# 🧮 METRICHE DERIVATE (calcolate automaticamente):
-#    - tokens_per_sec = output_token_count / latency_sec
-#    - avg_retrieval_score = media degli score di retrieval
-#    - avg_quality = media dei 4 evaluation metrics (correctness, context_rel, faithfulness, answer_rel)
-#    - success_rate = (count successful results / total results) * 100%
-#    - quality per question = media dei 4 eval scores per quella domanda
-#
-# ═══════════════════════════════════════════════════════════════════════════
-
-
-"""
-RAG Benchmark Report Generator
-Generates an HTML comparison report from multiple RAG benchmark JSON files.
-
-Usage:
-  python rag_benchmark_report.py --folder ./runs
-  python rag_benchmark_report.py --filelist paths.txt
-  python rag_benchmark_report.py  (auto-discovers in current directory)
-
-paths.txt format (one per line, can be folder or .json file):
-  ./runs/run1/
-  ./runs/run2/result.json
-  /absolute/path/to/file.json
-"""
-
 
 import argparse
 import json
@@ -178,13 +110,11 @@ def run_label(run: dict) -> str:
 def run_short_label(run: dict) -> str:
     """Shorter label for chart axes."""
     label = run_label(run)
-    # truncate very long model names
     return label if len(label) <= 30 else label[:27] + "…"
 
 
 def aggregate_run(run: dict) -> dict:
     """Compute per-run aggregated stats."""
-    # Only consider results that have a successful status AND have been evaluated
     results = [
         r for r in run.get("results", []) 
         if r.get("status") == "success" and r.get("evaluation") is not None and len(r.get("evaluation", {})) > 0
@@ -367,8 +297,9 @@ tbody td.mono { font-family: 'DM Mono', monospace; font-size: .78rem; }
   background: var(--surface2); border: 1px solid var(--border);
   border-radius: var(--radius-sm); padding: 4px 10px;
   font-size: .75rem; cursor: pointer; color: var(--text-muted);
-  float: right; margin-bottom: 8px;
+  margin-bottom: 8px;
   transition: background .15s;
+  font-family: 'Lato', sans-serif;
 }
 .export-btn:hover { background: var(--border); color: var(--text); }
 
@@ -408,6 +339,20 @@ footer { text-align: center; font-size: .75rem; color: var(--text-light); paddin
   header { position: static; }
   .export-btn { display: none; }
 }
+
+/* ── Header export buttons ── */
+.export-btn-header {
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 6px 16px;
+  font-size: .8rem;
+  cursor: pointer;
+  font-family: 'Lato', sans-serif;
+  color: var(--text-muted);
+  transition: background .15s;
+}
+.export-btn-header:hover { background: var(--border); color: var(--text); }
 """
 
 JS_UTILS = """
@@ -423,7 +368,6 @@ function hexAlpha(hex, alpha) {
 function exportChart(canvasId, filename) {
   const canvas = document.getElementById(canvasId);
   if (!canvas) return;
-  // white bg for PNG
   const tmpCanvas = document.createElement('canvas');
   tmpCanvas.width = canvas.width; tmpCanvas.height = canvas.height;
   const ctx = tmpCanvas.getContext('2d');
@@ -436,7 +380,6 @@ function exportChart(canvasId, filename) {
   a.click();
 }
 
-// Tab switching
 function initTabs() {
   document.querySelectorAll('.tabs').forEach(tabsEl => {
     tabsEl.querySelectorAll('.tab-btn').forEach(btn => {
@@ -452,18 +395,68 @@ function initTabs() {
   });
 }
 
-// Score coloring
 function scoreBadge(val) {
   if (val === null || val === undefined) return '<span class="score-badge">N/A</span>';
   const cls = val >= 80 ? 'high' : val >= 50 ? 'mid' : 'low';
   return `<span class="score-badge ${cls}">${val}</span>`;
 }
 
-// Best value in array
 function isBest(val, arr, higher=true) {
   const clean = arr.filter(v => v !== null && v !== undefined);
   if (!clean.length) return false;
   return higher ? val === Math.max(...clean) : val === Math.min(...clean);
+}
+
+// ── CSV Export Utilities ──
+function jsonToCSV(data) {
+    if (!data || !data.length) return '';
+    const headers = Object.keys(data[0]);
+    const csvRows = [headers.join(',')];
+    for (const row of data) {
+        const values = headers.map(h => {
+            let val = row[h];
+            if (val === null || val === undefined) return '';
+            if (typeof val === 'string') return '"' + val.replace(/"/g, '""') + '"';
+            return val;
+        });
+        csvRows.push(values.join(','));
+    }
+    return csvRows.join('\\n');
+}
+
+function downloadCSV(csv, filename) {
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+}
+
+function exportAggregateCSV() {
+    const csv = jsonToCSV(AGG_DATA);
+    downloadCSV(csv, 'aggregate_metrics.csv');
+}
+
+function exportQuestionsCSV() {
+    const csv = jsonToCSV(QUESTIONS_DATA);
+    downloadCSV(csv, 'questions_detail.csv');
+}
+
+function exportRadarCSV() {
+    const csv = jsonToCSV(CHART_DATA.radar);
+    downloadCSV(csv, 'radar_quality.csv');
+}
+
+function exportScatterCSV() {
+    const csv = jsonToCSV(CHART_DATA.scatter);
+    downloadCSV(csv, 'scatter_latency_quality.csv');
+}
+
+function exportCategoriesCSV() {
+    const csv = jsonToCSV(CHART_DATA.categories);
+    downloadCSV(csv, 'quality_by_category.csv');
 }
 """
 
@@ -531,7 +524,130 @@ def build_html(runs: list[dict]) -> str:
             if q in q_map:
                 q_map[q][ri] = r
 
-    # ── Build sections ──
+    # ── CSV Data preparation ──
+    agg_data = []
+    for i, (run, agg) in enumerate(zip(runs, aggs)):
+        meta = run.get("run_metadata", {})
+        agg_data.append({
+            "run_id": i + 1,
+            "run_name": short_labels[i],
+            "model": meta.get("rag_model", ""),
+            "embedding": meta.get("embedding_model", ""),
+            "top_k": meta.get("retriever_config", {}).get("top_k", ""),
+            "total_queries": agg.get("n_questions"),
+            "success_rate": agg.get("success_rate"),
+            "correctness": agg.get("avg_answer_correctness"),
+            "context_relevance": agg.get("avg_context_relevance"),
+            "faithfulness": agg.get("avg_faithfulness"),
+            "answer_relevance": agg.get("avg_answer_relevance"),
+            "avg_quality": agg.get("avg_quality"),
+            "avg_latency_sec": agg.get("avg_latency"),
+            "avg_tokens_per_sec": agg.get("avg_tokens_per_sec"),
+            "avg_output_tokens": agg.get("avg_output_tokens"),
+            "avg_retrieval_score": agg.get("avg_retrieval_score"),
+            "avg_n_retrieved": agg.get("avg_n_retrieved"),
+        })
+
+    questions_data = []
+    for qi, q in enumerate(all_questions):
+        row = {"query_id": qi + 1, "query_text": q[:100] + ("…" if len(q) > 100 else "")}
+        for ri in range(n_runs):
+            r = q_map[q][ri]
+            prefix = f"run{ri+1}_"
+            if r is None:
+                row.update({
+                    prefix + "quality": None,
+                    prefix + "correctness": None,
+                    prefix + "context_rel": None,
+                    prefix + "faithfulness": None,
+                    prefix + "answer_rel": None,
+                    prefix + "latency": None,
+                    prefix + "tokens_per_sec": None,
+                    prefix + "output_tokens": None,
+                    prefix + "n_retrieved": None,
+                    prefix + "retrieval_score": None,
+                })
+            else:
+                ev = r.get("evaluation") or {}
+                q_vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
+                quality = round(sum(q_vals)/len(q_vals), 1) if q_vals else None
+                row.update({
+                    prefix + "quality": quality,
+                    prefix + "correctness": ev.get("answer_correctness"),
+                    prefix + "context_rel": ev.get("context_relevance"),
+                    prefix + "faithfulness": ev.get("faithfulness"),
+                    prefix + "answer_rel": ev.get("answer_relevance"),
+                    prefix + "latency": r.get("latency_sec"),
+                    prefix + "tokens_per_sec": r.get("tokens_per_sec"),
+                    prefix + "output_tokens": r.get("output_token_count"),
+                    prefix + "n_retrieved": r.get("n_retrieved"),
+                    prefix + "retrieval_score": r.get("avg_retrieval_score"),
+                })
+        questions_data.append(row)
+
+    scatter_data = []
+    for ri, run in enumerate(runs):
+        for r in run.get("results", []):
+            if r.get("status") != "success": continue
+            lat = r.get("latency_sec")
+            ev = r.get("evaluation") or {}
+            vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
+            qual = round(sum(vals)/len(vals), 1) if vals else None
+            if lat is not None and qual is not None:
+                scatter_data.append({
+                    "run": short_labels[ri],
+                    "query": r.get("query", "")[:80],
+                    "latency": round(lat, 3),
+                    "quality": qual
+                })
+
+    categories = sorted(set(
+        r.get("category", "—")
+        for run in runs
+        for r in run.get("results", [])
+        if r.get("category")
+    ))
+    cat_data = {}
+    for cat in categories:
+        cat_data[cat] = []
+        for ri, run in enumerate(runs):
+            results_in_cat = [r for r in run.get("results", []) if r.get("category") == cat and r.get("status") == "success"]
+            if not results_in_cat:
+                cat_data[cat].append(None)
+                continue
+            qs = []
+            for r in results_in_cat:
+                ev = r.get("evaluation") or {}
+                vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
+                qs.append(round(sum(vals)/len(vals), 1) if vals else None)
+            qs = [v for v in qs if v is not None]
+            cat_data[cat].append(round(sum(qs)/len(qs), 1) if qs else None)
+
+    categories_data = []
+    for cat in categories:
+        row = {"category": cat}
+        for ri in range(n_runs):
+            row[f"run_{short_labels[ri]}"] = cat_data[cat][ri]
+        categories_data.append(row)
+
+    chart_data = {
+        "radar": [{
+            "run": short_labels[i],
+            "correctness": a.get("avg_answer_correctness"),
+            "context_relevance": a.get("avg_context_relevance"),
+            "faithfulness": a.get("avg_faithfulness"),
+            "answer_relevance": a.get("avg_answer_relevance")
+        } for i, a in enumerate(aggs)],
+        "scatter": scatter_data,
+        "categories": categories_data
+    }
+
+    # Convert to JSON
+    agg_data_json = json.dumps(agg_data)
+    questions_json = json.dumps(questions_data)
+    chart_data_json = json.dumps(chart_data)
+
+    # ── Build HTML ──
 
     # 1. Run metadata cards
     run_cards_html = ""
@@ -545,7 +661,6 @@ def build_html(runs: list[dict]) -> str:
         except:
             pass
 
-        # Build hardware description clearly
         hw_parts = []
         if hw.get("cpu_model"):
             hw_parts.append(f'<span class="k">CPU</span><span class="v">{hw["cpu_model"]}</span>')
@@ -581,7 +696,7 @@ def build_html(runs: list[dict]) -> str:
           <div class="chip-row">{chips}</div>
         </div>"""
 
-    # 2. Summary table (unchanged)
+    # 2. Summary table
     def td_best(vals, val, higher=True, fmt="dec", decimals=2):
         cls = ""
         clean = [v for v in vals if v is not None]
@@ -616,7 +731,7 @@ def build_html(runs: list[dict]) -> str:
         agg_rows += td_best(nret_vals, agg.get("avg_n_retrieved"), True, "dec", 1)
         agg_rows += "</tr>"
 
-    # 3. Per-question table (unchanged)
+    # 3. Per-question table
     q_rows = ""
     for qi, q in enumerate(all_questions):
         results_for_q = q_map[q]
@@ -644,16 +759,10 @@ def build_html(runs: list[dict]) -> str:
             q_rows += f'<td style="text-align:center">{badge}<br><small style="color:var(--text-muted)">{safe(lat,"dec",1)}s · {safe(tps,"dec",0)} t/s</small></td>'
         q_rows += "</tr>"
 
-    # ── Chart data as JS (unchanged) ──
+    # Chart data JS
     labels_js = json.dumps(short_labels)
     ev_labels_js = json.dumps(ev_labels)
 
-    def agg_array(key):
-        return json.dumps([a.get(key) for a in aggs])
-
-    q_labels_js = json.dumps([f"Q{i+1}" for i in range(len(all_questions))])
-
-    # Radar
     radar_datasets_parts = []
     for ri, agg in enumerate(aggs):
         vals = [agg.get(f"avg_{k}") or 0 for k in ev_keys]
@@ -666,11 +775,9 @@ def build_html(runs: list[dict]) -> str:
         )
     radar_datasets_js = "[" + ",".join(radar_datasets_parts) + "]"
 
-    # Bar quality
     bar_raw = [f"[{','.join(str(a.get(f'avg_{k}') or 0) for k in ev_keys)}]" for a in aggs]
     bar_raw_js = "[" + ",".join(bar_raw) + "]"
 
-    # Line per-question quality
     q_datasets_js_parts = []
     for ri, run in enumerate(runs):
         per_q = []
@@ -691,7 +798,6 @@ def build_html(runs: list[dict]) -> str:
         )
     q_datasets_js = "[" + ",".join(q_datasets_js_parts) + "]"
 
-    # Scatter latency-quality
     scatter_datasets_parts = []
     for ri, run in enumerate(runs):
         pts = []
@@ -713,7 +819,6 @@ def build_html(runs: list[dict]) -> str:
         )
     scatter_datasets_js = "[" + ",".join(scatter_datasets_parts) + "]"
 
-    # Tokens/s per question
     tps_datasets_parts = []
     for ri, run in enumerate(runs):
         per_q = []
@@ -729,30 +834,6 @@ def build_html(runs: list[dict]) -> str:
         )
     tps_datasets_js = "[" + ",".join(tps_datasets_parts) + "]"
 
-    # Category bar (if categories present)
-    categories = sorted(set(
-        r.get("category", "—")
-        for run in runs
-        for r in run.get("results", [])
-        if r.get("category")
-    ))
-
-    cat_data = {}
-    for cat in categories:
-        cat_data[cat] = []
-        for ri, run in enumerate(runs):
-            results_in_cat = [r for r in run.get("results", []) if r.get("category") == cat and r.get("status") == "success"]
-            if not results_in_cat:
-                cat_data[cat].append(None)
-                continue
-            qs = []
-            for r in results_in_cat:
-                ev = r.get("evaluation") or {}
-                vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
-                qs.append(round(sum(vals)/len(vals), 1) if vals else None)
-            qs = [v for v in qs if v is not None]
-            cat_data[cat].append(round(sum(qs)/len(qs), 1) if qs else None)
-
     cat_bar_datasets_parts = []
     for ri in range(n_runs):
         vals = [cat_data[cat][ri] for cat in categories]
@@ -766,18 +847,20 @@ def build_html(runs: list[dict]) -> str:
     cat_bar_datasets_js = "[" + ",".join(cat_bar_datasets_parts) + "]"
     categories_js = json.dumps(categories)
 
-    # Per-question table header
-    pq_run_headers = "".join(f'<th>{short_labels[i]} <small style="font-size:.65rem">(quality · lat · tps)</small></th>' for i in range(n_runs))
-
-    # Conditional category tab
     cat_tab_button = ""
     cat_tab_panel = ""
     cat_bar_chart_js = ""
     if len(categories) > 1:
         cat_tab_button = "<button class='tab-btn' data-panel='tab-cat'>By Category</button>"
-        cat_tab_panel = f"""<div class='tab-panel' id='tab-cat'><div class='card'><button class='export-btn' onclick="exportChart('barCat','bar_category')">⬇ Export PNG</button><div class='chart-container'><canvas id='barCat'></canvas></div></div></div>"""
+        cat_tab_panel = f"""
+        <div class='tab-panel' id='tab-cat'>
+          <div class='card'>
+            <button class='export-btn' onclick="exportChart('barCat','bar_category')">⬇ PNG</button>
+            <button class='export-btn' onclick="exportCategoriesCSV()">📥 CSV</button>
+            <div class='chart-container'><canvas id='barCat'></canvas></div>
+          </div>
+        </div>"""
         cat_bar_chart_js = f"""
-// ── Bar by Category ──
 new Chart(document.getElementById('barCat'), {{
   type: 'bar',
   data: {{
@@ -794,9 +877,14 @@ new Chart(document.getElementById('barCat'), {{
   }}
 }});"""
 
-    # Build HTML
+    pq_run_headers = "".join(
+        f'<th>{short_labels[i]} <small style="font-size:.65rem">(quality · lat · tps)</small></th>'
+        for i in range(n_runs)
+    )
+
+    # ── HTML assembly ──
     html = f"""<!DOCTYPE html>
-<html lang="it">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -808,8 +896,14 @@ new Chart(document.getElementById('barCat'), {{
 
 <header>
   <div class="header-inner">
-    <h1>RAG Benchmark Report</h1>
-    <span class="subtitle">Generated {now_utc} &nbsp;·&nbsp; {n_runs} run{'s' if n_runs!=1 else ''} compared</span>
+    <div>
+      <h1>RAG Benchmark Report</h1>
+      <span class="subtitle">Generated {now_utc} &nbsp;·&nbsp; {n_runs} run{'s' if n_runs!=1 else ''} compared</span>
+    </div>
+    <div style="margin-left:auto; display:flex; gap:10px; align-items:center;">
+      <button onclick="exportAggregateCSV()" class="export-btn-header">📥 Aggregate CSV</button>
+      <button onclick="exportQuestionsCSV()" class="export-btn-header">📥 Per-Question CSV</button>
+    </div>
   </div>
 </header>
 
@@ -865,7 +959,8 @@ new Chart(document.getElementById('barCat'), {{
       <!-- Radar -->
       <div class="tab-panel active" id="tab-radar">
         <div class="card">
-          <button class="export-btn" onclick="exportChart('radarChart','radar_quality')">⬇ Export PNG</button>
+          <button class="export-btn" onclick="exportChart('radarChart','radar_quality')">⬇ PNG</button>
+          <button class="export-btn" onclick="exportRadarCSV()">📥 CSV</button>
           <div class="chart-container" style="height:380px">
             <canvas id="radarChart"></canvas>
           </div>
@@ -875,7 +970,8 @@ new Chart(document.getElementById('barCat'), {{
       <!-- Bar -->
       <div class="tab-panel" id="tab-bar">
         <div class="card">
-          <button class="export-btn" onclick="exportChart('barQuality','bar_quality')">⬇ Export PNG</button>
+          <button class="export-btn" onclick="exportChart('barQuality','bar_quality')">⬇ PNG</button>
+          <button class="export-btn" onclick="exportAggregateCSV()">📥 CSV</button>
           <div class="chart-container">
             <canvas id="barQuality"></canvas>
           </div>
@@ -885,7 +981,8 @@ new Chart(document.getElementById('barCat'), {{
       <!-- Per Question Line -->
       <div class="tab-panel" id="tab-perq">
         <div class="card">
-          <button class="export-btn" onclick="exportChart('linePerQ','line_per_question')">⬇ Export PNG</button>
+          <button class="export-btn" onclick="exportChart('linePerQ','line_per_question')">⬇ PNG</button>
+          <button class="export-btn" onclick="exportQuestionsCSV()">📥 CSV</button>
           <div class="chart-container tall">
             <canvas id="linePerQ"></canvas>
           </div>
@@ -901,28 +998,32 @@ new Chart(document.getElementById('barCat'), {{
     <div class="section-title"><span class="icon">⚡</span> Performance</div>
     <div class="chart-grid">
       <div class="card">
-        <button class="export-btn" onclick="exportChart('scatterLatQ','scatter_lat_quality')">⬇ Export PNG</button>
+        <button class="export-btn" onclick="exportChart('scatterLatQ','scatter_lat_quality')">⬇ PNG</button>
+        <button class="export-btn" onclick="exportScatterCSV()">📥 CSV</button>
         <div style="font-weight:700;margin-bottom:8px;font-size:.85rem">Latency vs Quality (per question)</div>
         <div class="chart-container">
           <canvas id="scatterLatQ"></canvas>
         </div>
       </div>
       <div class="card">
-        <button class="export-btn" onclick="exportChart('lineTps','line_tokens_per_sec')">⬇ Export PNG</button>
+        <button class="export-btn" onclick="exportChart('lineTps','line_tokens_per_sec')">⬇ PNG</button>
+        <button class="export-btn" onclick="exportQuestionsCSV()">📥 CSV</button>
         <div style="font-weight:700;margin-bottom:8px;font-size:.85rem">Tokens/s per question</div>
         <div class="chart-container">
           <canvas id="lineTps"></canvas>
         </div>
       </div>
       <div class="card">
-        <button class="export-btn" onclick="exportChart('barLatency','bar_latency')">⬇ Export PNG</button>
+        <button class="export-btn" onclick="exportChart('barLatency','bar_latency')">⬇ PNG</button>
+        <button class="export-btn" onclick="exportAggregateCSV()">📥 CSV</button>
         <div style="font-weight:700;margin-bottom:8px;font-size:.85rem">Average Latency (s) by run</div>
         <div class="chart-container short">
           <canvas id="barLatency"></canvas>
         </div>
       </div>
       <div class="card">
-        <button class="export-btn" onclick="exportChart('barTps','bar_tps')">⬇ Export PNG</button>
+        <button class="export-btn" onclick="exportChart('barTps','bar_tps')">⬇ PNG</button>
+        <button class="export-btn" onclick="exportAggregateCSV()">📥 CSV</button>
         <div style="font-weight:700;margin-bottom:8px;font-size:.85rem">Average Tokens/s by run</div>
         <div class="chart-container short">
           <canvas id="barTps"></canvas>
@@ -935,6 +1036,7 @@ new Chart(document.getElementById('barCat'), {{
   <section class="section">
     <div class="section-title"><span class="icon">🔍</span> Per-Question Detail</div>
     <div class="card">
+      <button class="export-btn" onclick="exportQuestionsCSV()">📥 CSV</button>
       <div class="table-wrap" style="max-height:520px;overflow-y:auto">
         <table class="q-table">
           <thead>
@@ -959,7 +1061,6 @@ new Chart(document.getElementById('barCat'), {{
 <script>
 {JS_UTILS}
 
-// ─── Chart defaults ───
 Chart.defaults.font.family = "'Lato', sans-serif";
 Chart.defaults.font.size = 12;
 Chart.defaults.color = '#6b6860';
@@ -967,6 +1068,9 @@ Chart.defaults.plugins.legend.position = 'bottom';
 
 const LABELS = {labels_js};
 const EV_LABELS = {ev_labels_js};
+const AGG_DATA = {agg_data_json};
+const QUESTIONS_DATA = {questions_json};
+const CHART_DATA = {chart_data_json};
 
 // ── Radar ──
 new Chart(document.getElementById('radarChart'), {{
@@ -983,7 +1087,7 @@ new Chart(document.getElementById('radarChart'), {{
   }}
 }});
 
-// ── Bar Quality (re-render) ──
+// ── Bar Quality ──
 (function() {{
   const existing = Chart.getChart('barQuality');
   if (existing) existing.destroy();
@@ -1015,7 +1119,7 @@ new Chart(document.getElementById('radarChart'), {{
 new Chart(document.getElementById('linePerQ'), {{
   type: 'line',
   data: {{
-    labels: {q_labels_js},
+    labels: {json.dumps([f"Q{i+1}" for i in range(len(all_questions))])},
     datasets: {q_datasets_js}
   }},
   options: {{
@@ -1031,7 +1135,7 @@ new Chart(document.getElementById('linePerQ'), {{
 
 {cat_bar_chart_js}
 
-// ── Scatter Latency vs Quality ──
+// ── Scatter ──
 new Chart(document.getElementById('scatterLatQ'), {{
   type: 'scatter',
   data: {{ datasets: {scatter_datasets_js} }},
@@ -1051,7 +1155,7 @@ new Chart(document.getElementById('scatterLatQ'), {{
 new Chart(document.getElementById('lineTps'), {{
   type: 'line',
   data: {{
-    labels: {q_labels_js},
+    labels: {json.dumps([f"Q{i+1}" for i in range(len(all_questions))])},
     datasets: {tps_datasets_js}
   }},
   options: {{
@@ -1067,7 +1171,7 @@ new Chart(document.getElementById('lineTps'), {{
 
 // ── Bar Avg Latency ──
 (function() {{
-  const latData = {agg_array("avg_latency")};
+  const latData = {json.dumps([a.get("avg_latency") for a in aggs])};
   new Chart(document.getElementById('barLatency'), {{
     type: 'bar',
     data: {{
@@ -1093,7 +1197,7 @@ new Chart(document.getElementById('lineTps'), {{
 
 // ── Bar Avg TPS ──
 (function() {{
-  const tpsData = {agg_array("avg_tokens_per_sec")};
+  const tpsData = {json.dumps([a.get("avg_tokens_per_sec") for a in aggs])};
   new Chart(document.getElementById('barTps'), {{
     type: 'bar',
     data: {{
