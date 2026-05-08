@@ -362,6 +362,21 @@ footer { text-align: center; font-size: .75rem; color: var(--text-light); paddin
   display: inline-block;   /* fits content exactly */
 }
 
+/* ── Category filter ── */
+.filter-card { padding: 16px 20px; }
+.filter-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+.filter-summary { font-size: .8rem; color: var(--text-muted); margin-left: auto; }
+.filter-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.filter-item {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 4px 10px;
+  font-size: .78rem;
+}
+.filter-item input { accent-color: var(--accent); }
+
 /* Use full width for tabbed charts to avoid horizontal squish */
 .tab-panel .export-card-wrapper {
   display: block;
@@ -440,23 +455,23 @@ function downloadCSV(csv, filename) {
 }
 
 function exportAggregateCSV() {
-    const csv = jsonToCSV(AGG_DATA);
+  const csv = jsonToCSV(CURRENT_AGG_DATA);
     downloadCSV(csv, 'aggregate_metrics.csv');
 }
 function exportQuestionsCSV() {
-    const csv = jsonToCSV(QUESTIONS_DATA);
+  const csv = jsonToCSV(CURRENT_QUESTIONS_DATA);
     downloadCSV(csv, 'questions_detail.csv');
 }
 function exportRadarCSV() {
-    const csv = jsonToCSV(CHART_DATA.radar);
+  const csv = jsonToCSV(CURRENT_CHART_DATA.radar);
     downloadCSV(csv, 'radar_quality.csv');
 }
 function exportScatterCSV() {
-    const csv = jsonToCSV(CHART_DATA.scatter);
+  const csv = jsonToCSV(CURRENT_CHART_DATA.scatter);
     downloadCSV(csv, 'scatter_latency_quality.csv');
 }
 function exportCategoriesCSV() {
-    const csv = jsonToCSV(CHART_DATA.categories);
+  const csv = jsonToCSV(CURRENT_CHART_DATA.categories);
     downloadCSV(csv, 'quality_by_category.csv');
 }
 
@@ -532,8 +547,8 @@ function cleanCell(text) {
 
 // funzione che prende direttamente i dati e li converte in markdown, senza passare per la tabella HTML (utile se vogliamo includere anche dati non mostrati nella tabella)
 function downloadPerQuestionMarkdown() {
-    if (!QUESTIONS_DATA || !QUESTIONS_DATA.length) return;
-  const first = QUESTIONS_DATA[0];
+    if (!CURRENT_QUESTIONS_DATA || !CURRENT_QUESTIONS_DATA.length) return;
+  const first = CURRENT_QUESTIONS_DATA[0];
   let runsCount = 0;
   while (first.hasOwnProperty(`run${runsCount+1}_quality`)) runsCount++;
 
@@ -545,7 +560,7 @@ function downloadPerQuestionMarkdown() {
   }
   md += '\\n|' + Array(runsCount + 3).fill('---').join('|') + '|\\n';
 
-  for (const q of QUESTIONS_DATA) {
+  for (const q of CURRENT_QUESTIONS_DATA) {
     md += `| ${q.query_id} | ${q.query_text} | ${q.category || ''} |`;
     for (let i = 1; i <= runsCount; i++) {
       const qv = q[`run${i}_quality`];
@@ -565,6 +580,399 @@ function downloadPerQuestionMarkdown() {
     a.download = 'per_question.md';
     a.click();
     URL.revokeObjectURL(a.href);
+}
+"""
+
+JS_FILTERS = """
+function escapeHtml(text) {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function normalizeCategory(q) {
+  const raw = (q.category || '').trim();
+  return raw ? raw : FALLBACK_CATEGORY;
+}
+
+function getAllCategories() {
+  const cats = new Set(QUESTIONS_DATA.map(normalizeCategory));
+  return Array.from(cats).sort((a, b) => a.localeCompare(b));
+}
+
+function getSelectedCategories() {
+  const selected = new Set();
+  document.querySelectorAll('.filter-item input[type="checkbox"]').forEach(cb => {
+    if (cb.checked) selected.add(cb.value);
+  });
+  return selected;
+}
+
+function updateFilterSummary(selectedCount, totalCount, shownCount) {
+  const summaryEl = document.getElementById('cat-summary');
+  if (!summaryEl) return;
+  summaryEl.textContent = `${shownCount} of ${totalCount} questions shown · ${selectedCount} categories selected`;
+}
+
+function buildFilterUI() {
+  const listEl = document.getElementById('cat-filter-list');
+  if (!listEl) return;
+  const categories = getAllCategories();
+  listEl.innerHTML = categories.map(cat => (
+    `<label class="filter-item"><input type="checkbox" value="${escapeHtml(cat)}" checked> ${escapeHtml(cat)}</label>`
+  )).join('');
+
+  listEl.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+    cb.addEventListener('change', () => applyCategoryFilter());
+  });
+
+  const selectAll = document.getElementById('cat-select-all');
+  const clearAll = document.getElementById('cat-clear-all');
+  selectAll?.addEventListener('click', () => {
+    listEl.querySelectorAll('input[type="checkbox"]').forEach(cb => cb.checked = true);
+    applyCategoryFilter();
+  });
+  clearAll?.addEventListener('click', () => {
+    listEl.querySelectorAll('input[type="checkbox"]').forEach(cb => cb.checked = false);
+    applyCategoryFilter();
+  });
+}
+
+function mean(values) {
+  const clean = values.filter(v => v !== null && v !== undefined && !Number.isNaN(v));
+  if (!clean.length) return null;
+  const sum = clean.reduce((a, b) => a + b, 0);
+  return sum / clean.length;
+}
+
+function roundVal(val, decimals) {
+  if (val === null || val === undefined) return null;
+  const factor = Math.pow(10, decimals);
+  return Math.round(val * factor) / factor;
+}
+
+function formatVal(val, fmt, decimals) {
+  if (val === null || val === undefined) return '—';
+  if (fmt === 'dec') return Number(val).toFixed(decimals);
+  if (fmt === 'pct') return Number(val).toFixed(decimals) + '%';
+  return String(val);
+}
+
+function scoreClass(val) {
+  if (val === null || val === undefined) return 'score-badge';
+  if (val >= 80) return 'score-badge high';
+  if (val >= 50) return 'score-badge mid';
+  return 'score-badge low';
+}
+
+function computeAggregates(filteredQuestions) {
+  const aggs = [];
+  for (let i = 0; i < LABELS.length; i++) {
+    const meta = AGG_DATA[i] || {};
+    const prefix = `run${i + 1}_`;
+    const quality = filteredQuestions.map(q => q[prefix + 'quality']);
+    const correctness = filteredQuestions.map(q => q[prefix + 'correctness']);
+    const contextRel = filteredQuestions.map(q => q[prefix + 'context_rel']);
+    const faithfulness = filteredQuestions.map(q => q[prefix + 'faithfulness']);
+    const answerRel = filteredQuestions.map(q => q[prefix + 'answer_rel']);
+    const latency = filteredQuestions.map(q => q[prefix + 'latency']);
+    const tps = filteredQuestions.map(q => q[prefix + 'tokens_per_sec']);
+    const outputTokens = filteredQuestions.map(q => q[prefix + 'output_tokens']);
+    const nRetrieved = filteredQuestions.map(q => q[prefix + 'n_retrieved']);
+    const retrievalScore = filteredQuestions.map(q => q[prefix + 'retrieval_score']);
+
+    const successCount = quality.filter(v => v !== null && v !== undefined).length;
+    const totalCount = filteredQuestions.length;
+
+    aggs.push({
+      run_id: meta.run_id,
+      run_name: meta.run_name || LABELS[i],
+      model: meta.model || '',
+      embedding: meta.embedding || '',
+      top_k: meta.top_k || '',
+      n_questions: totalCount,
+      avg_latency: roundVal(mean(latency), 2),
+      avg_tokens_per_sec: roundVal(mean(tps), 2),
+      avg_output_tokens: roundVal(mean(outputTokens), 2),
+      avg_n_retrieved: roundVal(mean(nRetrieved), 2),
+      avg_retrieval_score: roundVal(mean(retrievalScore), 2),
+      avg_quality: roundVal(mean(quality), 2),
+      avg_answer_correctness: roundVal(mean(correctness), 2),
+      avg_context_relevance: roundVal(mean(contextRel), 2),
+      avg_faithfulness: roundVal(mean(faithfulness), 2),
+      avg_answer_relevance: roundVal(mean(answerRel), 2),
+      success_rate: totalCount ? roundVal(successCount / totalCount * 100, 1) : null,
+    });
+  }
+  return aggs;
+}
+
+function computeCategoryData(filteredQuestions, categories) {
+  return categories.map(cat => {
+    const row = { category: cat };
+    for (let i = 0; i < LABELS.length; i++) {
+      const prefix = `run${i + 1}_`;
+      const vals = filteredQuestions
+        .filter(q => normalizeCategory(q) === cat)
+        .map(q => q[prefix + 'quality'])
+        .filter(v => v !== null && v !== undefined);
+      row[`run_${LABELS[i]}`] = vals.length ? roundVal(mean(vals), 1) : null;
+    }
+    return row;
+  });
+}
+
+function computeScatterData(filteredQuestions) {
+  const scatter = [];
+  for (let i = 0; i < LABELS.length; i++) {
+    const prefix = `run${i + 1}_`;
+    filteredQuestions.forEach(q => {
+      const lat = q[prefix + 'latency'];
+      const qual = q[prefix + 'quality'];
+      if (lat !== null && lat !== undefined && qual !== null && qual !== undefined) {
+        scatter.push({
+          run: LABELS[i],
+          query: (q.query_text || '').slice(0, 80),
+          latency: roundVal(lat, 3),
+          quality: roundVal(qual, 1)
+        });
+      }
+    });
+  }
+  return scatter;
+}
+
+function renderAggregateTable(aggs) {
+  const tbody = document.querySelector('#agg-table tbody');
+  if (!tbody) return;
+
+  const bestClass = (val, vals, higher) => {
+    if (val === null || val === undefined) return '';
+    const clean = vals.filter(v => v !== null && v !== undefined);
+    if (!clean.length) return '';
+    const best = higher ? Math.max(...clean) : Math.min(...clean);
+    return Math.abs(val - best) < 1e-6 ? ' class="best-val"' : '';
+  };
+
+  const qualityVals = aggs.map(a => a.avg_quality);
+  const latencyVals = aggs.map(a => a.avg_latency);
+  const tpsVals = aggs.map(a => a.avg_tokens_per_sec);
+  const tokensVals = aggs.map(a => a.avg_output_tokens);
+  const retrievalVals = aggs.map(a => a.avg_retrieval_score);
+  const nretVals = aggs.map(a => a.avg_n_retrieved);
+
+  const rows = aggs.map((agg, i) => {
+    const dot = `<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--c${i % 8});margin-right:6px;"></span>`;
+    let row = `<tr><td>${dot}${escapeHtml(LABELS[i])}</td>`;
+
+    const evKeys = ['avg_answer_correctness', 'avg_context_relevance', 'avg_faithfulness', 'avg_answer_relevance'];
+    evKeys.forEach(key => {
+      const vals = aggs.map(a => a[key]);
+      const val = agg[key];
+      row += `<td${bestClass(val, vals, true)}>${formatVal(val, 'dec', 1)}</td>`;
+    });
+
+    row += `<td${bestClass(agg.avg_quality, qualityVals, true)}>${formatVal(agg.avg_quality, 'dec', 1)}</td>`;
+    row += `<td${bestClass(agg.avg_latency, latencyVals, false)}>${formatVal(agg.avg_latency, 'dec', 2)}</td>`;
+    row += `<td${bestClass(agg.avg_tokens_per_sec, tpsVals, true)}>${formatVal(agg.avg_tokens_per_sec, 'dec', 1)}</td>`;
+    row += `<td${bestClass(agg.avg_output_tokens, tokensVals, true)}>${formatVal(agg.avg_output_tokens, 'dec', 0)}</td>`;
+    row += `<td${bestClass(agg.avg_retrieval_score, retrievalVals, true)}>${formatVal(agg.avg_retrieval_score, 'dec', 1)}</td>`;
+    row += `<td${bestClass(agg.avg_n_retrieved, nretVals, true)}>${formatVal(agg.avg_n_retrieved, 'dec', 1)}</td>`;
+    row += '</tr>';
+    return row;
+  });
+
+  tbody.innerHTML = rows.join('');
+}
+
+function renderPerQuestionTable(filteredQuestions) {
+  const tbody = document.querySelector('#q-table tbody');
+  if (!tbody) return;
+  const rows = filteredQuestions.map((q, idx) => {
+    const qShort = (q.query_text || '').length <= 80 ? (q.query_text || '') : (q.query_text || '').slice(0, 77) + '…';
+    const cat = normalizeCategory(q);
+    let row = `<tr><td class="mono" style="color:var(--text-muted)">Q${idx + 1}</td>` +
+      `<td style="max-width:280px;font-size:.78rem">${escapeHtml(qShort)}</td>` +
+      `<td style="font-size:.78rem;color:var(--text-muted)">${escapeHtml(cat)}</td>`;
+
+    for (let i = 0; i < LABELS.length; i++) {
+      const prefix = `run${i + 1}_`;
+      const quality = q[prefix + 'quality'];
+      const lat = q[prefix + 'latency'];
+      const tps = q[prefix + 'tokens_per_sec'];
+
+      if ((quality === null || quality === undefined) && (lat === null || lat === undefined) && (tps === null || tps === undefined)) {
+        row += '<td>—</td>';
+        continue;
+      }
+
+      const badge = `<span class="${scoreClass(quality)}">${quality !== null && quality !== undefined ? quality : 'N/A'}</span>`;
+      row += `<td style="text-align:center">${badge}<br><small style="color:var(--text-muted)">` +
+        `${formatVal(lat, 'dec', 1)}s · ${formatVal(tps, 'dec', 0)} t/s</small></td>`;
+    }
+    row += '</tr>';
+    return row;
+  });
+  tbody.innerHTML = rows.join('');
+}
+
+function updateCharts(filteredQuestions, aggs, categories) {
+  const labels = filteredQuestions.map((_, i) => `Q${i + 1}`);
+
+  const radarDatasets = aggs.map((agg, i) => ({
+    label: LABELS[i],
+    data: [
+      agg.avg_answer_correctness || 0,
+      agg.avg_context_relevance || 0,
+      agg.avg_faithfulness || 0,
+      agg.avg_answer_relevance || 0,
+    ],
+    borderColor: PALETTE[i % 8],
+    backgroundColor: PALETTE_ALPHA(i % 8, 0.18),
+    pointBackgroundColor: PALETTE[i % 8]
+  }));
+
+  const barRaw = aggs.map(agg => [
+    agg.avg_answer_correctness || 0,
+    agg.avg_context_relevance || 0,
+    agg.avg_faithfulness || 0,
+    agg.avg_answer_relevance || 0,
+  ]);
+
+  const perQDatasets = LABELS.map((lbl, i) => {
+    const prefix = `run${i + 1}_`;
+    const data = filteredQuestions.map(q => q[prefix + 'quality'] ?? null);
+    return {
+      label: lbl,
+      data,
+      borderColor: PALETTE[i % 8],
+      backgroundColor: PALETTE_ALPHA(i % 8, 0.12),
+      tension: 0.35,
+      pointRadius: 4,
+      pointHoverRadius: 6,
+      fill: false,
+      spanGaps: true,
+    };
+  });
+
+  const tpsDatasets = LABELS.map((lbl, i) => {
+    const prefix = `run${i + 1}_`;
+    const data = filteredQuestions.map(q => q[prefix + 'tokens_per_sec'] ?? null);
+    return {
+      label: lbl,
+      data,
+      borderColor: PALETTE[i % 8],
+      backgroundColor: PALETTE_ALPHA(i % 8, 0.12),
+      tension: 0.35,
+      pointRadius: 4,
+      pointHoverRadius: 6,
+      fill: false,
+      spanGaps: true,
+    };
+  });
+
+  const scatterDatasets = LABELS.map((lbl, i) => {
+    const prefix = `run${i + 1}_`;
+    const pts = [];
+    filteredQuestions.forEach(q => {
+      const lat = q[prefix + 'latency'];
+      const qual = q[prefix + 'quality'];
+      if (lat !== null && lat !== undefined && qual !== null && qual !== undefined) {
+        pts.push({ x: roundVal(lat, 3), y: roundVal(qual, 1) });
+      }
+    });
+    return {
+      label: lbl,
+      data: pts,
+      backgroundColor: PALETTE_ALPHA(i % 8, 0.6),
+      borderColor: PALETTE[i % 8],
+      pointRadius: 5,
+      pointHoverRadius: 7
+    };
+  });
+
+  if (radarChart) {
+    radarChart.data.labels = EV_LABELS;
+    radarChart.data.datasets = radarDatasets;
+    radarChart.update();
+  }
+  if (barQualityChart) {
+    barQualityChart.data.labels = EV_LABELS;
+    barQualityChart.data.datasets = barRaw.map((data, i) => ({
+      label: LABELS[i],
+      data,
+      backgroundColor: PALETTE_ALPHA(i, 0.75),
+      borderColor: PALETTE[i],
+      borderWidth: 1.5,
+    }));
+    barQualityChart.update();
+  }
+  if (linePerQChart) {
+    linePerQChart.data.labels = labels;
+    linePerQChart.data.datasets = perQDatasets;
+    linePerQChart.update();
+  }
+  if (scatterChart) {
+    scatterChart.data.datasets = scatterDatasets;
+    scatterChart.update();
+  }
+  if (lineTpsChart) {
+    lineTpsChart.data.labels = labels;
+    lineTpsChart.data.datasets = tpsDatasets;
+    lineTpsChart.update();
+  }
+  if (barLatencyChart) {
+    barLatencyChart.data.labels = LABELS;
+    barLatencyChart.data.datasets[0].data = aggs.map(a => a.avg_latency);
+    barLatencyChart.update();
+  }
+  if (barTpsChart) {
+    barTpsChart.data.labels = LABELS;
+    barTpsChart.data.datasets[0].data = aggs.map(a => a.avg_tokens_per_sec);
+    barTpsChart.update();
+  }
+
+  const catCanvas = document.getElementById('barCat');
+  if (catCanvas && barCatChart) {
+    const catData = computeCategoryData(filteredQuestions, categories);
+    barCatChart.data.labels = categories;
+    barCatChart.data.datasets = LABELS.map((lbl, i) => ({
+      label: lbl,
+      data: catData.map(row => row[`run_${lbl}`]),
+      backgroundColor: PALETTE_ALPHA(i, 0.75),
+      borderColor: PALETTE[i],
+      borderWidth: 1.5,
+    }));
+    barCatChart.update();
+  }
+}
+
+function applyCategoryFilter() {
+  const selected = getSelectedCategories();
+  const filteredQuestions = QUESTIONS_DATA.filter(q => selected.has(normalizeCategory(q)));
+  const selectedCategories = Array.from(selected).sort((a, b) => a.localeCompare(b));
+
+  CURRENT_QUESTIONS_DATA = filteredQuestions;
+  CURRENT_AGG_DATA = computeAggregates(filteredQuestions);
+  CURRENT_CHART_DATA = {
+    radar: CURRENT_AGG_DATA.map((a, i) => ({
+      run: LABELS[i],
+      correctness: a.avg_answer_correctness,
+      context_relevance: a.avg_context_relevance,
+      faithfulness: a.avg_faithfulness,
+      answer_relevance: a.avg_answer_relevance,
+    })),
+    scatter: computeScatterData(filteredQuestions),
+    categories: computeCategoryData(filteredQuestions, selectedCategories),
+  };
+
+  renderAggregateTable(CURRENT_AGG_DATA);
+  renderPerQuestionTable(filteredQuestions);
+  updateCharts(filteredQuestions, CURRENT_AGG_DATA, selectedCategories);
+  updateFilterSummary(selected.size, QUESTIONS_DATA.length, filteredQuestions.length);
 }
 """
 
@@ -830,7 +1238,7 @@ def build_html(runs: list[dict]) -> str:
           </div>
         </div>"""
         cat_bar_chart_js = f"""
-new Chart(document.getElementById('barCat'), {{
+barCatChart = new Chart(document.getElementById('barCat'), {{
   type: 'bar',
   data: {{
     labels: {categories_js},
@@ -991,6 +1399,19 @@ new Chart(document.getElementById('barCat'), {{
 </header>
 
 <div class="page-wrap">
+
+  <!-- ── Category Filter ── -->
+  <section class="section">
+    <div class="section-title"><span class="icon">🏷️</span> Category Filter</div>
+    <div class="card filter-card">
+      <div class="filter-actions">
+        <button class="export-btn" id="cat-select-all">Select all</button>
+        <button class="export-btn" id="cat-clear-all">Clear all</button>
+        <div class="filter-summary" id="cat-summary"></div>
+      </div>
+      <div class="filter-list" id="cat-filter-list"></div>
+    </div>
+  </section>
 
   <!-- ── Run Overview ── -->
   <section class="section">
@@ -1168,6 +1589,7 @@ new Chart(document.getElementById('barCat'), {{
 
 <script>
 {JS_UTILS}
+{JS_FILTERS}
 
 Chart.defaults.font.family = "'Lato', sans-serif";
 Chart.defaults.font.size = 12;
@@ -1180,8 +1602,22 @@ const AGG_DATA = {agg_data_json};
 const QUESTIONS_DATA = {questions_json};
 const CHART_DATA = {chart_data_json};
 
+const FALLBACK_CATEGORY = 'Uncategorized';
+let CURRENT_QUESTIONS_DATA = [...QUESTIONS_DATA];
+let CURRENT_AGG_DATA = [...AGG_DATA];
+let CURRENT_CHART_DATA = {{ ...CHART_DATA }};
+
+let radarChart;
+let barQualityChart;
+let linePerQChart;
+let scatterChart;
+let lineTpsChart;
+let barLatencyChart;
+let barTpsChart;
+let barCatChart;
+
 // ── Radar ──
-new Chart(document.getElementById('radarChart'), {{
+radarChart = new Chart(document.getElementById('radarChart'), {{
   type: 'radar',
   data: {{
     labels: EV_LABELS,
@@ -1200,7 +1636,7 @@ new Chart(document.getElementById('radarChart'), {{
   const existing = Chart.getChart('barQuality');
   if (existing) existing.destroy();
   const rawByRun = {bar_raw_js};
-  new Chart(document.getElementById('barQuality'), {{
+  barQualityChart = new Chart(document.getElementById('barQuality'), {{
     type: 'bar',
     data: {{
       labels: EV_LABELS,
@@ -1224,7 +1660,7 @@ new Chart(document.getElementById('radarChart'), {{
 }})();
 
 // ── Line Per-Question Quality ──
-new Chart(document.getElementById('linePerQ'), {{
+linePerQChart = new Chart(document.getElementById('linePerQ'), {{
   type: 'line',
   data: {{
     labels: {json.dumps([f"Q{i+1}" for i in range(len(all_questions))])},
@@ -1244,7 +1680,7 @@ new Chart(document.getElementById('linePerQ'), {{
 {cat_bar_chart_js}
 
 // ── Scatter ──
-new Chart(document.getElementById('scatterLatQ'), {{
+scatterChart = new Chart(document.getElementById('scatterLatQ'), {{
   type: 'scatter',
   data: {{ datasets: {scatter_datasets_js} }},
   options: {{
@@ -1260,7 +1696,7 @@ new Chart(document.getElementById('scatterLatQ'), {{
 }});
 
 // ── Line Tokens/s ──
-new Chart(document.getElementById('lineTps'), {{
+lineTpsChart = new Chart(document.getElementById('lineTps'), {{
   type: 'line',
   data: {{
     labels: {json.dumps([f"Q{i+1}" for i in range(len(all_questions))])},
@@ -1280,7 +1716,7 @@ new Chart(document.getElementById('lineTps'), {{
 // ── Bar Avg Latency ──
 (function() {{
   const latData = {json.dumps([a.get("avg_latency") for a in aggs])};
-  new Chart(document.getElementById('barLatency'), {{
+  barLatencyChart = new Chart(document.getElementById('barLatency'), {{
     type: 'bar',
     data: {{
       labels: LABELS,
@@ -1306,7 +1742,7 @@ new Chart(document.getElementById('lineTps'), {{
 // ── Bar Avg TPS ──
 (function() {{
   const tpsData = {json.dumps([a.get("avg_tokens_per_sec") for a in aggs])};
-  new Chart(document.getElementById('barTps'), {{
+  barTpsChart = new Chart(document.getElementById('barTps'), {{
     type: 'bar',
     data: {{
       labels: LABELS,
@@ -1329,6 +1765,8 @@ new Chart(document.getElementById('lineTps'), {{
   }});
 }})();
 
+buildFilterUI();
+applyCategoryFilter();
 initTabs();
 </script>
 </body>

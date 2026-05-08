@@ -113,3 +113,27 @@ Il flusso è:
 - I punteggi vengono poi salvati nella tabella `evaluations`.
 
 In sintesi: **l’evaluator valuta la qualità della risposta generata e dei contesti recuperati**, e ora che hai i contesti nel DB, la valutazione della `context_relevance` e `faithfulness` sarà molto più accurata.
+
+## Metriche disponibili
+### metriche aggregate:
+
+Model 	Correctness	Context Rel.	Faithfulness	Answer Rel. 	Avg Quality 	Avg Latency ↓ 	Avg Tok/s ↑ 	Avg Tokens 	Avg Ret.Score 	Avg N Retrieved
+
+### Quality Analysis
+- Quality Radar (avg by metric)
+- Quality by Metric (bars)
+- Quality per Question (line)
+- Quality by Category (bars)
+
+### Performance
+- Latency vs Quality (per question)
+- Tokens/s per question
+- Average Latency (s) by run
+- Average Tokens/s by run
+
+
+
+### Per-Question Detail
+| # | Query | qwen3.5:0.8b-q8_0 (Quality · Lat · Tps) | tripolskypetr/gemma4-uncens… (Quality · Lat · Tps) |
+|---|---|---|---|
+
