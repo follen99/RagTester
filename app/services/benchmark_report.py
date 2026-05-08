@@ -456,32 +456,47 @@ function exportCardPNG(wrapperId, filename) {
     });
 }
 
-// ── Markdown Table Export ──
+// ── Markdown Table Export (versione corretta) ──
 function downloadTableAsMarkdown(tableId, filename) {
     const table = document.getElementById(tableId);
     if (!table) return;
-    const rows = Array.from(table.querySelectorAll('tr'));
+    // Prendi le righe solo dal tbody (se esiste) altrimenti da tutta la tabella
+    const tbody = table.querySelector('tbody') || table;
+    const rows = Array.from(tbody.querySelectorAll('tr'));
     let md = '';
-    const headerCells = rows[0].querySelectorAll('th');
-    if (headerCells.length > 0) {
-        const headers = Array.from(headerCells).map(th => th.innerText.trim());
-        md += '| ' + headers.join(' | ') + ' |\\n';
-        md += '|' + headers.map(() => '---').join('|') + '|\\n';
-        for (let i = 1; i < rows.length; i++) {
-            const cells = rows[i].querySelectorAll('td');
-            if (cells.length === 0) continue;
-            const rowData = Array.from(cells).map(td => td.innerText.trim().replace(/\\|/g, '\\\\|'));
-            md += '| ' + rowData.join(' | ') + ' |\\n';
-        }
-    } else {
-        // No header: treat first row as data
-        for (const row of rows) {
-            const cells = row.querySelectorAll('td');
-            if (cells.length === 0) continue;
-            const rowData = Array.from(cells).map(td => td.innerText.trim().replace(/\\|/g, '\\\\|'));
-            md += '| ' + rowData.join(' | ') + ' |\\n';
+
+    // Cerca l'intestazione nel thead (se presente)
+    const thead = table.querySelector('thead');
+    let headers = [];
+    if (thead) {
+        const headerRow = thead.querySelector('tr');
+        if (headerRow) {
+            headers = Array.from(headerRow.querySelectorAll('th')).map(th => cleanCell(th.innerText));
         }
     }
+    if (headers.length === 0) {
+        // Fallback: cerca th nelle prime righe del tbody (caso non standard)
+        if (rows.length > 0) {
+            const firstRowCells = rows[0].querySelectorAll('th');
+            if (firstRowCells.length > 0) {
+                headers = Array.from(firstRowCells).map(th => cleanCell(th.innerText));
+                rows.shift(); // rimuovi la riga di intestazione
+            }
+        }
+    }
+
+    if (headers.length > 0) {
+        md += '| ' + headers.join(' | ') + ' |\\n';
+        md += '|' + headers.map(() => '---').join('|') + '|\\n';
+    }
+
+    for (const row of rows) {
+        const cells = row.querySelectorAll('td');
+        if (cells.length === 0) continue;
+        const rowData = Array.from(cells).map(td => cleanCell(td.innerText).replace(/\\|/g, '\\\\|'));
+        md += '| ' + rowData.join(' | ') + ' |\\n';
+    }
+
     const blob = new Blob([md], { type: 'text/markdown;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -489,6 +504,11 @@ function downloadTableAsMarkdown(tableId, filename) {
     a.download = filename + '.md';
     a.click();
     URL.revokeObjectURL(url);
+}
+
+function cleanCell(text) {
+    // Sostituisce newline, ritorni a capo e spazi multipli con uno spazio singolo
+    return text.replace(/\\s+/g, ' ').trim();
 }
 """
 
