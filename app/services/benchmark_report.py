@@ -3,7 +3,7 @@
 RAG Benchmark Report Generator
 Generates an HTML comparison report from multiple RAG benchmark JSON files.
 Now includes one-click CSV export for aggregate metrics, per-question details,
-and individual chart data.
+chart PNG exports (entire card with transparent margin), and Markdown table exports.
 """
 
 import argparse
@@ -353,31 +353,23 @@ footer { text-align: center; font-size: .75rem; color: var(--text-light); paddin
   transition: background .15s;
 }
 .export-btn-header:hover { background: var(--border); color: var(--text); }
+
+/* ── Export card wrapper (for PNG capture) ── */
+.export-card-wrapper {
+  background: transparent;
+  padding: 20px;
+  display: inline-block;   /* fits content exactly */
+}
 """
 
 JS_UTILS = """
-// Color palette (CSS var values resolved at runtime)
+// Color palette
 const PALETTE = ['#1a6b4a','#e8633a','#3a6bbf','#9b3abf','#c49a1a','#3abfbf','#bf3a6b','#6bbf3a'];
 const PALETTE_ALPHA = (i, a) => hexAlpha(PALETTE[i % PALETTE.length], a);
 
 function hexAlpha(hex, alpha) {
   const r = parseInt(hex.slice(1,3),16), g = parseInt(hex.slice(3,5),16), b = parseInt(hex.slice(5,7),16);
   return `rgba(${r},${g},${b},${alpha})`;
-}
-
-function exportChart(canvasId, filename) {
-  const canvas = document.getElementById(canvasId);
-  if (!canvas) return;
-  const tmpCanvas = document.createElement('canvas');
-  tmpCanvas.width = canvas.width; tmpCanvas.height = canvas.height;
-  const ctx = tmpCanvas.getContext('2d');
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, tmpCanvas.width, tmpCanvas.height);
-  ctx.drawImage(canvas, 0, 0);
-  const a = document.createElement('a');
-  a.href = tmpCanvas.toDataURL('image/png');
-  a.download = filename + '.png';
-  a.click();
 }
 
 function initTabs() {
@@ -401,13 +393,7 @@ function scoreBadge(val) {
   return `<span class="score-badge ${cls}">${val}</span>`;
 }
 
-function isBest(val, arr, higher=true) {
-  const clean = arr.filter(v => v !== null && v !== undefined);
-  if (!clean.length) return false;
-  return higher ? val === Math.max(...clean) : val === Math.min(...clean);
-}
-
-// ── CSV Export Utilities ──
+// ── CSV Utilities ──
 function jsonToCSV(data) {
     if (!data || !data.length) return '';
     const headers = Object.keys(data[0]);
@@ -438,25 +424,71 @@ function exportAggregateCSV() {
     const csv = jsonToCSV(AGG_DATA);
     downloadCSV(csv, 'aggregate_metrics.csv');
 }
-
 function exportQuestionsCSV() {
     const csv = jsonToCSV(QUESTIONS_DATA);
     downloadCSV(csv, 'questions_detail.csv');
 }
-
 function exportRadarCSV() {
     const csv = jsonToCSV(CHART_DATA.radar);
     downloadCSV(csv, 'radar_quality.csv');
 }
-
 function exportScatterCSV() {
     const csv = jsonToCSV(CHART_DATA.scatter);
     downloadCSV(csv, 'scatter_latency_quality.csv');
 }
-
 function exportCategoriesCSV() {
     const csv = jsonToCSV(CHART_DATA.categories);
     downloadCSV(csv, 'quality_by_category.csv');
+}
+
+// ── PNG Export (entire card with transparent margin) ──
+function exportCardPNG(wrapperId, filename) {
+    const wrapper = document.getElementById(wrapperId);
+    if (!wrapper) return;
+    html2canvas(wrapper, {
+        backgroundColor: null,   // transparent background
+        scale: 2,                // high resolution for print
+    }).then(canvas => {
+        const a = document.createElement('a');
+        a.href = canvas.toDataURL('image/png');
+        a.download = filename + '.png';
+        a.click();
+    });
+}
+
+// ── Markdown Table Export ──
+function downloadTableAsMarkdown(tableId, filename) {
+    const table = document.getElementById(tableId);
+    if (!table) return;
+    const rows = Array.from(table.querySelectorAll('tr'));
+    let md = '';
+    const headerCells = rows[0].querySelectorAll('th');
+    if (headerCells.length > 0) {
+        const headers = Array.from(headerCells).map(th => th.innerText.trim());
+        md += '| ' + headers.join(' | ') + ' |\\n';
+        md += '|' + headers.map(() => '---').join('|') + '|\\n';
+        for (let i = 1; i < rows.length; i++) {
+            const cells = rows[i].querySelectorAll('td');
+            if (cells.length === 0) continue;
+            const rowData = Array.from(cells).map(td => td.innerText.trim().replace(/\\|/g, '\\\\|'));
+            md += '| ' + rowData.join(' | ') + ' |\\n';
+        }
+    } else {
+        // No header: treat first row as data
+        for (const row of rows) {
+            const cells = row.querySelectorAll('td');
+            if (cells.length === 0) continue;
+            const rowData = Array.from(cells).map(td => td.innerText.trim().replace(/\\|/g, '\\\\|'));
+            md += '| ' + rowData.join(' | ') + ' |\\n';
+        }
+    }
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename + '.md';
+    a.click();
+    URL.revokeObjectURL(url);
 }
 """
 
@@ -524,7 +556,7 @@ def build_html(runs: list[dict]) -> str:
             if q in q_map:
                 q_map[q][ri] = r
 
-    # ── CSV Data preparation ──
+    # ── CSV Data ──
     agg_data = []
     for i, (run, agg) in enumerate(zip(runs, aggs)):
         meta = run.get("run_metadata", {})
@@ -555,18 +587,7 @@ def build_html(runs: list[dict]) -> str:
             r = q_map[q][ri]
             prefix = f"run{ri+1}_"
             if r is None:
-                row.update({
-                    prefix + "quality": None,
-                    prefix + "correctness": None,
-                    prefix + "context_rel": None,
-                    prefix + "faithfulness": None,
-                    prefix + "answer_rel": None,
-                    prefix + "latency": None,
-                    prefix + "tokens_per_sec": None,
-                    prefix + "output_tokens": None,
-                    prefix + "n_retrieved": None,
-                    prefix + "retrieval_score": None,
-                })
+                row.update({prefix + k: None for k in ["quality","correctness","context_rel","faithfulness","answer_rel","latency","tokens_per_sec","output_tokens","n_retrieved","retrieval_score"]})
             else:
                 ev = r.get("evaluation") or {}
                 q_vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
@@ -602,10 +623,7 @@ def build_html(runs: list[dict]) -> str:
                 })
 
     categories = sorted(set(
-        r.get("category", "—")
-        for run in runs
-        for r in run.get("results", [])
-        if r.get("category")
+        r.get("category", "—") for run in runs for r in run.get("results", []) if r.get("category")
     ))
     cat_data = {}
     for cat in categories:
@@ -631,25 +649,114 @@ def build_html(runs: list[dict]) -> str:
         categories_data.append(row)
 
     chart_data = {
-        "radar": [{
-            "run": short_labels[i],
-            "correctness": a.get("avg_answer_correctness"),
-            "context_relevance": a.get("avg_context_relevance"),
-            "faithfulness": a.get("avg_faithfulness"),
-            "answer_relevance": a.get("avg_answer_relevance")
-        } for i, a in enumerate(aggs)],
+        "radar": [{"run": short_labels[i], "correctness": a.get("avg_answer_correctness"), "context_relevance": a.get("avg_context_relevance"), "faithfulness": a.get("avg_faithfulness"), "answer_relevance": a.get("avg_answer_relevance")} for i, a in enumerate(aggs)],
         "scatter": scatter_data,
         "categories": categories_data
     }
 
-    # Convert to JSON
     agg_data_json = json.dumps(agg_data)
     questions_json = json.dumps(questions_data)
     chart_data_json = json.dumps(chart_data)
 
+    # ── Chart data for JS ──
+    labels_js = json.dumps(short_labels)
+    ev_labels_js = json.dumps(ev_labels)
+
+    radar_datasets_parts = []
+    for ri, agg in enumerate(aggs):
+        vals = [agg.get(f"avg_{k}") or 0 for k in ev_keys]
+        radar_datasets_parts.append(
+            f'{{"label":{json.dumps(short_labels[ri])},"data":{json.dumps(vals)},"borderColor":PALETTE[{ri%8}],"backgroundColor":PALETTE_ALPHA({ri%8},0.18),"pointBackgroundColor":PALETTE[{ri%8}]}}'
+        )
+    radar_datasets_js = "[" + ",".join(radar_datasets_parts) + "]"
+
+    bar_raw = [f"[{','.join(str(a.get(f'avg_{k}') or 0) for k in ev_keys)}]" for a in aggs]
+    bar_raw_js = "[" + ",".join(bar_raw) + "]"
+
+    q_datasets_js_parts = []
+    for ri, run in enumerate(runs):
+        per_q = []
+        for q in all_questions:
+            r = q_map[q][ri]
+            if r:
+                ev = r.get("evaluation") or {}
+                vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
+                per_q.append(round(sum(vals)/len(vals), 1) if vals else None)
+            else:
+                per_q.append(None)
+        q_datasets_js_parts.append(
+            f'{{"label":{json.dumps(short_labels[ri])},"data":{json.dumps(per_q)},"borderColor":PALETTE[{ri%8}],"backgroundColor":PALETTE_ALPHA({ri%8},0.12),"tension":0.35,"pointRadius":4,"pointHoverRadius":6,"fill":false,"spanGaps":true}}'
+        )
+    q_datasets_js = "[" + ",".join(q_datasets_js_parts) + "]"
+
+    scatter_datasets_parts = []
+    for ri, run in enumerate(runs):
+        pts = []
+        for r in run.get("results", []):
+            if r.get("status") != "success": continue
+            lat = r.get("latency_sec")
+            ev = r.get("evaluation") or {}
+            vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
+            qual = round(sum(vals)/len(vals), 1) if vals else None
+            if lat is not None and qual is not None:
+                pts.append({"x": round(lat, 3), "y": qual})
+        scatter_datasets_parts.append(
+            f'{{"label":{json.dumps(short_labels[ri])},"data":{json.dumps(pts)},"backgroundColor":PALETTE_ALPHA({ri%8},0.6),"borderColor":PALETTE[{ri%8}],"pointRadius":5,"pointHoverRadius":7}}'
+        )
+    scatter_datasets_js = "[" + ",".join(scatter_datasets_parts) + "]"
+
+    tps_datasets_parts = []
+    for ri, run in enumerate(runs):
+        per_q = [q_map[q][ri].get("tokens_per_sec") if q_map[q][ri] else None for q in all_questions]
+        tps_datasets_parts.append(
+            f'{{"label":{json.dumps(short_labels[ri])},"data":{json.dumps(per_q)},"borderColor":PALETTE[{ri%8}],"backgroundColor":PALETTE_ALPHA({ri%8},0.12),"tension":0.35,"pointRadius":4,"pointHoverRadius":6,"fill":false,"spanGaps":true}}'
+        )
+    tps_datasets_js = "[" + ",".join(tps_datasets_parts) + "]"
+
+    cat_bar_datasets_parts = []
+    for ri in range(n_runs):
+        vals = [cat_data[cat][ri] for cat in categories]
+        cat_bar_datasets_parts.append(
+            f'{{"label":{json.dumps(short_labels[ri])},"data":{json.dumps(vals)},"backgroundColor":PALETTE_ALPHA({ri%8},0.75),"borderColor":PALETTE[{ri%8}],"borderWidth":1.5}}'
+        )
+    cat_bar_datasets_js = "[" + ",".join(cat_bar_datasets_parts) + "]"
+    categories_js = json.dumps(categories)
+
+    cat_tab_button = ""
+    cat_tab_panel = ""
+    cat_bar_chart_js = ""
+    if len(categories) > 1:
+        cat_tab_button = "<button class='tab-btn' data-panel='tab-cat'>By Category</button>"
+        cat_tab_panel = f"""
+        <div class='tab-panel' id='tab-cat'>
+          <div id='export-card-cat' class='export-card-wrapper'>
+            <div class='card'>
+              <button class='export-btn' onclick="exportCardPNG('export-card-cat','bar_category')">⬇ PNG</button>
+              <button class='export-btn' onclick="exportCategoriesCSV()">📥 CSV</button>
+              <div class='chart-container'><canvas id='barCat'></canvas></div>
+            </div>
+          </div>
+        </div>"""
+        cat_bar_chart_js = f"""
+new Chart(document.getElementById('barCat'), {{
+  type: 'bar',
+  data: {{
+    labels: {categories_js},
+    datasets: {cat_bar_datasets_js}
+  }},
+  options: {{
+    responsive: true, maintainAspectRatio: false,
+    scales: {{
+      y: {{ min: 0, max: 100, grid: {{ color: '#eeecea' }}, title: {{ display: true, text: 'Avg Quality Score' }} }},
+      x: {{ grid: {{ display: false }} }}
+    }},
+    plugins: {{ legend: {{ position: 'bottom' }} }}
+  }}
+}});"""
+
     # ── Build HTML ──
 
-    # 1. Run metadata cards
+    # Run metadata cards
     run_cards_html = ""
     for i, (run, agg) in enumerate(zip(runs, aggs)):
         meta = run.get("run_metadata", {})
@@ -696,7 +803,7 @@ def build_html(runs: list[dict]) -> str:
           <div class="chip-row">{chips}</div>
         </div>"""
 
-    # 2. Summary table
+    # Summary table
     def td_best(vals, val, higher=True, fmt="dec", decimals=2):
         cls = ""
         clean = [v for v in vals if v is not None]
@@ -731,7 +838,7 @@ def build_html(runs: list[dict]) -> str:
         agg_rows += td_best(nret_vals, agg.get("avg_n_retrieved"), True, "dec", 1)
         agg_rows += "</tr>"
 
-    # 3. Per-question table
+    # Per-question table rows
     q_rows = ""
     for qi, q in enumerate(all_questions):
         results_for_q = q_map[q]
@@ -759,124 +866,6 @@ def build_html(runs: list[dict]) -> str:
             q_rows += f'<td style="text-align:center">{badge}<br><small style="color:var(--text-muted)">{safe(lat,"dec",1)}s · {safe(tps,"dec",0)} t/s</small></td>'
         q_rows += "</tr>"
 
-    # Chart data JS
-    labels_js = json.dumps(short_labels)
-    ev_labels_js = json.dumps(ev_labels)
-
-    radar_datasets_parts = []
-    for ri, agg in enumerate(aggs):
-        vals = [agg.get(f"avg_{k}") or 0 for k in ev_keys]
-        radar_datasets_parts.append(
-            f'{{"label":{json.dumps(short_labels[ri])},'
-            f'"data":{json.dumps(vals)},'
-            f'"borderColor":PALETTE[{ri%8}],'
-            f'"backgroundColor":PALETTE_ALPHA({ri%8},0.18),'
-            f'"pointBackgroundColor":PALETTE[{ri%8}]}}'
-        )
-    radar_datasets_js = "[" + ",".join(radar_datasets_parts) + "]"
-
-    bar_raw = [f"[{','.join(str(a.get(f'avg_{k}') or 0) for k in ev_keys)}]" for a in aggs]
-    bar_raw_js = "[" + ",".join(bar_raw) + "]"
-
-    q_datasets_js_parts = []
-    for ri, run in enumerate(runs):
-        per_q = []
-        for q in all_questions:
-            r = q_map[q][ri]
-            if r:
-                ev = r.get("evaluation") or {}
-                vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
-                per_q.append(round(sum(vals)/len(vals), 1) if vals else None)
-            else:
-                per_q.append(None)
-        q_datasets_js_parts.append(
-            f'{{"label":{json.dumps(short_labels[ri])},'
-            f'"data":{json.dumps(per_q)},'
-            f'"borderColor":PALETTE[{ri%8}],'
-            f'"backgroundColor":PALETTE_ALPHA({ri%8},0.12),'
-            f'"tension":0.35,"pointRadius":4,"pointHoverRadius":6,"fill":false,"spanGaps":true}}'
-        )
-    q_datasets_js = "[" + ",".join(q_datasets_js_parts) + "]"
-
-    scatter_datasets_parts = []
-    for ri, run in enumerate(runs):
-        pts = []
-        for r in run.get("results", []):
-            if r.get("status") != "success":
-                continue
-            lat = r.get("latency_sec")
-            ev = r.get("evaluation") or {}
-            vals = [ev.get(k) for k in ev_keys if ev.get(k) is not None]
-            qual = round(sum(vals)/len(vals), 1) if vals else None
-            if lat is not None and qual is not None:
-                pts.append({"x": round(lat, 3), "y": qual})
-        scatter_datasets_parts.append(
-            f'{{"label":{json.dumps(short_labels[ri])},'
-            f'"data":{json.dumps(pts)},'
-            f'"backgroundColor":PALETTE_ALPHA({ri%8},0.6),'
-            f'"borderColor":PALETTE[{ri%8}],'
-            f'"pointRadius":5,"pointHoverRadius":7}}'
-        )
-    scatter_datasets_js = "[" + ",".join(scatter_datasets_parts) + "]"
-
-    tps_datasets_parts = []
-    for ri, run in enumerate(runs):
-        per_q = []
-        for q in all_questions:
-            r = q_map[q][ri]
-            per_q.append(r.get("tokens_per_sec") if r else None)
-        tps_datasets_parts.append(
-            f'{{"label":{json.dumps(short_labels[ri])},'
-            f'"data":{json.dumps(per_q)},'
-            f'"borderColor":PALETTE[{ri%8}],'
-            f'"backgroundColor":PALETTE_ALPHA({ri%8},0.12),'
-            f'"tension":0.35,"pointRadius":4,"pointHoverRadius":6,"fill":false,"spanGaps":true}}'
-        )
-    tps_datasets_js = "[" + ",".join(tps_datasets_parts) + "]"
-
-    cat_bar_datasets_parts = []
-    for ri in range(n_runs):
-        vals = [cat_data[cat][ri] for cat in categories]
-        cat_bar_datasets_parts.append(
-            f'{{"label":{json.dumps(short_labels[ri])},'
-            f'"data":{json.dumps(vals)},'
-            f'"backgroundColor":PALETTE_ALPHA({ri%8},0.75),'
-            f'"borderColor":PALETTE[{ri%8}],'
-            f'"borderWidth":1.5}}'
-        )
-    cat_bar_datasets_js = "[" + ",".join(cat_bar_datasets_parts) + "]"
-    categories_js = json.dumps(categories)
-
-    cat_tab_button = ""
-    cat_tab_panel = ""
-    cat_bar_chart_js = ""
-    if len(categories) > 1:
-        cat_tab_button = "<button class='tab-btn' data-panel='tab-cat'>By Category</button>"
-        cat_tab_panel = f"""
-        <div class='tab-panel' id='tab-cat'>
-          <div class='card'>
-            <button class='export-btn' onclick="exportChart('barCat','bar_category')">⬇ PNG</button>
-            <button class='export-btn' onclick="exportCategoriesCSV()">📥 CSV</button>
-            <div class='chart-container'><canvas id='barCat'></canvas></div>
-          </div>
-        </div>"""
-        cat_bar_chart_js = f"""
-new Chart(document.getElementById('barCat'), {{
-  type: 'bar',
-  data: {{
-    labels: {categories_js},
-    datasets: {cat_bar_datasets_js}
-  }},
-  options: {{
-    responsive: true, maintainAspectRatio: false,
-    scales: {{
-      y: {{ min: 0, max: 100, grid: {{ color: '#eeecea' }}, title: {{ display: true, text: 'Avg Quality Score' }} }},
-      x: {{ grid: {{ display: false }} }}
-    }},
-    plugins: {{ legend: {{ position: 'bottom' }} }}
-  }}
-}});"""
-
     pq_run_headers = "".join(
         f'<th>{short_labels[i]} <small style="font-size:.65rem">(quality · lat · tps)</small></th>'
         for i in range(n_runs)
@@ -890,6 +879,7 @@ new Chart(document.getElementById('barCat'), {{
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RAG Benchmark Report</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script src="https://html2canvas.hertzen.com/dist/html2canvas.min.js"></script>
 <style>{CSS}</style>
 </head>
 <body>
@@ -924,8 +914,11 @@ new Chart(document.getElementById('barCat'), {{
       <p style="font-size:.8rem;color:var(--text-muted);margin-bottom:12px">
         <strong>Bold</strong> = best value per column. Quality scores: 0–100.
       </p>
+      <div style="display:flex; gap:8px; margin-bottom:8px;">
+        <button class="export-btn" onclick="downloadTableAsMarkdown('agg-table','aggregate_metrics')">📥 MD</button>
+      </div>
       <div class="table-wrap">
-        <table>
+        <table id="agg-table">
           <thead>
             <tr>
               <th>Model</th>
@@ -958,33 +951,39 @@ new Chart(document.getElementById('barCat'), {{
     <div>
       <!-- Radar -->
       <div class="tab-panel active" id="tab-radar">
-        <div class="card">
-          <button class="export-btn" onclick="exportChart('radarChart','radar_quality')">⬇ PNG</button>
-          <button class="export-btn" onclick="exportRadarCSV()">📥 CSV</button>
-          <div class="chart-container" style="height:380px">
-            <canvas id="radarChart"></canvas>
+        <div id='export-card-radar' class='export-card-wrapper'>
+          <div class='card'>
+            <button class='export-btn' onclick="exportCardPNG('export-card-radar','radar_quality')">⬇ PNG</button>
+            <button class='export-btn' onclick="exportRadarCSV()">📥 CSV</button>
+            <div class='chart-container' style='height:380px'>
+              <canvas id='radarChart'></canvas>
+            </div>
           </div>
         </div>
       </div>
 
       <!-- Bar -->
       <div class="tab-panel" id="tab-bar">
-        <div class="card">
-          <button class="export-btn" onclick="exportChart('barQuality','bar_quality')">⬇ PNG</button>
-          <button class="export-btn" onclick="exportAggregateCSV()">📥 CSV</button>
-          <div class="chart-container">
-            <canvas id="barQuality"></canvas>
+        <div id='export-card-bar' class='export-card-wrapper'>
+          <div class='card'>
+            <button class='export-btn' onclick="exportCardPNG('export-card-bar','bar_quality')">⬇ PNG</button>
+            <button class='export-btn' onclick="exportAggregateCSV()">📥 CSV</button>
+            <div class='chart-container'>
+              <canvas id='barQuality'></canvas>
+            </div>
           </div>
         </div>
       </div>
 
       <!-- Per Question Line -->
       <div class="tab-panel" id="tab-perq">
-        <div class="card">
-          <button class="export-btn" onclick="exportChart('linePerQ','line_per_question')">⬇ PNG</button>
-          <button class="export-btn" onclick="exportQuestionsCSV()">📥 CSV</button>
-          <div class="chart-container tall">
-            <canvas id="linePerQ"></canvas>
+        <div id='export-card-line' class='export-card-wrapper'>
+          <div class='card'>
+            <button class='export-btn' onclick="exportCardPNG('export-card-line','line_per_question')">⬇ PNG</button>
+            <button class='export-btn' onclick="exportQuestionsCSV()">📥 CSV</button>
+            <div class='chart-container tall'>
+              <canvas id='linePerQ'></canvas>
+            </div>
           </div>
         </div>
       </div>
@@ -997,36 +996,44 @@ new Chart(document.getElementById('barCat'), {{
   <section class="section">
     <div class="section-title"><span class="icon">⚡</span> Performance</div>
     <div class="chart-grid">
-      <div class="card">
-        <button class="export-btn" onclick="exportChart('scatterLatQ','scatter_lat_quality')">⬇ PNG</button>
-        <button class="export-btn" onclick="exportScatterCSV()">📥 CSV</button>
-        <div style="font-weight:700;margin-bottom:8px;font-size:.85rem">Latency vs Quality (per question)</div>
-        <div class="chart-container">
-          <canvas id="scatterLatQ"></canvas>
+      <div id='export-card-scatter' class='export-card-wrapper'>
+        <div class='card'>
+          <button class='export-btn' onclick="exportCardPNG('export-card-scatter','scatter_lat_quality')">⬇ PNG</button>
+          <button class='export-btn' onclick="exportScatterCSV()">📥 CSV</button>
+          <div style='font-weight:700;margin-bottom:8px;font-size:.85rem'>Latency vs Quality (per question)</div>
+          <div class='chart-container'>
+            <canvas id='scatterLatQ'></canvas>
+          </div>
         </div>
       </div>
-      <div class="card">
-        <button class="export-btn" onclick="exportChart('lineTps','line_tokens_per_sec')">⬇ PNG</button>
-        <button class="export-btn" onclick="exportQuestionsCSV()">📥 CSV</button>
-        <div style="font-weight:700;margin-bottom:8px;font-size:.85rem">Tokens/s per question</div>
-        <div class="chart-container">
-          <canvas id="lineTps"></canvas>
+      <div id='export-card-tps' class='export-card-wrapper'>
+        <div class='card'>
+          <button class='export-btn' onclick="exportCardPNG('export-card-tps','line_tokens_per_sec')">⬇ PNG</button>
+          <button class='export-btn' onclick="exportQuestionsCSV()">📥 CSV</button>
+          <div style='font-weight:700;margin-bottom:8px;font-size:.85rem'>Tokens/s per question</div>
+          <div class='chart-container'>
+            <canvas id='lineTps'></canvas>
+          </div>
         </div>
       </div>
-      <div class="card">
-        <button class="export-btn" onclick="exportChart('barLatency','bar_latency')">⬇ PNG</button>
-        <button class="export-btn" onclick="exportAggregateCSV()">📥 CSV</button>
-        <div style="font-weight:700;margin-bottom:8px;font-size:.85rem">Average Latency (s) by run</div>
-        <div class="chart-container short">
-          <canvas id="barLatency"></canvas>
+      <div id='export-card-lat' class='export-card-wrapper'>
+        <div class='card'>
+          <button class='export-btn' onclick="exportCardPNG('export-card-lat','bar_latency')">⬇ PNG</button>
+          <button class='export-btn' onclick="exportAggregateCSV()">📥 CSV</button>
+          <div style='font-weight:700;margin-bottom:8px;font-size:.85rem'>Average Latency (s) by run</div>
+          <div class='chart-container short'>
+            <canvas id='barLatency'></canvas>
+          </div>
         </div>
       </div>
-      <div class="card">
-        <button class="export-btn" onclick="exportChart('barTps','bar_tps')">⬇ PNG</button>
-        <button class="export-btn" onclick="exportAggregateCSV()">📥 CSV</button>
-        <div style="font-weight:700;margin-bottom:8px;font-size:.85rem">Average Tokens/s by run</div>
-        <div class="chart-container short">
-          <canvas id="barTps"></canvas>
+      <div id='export-card-tpsbar' class='export-card-wrapper'>
+        <div class='card'>
+          <button class='export-btn' onclick="exportCardPNG('export-card-tpsbar','bar_tps')">⬇ PNG</button>
+          <button class='export-btn' onclick="exportAggregateCSV()">📥 CSV</button>
+          <div style='font-weight:700;margin-bottom:8px;font-size:.85rem'>Average Tokens/s by run</div>
+          <div class='chart-container short'>
+            <canvas id='barTps'></canvas>
+          </div>
         </div>
       </div>
     </div>
@@ -1036,9 +1043,12 @@ new Chart(document.getElementById('barCat'), {{
   <section class="section">
     <div class="section-title"><span class="icon">🔍</span> Per-Question Detail</div>
     <div class="card">
-      <button class="export-btn" onclick="exportQuestionsCSV()">📥 CSV</button>
+      <div style="display:flex; gap:8px; margin-bottom:8px;">
+        <button class="export-btn" onclick="exportQuestionsCSV()">📥 CSV</button>
+        <button class="export-btn" onclick="downloadTableAsMarkdown('q-table','per_question')">📥 MD</button>
+      </div>
       <div class="table-wrap" style="max-height:520px;overflow-y:auto">
-        <table class="q-table">
+        <table id="q-table" class="q-table">
           <thead>
             <tr>
               <th>#</th>
