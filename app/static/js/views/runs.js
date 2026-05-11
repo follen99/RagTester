@@ -10,7 +10,7 @@ function getIcon(status, type) {
   return icons[status] || icons.pending;
 }
 
-let _runPollHandle = null;
+// Poll handles moved to polling section below — declared there to avoid hoisting confusion.
 const _runViewState = new Map();
 
 function _getRunViewState(rid) {
@@ -103,6 +103,63 @@ async function renderRunsTab(pid) {
     <div id="run-detail-wrap"></div>
   `;
   await refreshRunsList(pid);
+  // Check for stale jobs from a previous session (crash / forced restart)
+  _checkBootHealth(pid);
+}
+
+async function _checkBootHealth(pid) {
+  try {
+    const res = await fetch(`/api/projects/${pid}/runs/health-check`);
+    const data = await res.json();
+    const stale = data.stale_jobs || [];
+    if (!stale.length) return;
+
+    const jobRows = stale.map(j => `
+      <tr>
+        <td style="padding:4px 8px">${esc(j.run_name || `Run #${j.run_id}`)}</td>
+        <td style="padding:4px 8px">${j.job_type === 'run_execution' ? '🔵 Ask' : '🟣 Evaluate'}</td>
+        <td style="padding:4px 8px">${j.progress ?? 0}/${j.total ?? '?'}</td>
+        <td style="padding:4px 8px" class="text-muted" style="font-size:11px">${(j.created_at || '').slice(0, 16)}</td>
+      </tr>
+    `).join('');
+
+    openModal(`
+      <div class="modal-title">⚠️ Jobs rimasti appesi</div>
+      <p style="font-size:14px;margin-bottom:12px">
+        Sono stati rilevati ${stale.length} job rimasti in esecuzione dall'ultima sessione
+        (probabilmente per un riavvio o crash dell'applicazione).
+      </p>
+      <table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:16px">
+        <thead>
+          <tr style="text-align:left;border-bottom:1px solid var(--border)">
+            <th style="padding:4px 8px">Run</th>
+            <th style="padding:4px 8px">Tipo</th>
+            <th style="padding:4px 8px">Progresso</th>
+            <th style="padding:4px 8px">Avviato</th>
+          </tr>
+        </thead>
+        <tbody>${jobRows}</tbody>
+      </table>
+      <p style="font-size:13px;color:var(--text-muted);margin-bottom:16px">
+        Puoi resettarli ora (li segna come errore e libera le run) oppure lasciarli e gestirli manualmente.
+      </p>
+      <div class="btn-row">
+        <button class="btn-danger" onclick="_resetStaleJobs(${pid})">Reset automatico</button>
+        <button class="btn-secondary" onclick="closeModal()">Lascia stare</button>
+      </div>
+    `);
+  } catch (_) { /* non-fatal, health check silenzioso */ }
+}
+
+async function _resetStaleJobs(pid) {
+  try {
+    await fetch(`/api/projects/${pid}/runs/health-check/reset-stale`, { method: 'POST' });
+    closeModal();
+    toast('Job resettati. Le run coinvolte sono state marcate come errore.', 'info');
+    await refreshRunsList(pid);
+  } catch (e) {
+    toast('Errore durante il reset', 'error');
+  }
 }
 
 async function refreshRunsList(pid) {
@@ -123,7 +180,9 @@ async function refreshRunsList(pid) {
     </thead>
     <tbody>
       ${runs.map(r => {
-    const avgScore = r.evaluated_count > 0 ? "—" : "—";
+    const avgScore = r.evaluated_count > 0 && r.avg_correctness != null
+      ? Math.round(r.avg_correctness)
+      : "—";
     const askBtnText = r.success_count > 0 ? "Re-Ask" : "Ask";
     const evalBtnText = r.evaluated_count > 0 ? "Re-Evaluate" : "Evaluate";
     return `<tr>
@@ -131,7 +190,7 @@ async function refreshRunsList(pid) {
           <td class="text-mono" style="font-size:11px">${esc(r.rag_model || "—")}</td>
           <td class="text-mono">${r.success_count || 0}/${r.total_items || 0}</td>
           <td class="text-mono">${r.evaluated_count || 0}/${r.success_count || 0}</td>
-          <td>—</td>
+          <td class="text-mono">${avgScore}</td>
           <td>${statusBadge(r.status)}</td>
           <td class="text-muted">${r.created_at.slice(0, 10)}</td>
           <td>
@@ -429,35 +488,69 @@ async function deleteRun(pid, rid) {
 
 // ── Progress polling ──────────────────────────────────────────────────────────
 
+// Global handles: one per type so concurrent runs don't leak pollers.
+let _runPollHandle = null;
+let _evalPollHandle = null;
+
 function _startRunPolling(pid, rid) {
   if (_runPollHandle) _runPollHandle.stop();
   _runPollHandle = poll(async () => {
-    const prog = await API.getRunProgress(pid, rid);
-    const rp = prog.run || {};
-    _updateProgressUI(rid, rp, "run");
-    if (rp.status === "done" || rp.status === "error") {
-      await refreshRunsList(pid);
-      await openRunDetail(pid, rid);
-      return true;
+    try {
+      const prog = await API.getRunProgress(pid, rid);
+      const rp = prog.run || {};
+      console.log("[runPoller] tick — run.status:", rp.status, "done:", rp.done, "/", rp.total, "results:", prog.results?.length);
+      _updateProgressUI(rid, rp, "run");
+
+      if (Array.isArray(prog.results)) {
+        const state = _getRunViewState(rid);
+        state.results = prog.results;
+        state.hasEvals = prog.results.some(r => r.answer_correctness != null);
+        try { _renderResultsSectionInto(pid, rid); } catch (_) { }
+      }
+
+      if (rp.status === "done" || rp.status === "error" || rp.status === "cancelled") {
+        _runPollHandle = null;
+        await refreshRunsList(pid);
+        await openRunDetail(pid, rid, { skipPollerStart: true });
+        return true;
+      }
+      return false;
+    } catch (err) {
+      // Never let an exception kill the poller — log and keep going
+      console.warn("[runPoller] tick error:", err);
+      return false;
     }
-    return false;
-  }, 1200);
+  }, 1500);
 }
 
 function _startEvalPolling(pid, rid) {
-  const key = `eval_${rid}`;
-  const poller = poll(async () => {
-    const prog = await API.getRunProgress(pid, rid);
-    const ep = prog.eval || {};
-    _updateProgressUI(rid, ep, "eval");
-    if (ep.status === "done" || ep.status === "error") {
-      await refreshRunsList(pid);
-      await openRunDetail(pid, rid);
-      poller.stop();
-      return true;
+  if (_evalPollHandle) _evalPollHandle.stop();
+  _evalPollHandle = poll(async () => {
+    try {
+      const prog = await API.getRunProgress(pid, rid);
+      const ep = prog.eval || {};
+      _updateProgressUI(rid, ep, "eval");
+
+      if (Array.isArray(prog.results)) {
+        const state = _getRunViewState(rid);
+        state.results = prog.results;
+        state.hasEvals = prog.results.some(r => r.answer_correctness != null);
+        try { _renderResultsSectionInto(pid, rid); } catch (_) { }
+        try { _updateSummaryMetrics(rid); } catch (_) { }
+      }
+
+      if (ep.status === "done" || ep.status === "error" || ep.status === "cancelled") {
+        _evalPollHandle = null;
+        await refreshRunsList(pid);
+        await openRunDetail(pid, rid, { skipPollerStart: true });
+        return true;
+      }
+      return false;
+    } catch (err) {
+      console.warn("[evalPoller] tick error:", err);
+      return false;
     }
-    return false;
-  }, 1500);
+  }, 1800);
 }
 
 function _updateProgressUI(rid, prog, type) {
@@ -477,16 +570,39 @@ function _updateProgressUI(rid, prog, type) {
 }
 
 async function cancelJob(rid, type) {
-  const endpoint = type === 'run' ? `/api/projects/${_currentPid}/runs/${rid}/execute/cancel` : `/api/projects/${_currentPid}/runs/${rid}/evaluate/cancel`;
+  const endpoint = type === 'run'
+    ? `/api/projects/${_currentPid}/runs/${rid}/execute/cancel`
+    : `/api/projects/${_currentPid}/runs/${rid}/evaluate/cancel`;
+
+  // Immediately stop the poller so we don't keep polling a cancelling job
+  if (type === 'run' && _runPollHandle) { _runPollHandle.stop(); _runPollHandle = null; }
+  if (type === 'eval' && _evalPollHandle) { _evalPollHandle.stop(); _evalPollHandle = null; }
+
+  // Visually disable the stop button immediately to prevent double-click
+  const btn = document.querySelector(`[onclick="cancelJob(${rid}, '${type}')"]`);
+  if (btn) { btn.disabled = true; btn.textContent = 'Stopping…'; }
+
   try {
-    await fetch(endpoint, { method: 'POST' });
-    toast("Stopping...", "info");
-  } catch (e) { }
+    const res = await fetch(endpoint, { method: 'POST' });
+    const data = await res.json();
+    if (data.status === 'no_active_job') {
+      toast('Nessun job attivo da fermare', 'info');
+    } else {
+      toast('Stop inviato — attendi completamento operazione corrente…', 'info');
+    }
+    // Refresh after a short delay to pick up the cancelled state
+    setTimeout(async () => {
+      await refreshRunsList(_currentPid);
+      await openRunDetail(_currentPid, rid);
+    }, 1500);
+  } catch (e) {
+    toast('Errore durante lo stop', 'error');
+  }
 }
 
 // ── Run detail ────────────────────────────────────────────────────────────────
 
-async function openRunDetail(pid, rid) {
+async function openRunDetail(pid, rid, options = {}) {
   const [runData, summary] = await Promise.all([
     API.getRun(pid, rid),
     API.getRunSummary(pid, rid).catch(() => ({})),
@@ -546,7 +662,9 @@ async function openRunDetail(pid, rid) {
 
   _renderResultsSectionInto(pid, rid);
 
-  if (isRunning) _startRunPolling(pid, rid);
+  // Only auto-start the poller if explicitly requested (not when called from
+  // within an already-running poller tick, which passes skipPollerStart=true)
+  if (isRunning && !options.skipPollerStart) _startRunPolling(pid, rid);
 }
 
 function _renderResultsSectionInto(pid, rid) {

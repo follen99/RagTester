@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from typing import Dict
 
 from flask import Blueprint, jsonify, request
 
@@ -16,6 +17,94 @@ from ..services.job_manager import (
 )
 
 bp = Blueprint("runs", __name__, url_prefix="/api/projects/<int:project_id>/runs")
+
+# ── Stop-event registry ───────────────────────────────────────────────────────
+# Maps job_key → threading.Event so that cancel requests can immediately
+# signal the worker thread to abort in-flight HTTP calls, not just between items.
+#
+# HOW TO USE stop_event IN runner.py / evaluator.py:
+# ─────────────────────────────────────────────────
+# Both run_tests_for_run() and evaluate_run() now receive a `stop_event`
+# (threading.Event). Use it to abort long-running HTTP/LLM calls promptly:
+#
+#   import httpx
+#   # For the RAG HTTP call in runner.py:
+#   timeout = httpx.Timeout(RAG_TIMEOUT_SEC, connect=10.0)
+#   with httpx.Client(timeout=timeout) as client:
+#       for item in pending_items:
+#           if stop_event.is_set(): break
+#           resp = client.post(endpoint, json=payload)
+#           ...
+#
+#   # For local Ollama eval in evaluator.py (blocking):
+#   if stop_event.is_set(): break
+#   score = _evaluate_single(result, settings, stop_event)
+#
+#   # For API-based eval (httpx/openai), pass the event and poll it:
+#   if stop_event.wait(timeout=0):  # non-blocking check
+#       break
+#
+# The stop_event is set by _signal_stop_event() when the user presses Stop.
+# It COMPLEMENTS the cooperative is_cancel_requested() check — the event
+# unblocks threads that are sleeping inside an HTTP wait.
+_stop_events: Dict[str, threading.Event] = {}
+_stop_events_lock = threading.Lock()
+
+def _register_stop_event(job_key: str, event: threading.Event) -> None:
+    with _stop_events_lock:
+        _stop_events[job_key] = event
+
+def _unregister_stop_event(job_key: str) -> None:
+    with _stop_events_lock:
+        _stop_events.pop(job_key, None)
+
+def _signal_stop_event(job_key: str) -> None:
+    with _stop_events_lock:
+        ev = _stop_events.get(job_key)
+    if ev:
+        ev.set()
+
+
+# ── Boot health check ─────────────────────────────────────────────────────────
+
+@bp.get("/health-check")
+def jobs_health_check(project_id: int):
+    """Return jobs that were left in 'running' state (app crashed/restarted)."""
+    with get_db() as conn:
+        stale = conn.execute(
+            """SELECT j.job_key, j.job_type, j.run_id, j.status,
+                      j.progress, j.total, j.current_item, j.created_at,
+                      r.name as run_name
+               FROM async_jobs j
+               LEFT JOIN runs r ON r.id = j.run_id
+               WHERE j.status = 'running'
+               ORDER BY j.created_at DESC""",
+        ).fetchall()
+    return jsonify({"stale_jobs": [dict(r) for r in stale]})
+
+
+@bp.post("/health-check/reset-stale")
+def reset_stale_jobs(project_id: int):
+    """Reset all 'running' jobs to 'error' (called from boot health popup)."""
+    with get_db() as conn:
+        cur = conn.execute(
+            """UPDATE async_jobs
+               SET status = 'error',
+                   error_msg = 'Reset automatico al riavvio app',
+                   cancel_requested = 1,
+                   updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
+               WHERE status = 'running'"""
+        )
+        updated = cur.rowcount
+        # Also ensure the parent runs are not stuck in 'running'
+        conn.execute(
+            """UPDATE runs SET status = 'error'
+               WHERE status = 'running'
+                 AND id NOT IN (
+                   SELECT DISTINCT run_id FROM async_jobs WHERE status = 'running'
+                 )"""
+        )
+    return jsonify({"ok": True, "updated": updated})
 
 
 def _get_settings() -> dict[str, str]:
@@ -152,31 +241,50 @@ def execute_run(project_id: int, run_id: int):
     # Crea job nel database
     job_key = create_job('run_execution', project_id, run_id)
 
+    # stop_event lets the runner abort in-flight HTTP requests immediately
+    stop_event = threading.Event()
+    _register_stop_event(job_key, stop_event)
+
     def _progress(done, total, query, status):
         update_job_progress(job_key, done, total, query[:100] if query else "")
-        return not is_cancel_requested(job_key)
+        cancelled = is_cancel_requested(job_key)
+        if cancelled:
+            stop_event.set()
+        return not cancelled
 
     def _run():
         try:
-            asyncio.run(run_tests_for_run(run_id, progress_callback=_progress))
-            if not is_cancel_requested(job_key):
-                set_job_done(job_key, {"run_id": run_id})
-            else:
+            import inspect
+            runner_sig = inspect.signature(run_tests_for_run)
+            kwargs = {"progress_callback": _progress}
+            if "stop_event" in runner_sig.parameters:
+                kwargs["stop_event"] = stop_event
+            asyncio.run(run_tests_for_run(run_id, **kwargs))
+            if is_cancel_requested(job_key):
                 set_job_cancelled(job_key)
+                with get_db() as conn:
+                    conn.execute(
+                        "UPDATE runs SET status = 'cancelled' WHERE id = ? AND status = 'running'",
+                        (run_id,)
+                    )
+            else:
+                set_job_done(job_key, {"run_id": run_id})
         except Exception as exc:
             set_job_error(job_key, str(exc))
+        finally:
+            _unregister_stop_event(job_key)
 
     threading.Thread(target=_run, daemon=True).start()
     return jsonify({"status": "started", "job_key": job_key}), 202
 
 @bp.post("/<int:run_id>/execute/cancel")
 def cancel_run(project_id: int, run_id: int):
-    # Trova il job più recente per questa run
     jobs = get_run_jobs(run_id, 'run_execution')
     for job in jobs:
         if job["status"] == 'running':
-            if request_cancel(job["job_key"]):
-                return jsonify({"status": "cancelling"})
+            request_cancel(job["job_key"])
+            _signal_stop_event(job["job_key"])  # unblock any in-flight HTTP call
+            return jsonify({"status": "cancelling"})
     return jsonify({"status": "no_active_job"})
 
 @bp.post("/<int:run_id>/evaluate")
@@ -230,19 +338,32 @@ def evaluate(project_id: int, run_id: int):
     settings = _get_settings()
     job_key = create_job('evaluation', project_id, run_id)
 
+    stop_event = threading.Event()
+    _register_stop_event(job_key, stop_event)
+
     def _progress(done, total, query):
         update_job_progress(job_key, done, total, query[:100] if query else "")
-        return not is_cancel_requested(job_key)
+        cancelled = is_cancel_requested(job_key)
+        if cancelled:
+            stop_event.set()
+        return not cancelled
 
     def _run():
         try:
-            evaluate_run(run_id, settings, progress_callback=_progress)
-            if not is_cancel_requested(job_key):
-                set_job_done(job_key, {"run_id": run_id})
-            else:
+            import inspect
+            eval_sig = inspect.signature(evaluate_run)
+            kwargs = {"progress_callback": _progress}
+            if "stop_event" in eval_sig.parameters:
+                kwargs["stop_event"] = stop_event
+            evaluate_run(run_id, settings, **kwargs)
+            if is_cancel_requested(job_key):
                 set_job_cancelled(job_key)
+            else:
+                set_job_done(job_key, {"run_id": run_id})
         except Exception as exc:
             set_job_error(job_key, str(exc))
+        finally:
+            _unregister_stop_event(job_key)
 
     threading.Thread(target=_run, daemon=True).start()
     return jsonify({"status": "started", "job_key": job_key}), 202
@@ -252,8 +373,9 @@ def cancel_evaluate(project_id: int, run_id: int):
     jobs = get_run_jobs(run_id, 'evaluation')
     for job in jobs:
         if job["status"] == 'running':
-            if request_cancel(job["job_key"]):
-                return jsonify({"status": "cancelling"})
+            request_cancel(job["job_key"])
+            _signal_stop_event(job["job_key"])  # unblock in-flight LLM call
+            return jsonify({"status": "cancelling"})
     return jsonify({"status": "no_active_job"})
 
 
@@ -283,15 +405,12 @@ def reset_run_jobs(project_id: int, run_id: int):
 
 @bp.get("/<int:run_id>/progress")
 def run_progress(project_id: int, run_id: int):
-    # Ottieni job più recenti per run ed eval
     run_jobs = get_run_jobs(run_id, 'run_execution')
     eval_jobs = get_run_jobs(run_id, 'evaluation')
 
-    # Prendi il più recente di ogni tipo
     run_p_raw = run_jobs[0] if run_jobs else {}
     eval_p_raw = eval_jobs[0] if eval_jobs else {}
 
-    # Formatta per compatibilità frontend
     def fmt_job(job):
         if not job:
             return {}
@@ -303,9 +422,25 @@ def run_progress(project_id: int, run_id: int):
             "error": job.get("error_msg")
         }
 
+    # Include lightweight results snapshot so the poller needs only ONE request
+    # per tick — avoids the second GET /runs/{id} that caused a race condition
+    # where openRunDetail saw status="pending" and skipped starting the poller.
+    with get_db() as conn:
+        rows = conn.execute(
+            """SELECT rr.id, rr.status, rr.is_selected, rr.category, rr.query,
+                      rr.generated_answer, rr.latency_sec,
+                      e.answer_correctness, e.context_relevance,
+                      e.faithfulness, e.answer_relevance
+               FROM run_results rr
+               LEFT JOIN evaluations e ON e.result_id = rr.id
+               WHERE rr.run_id = ? ORDER BY rr.id""",
+            (run_id,),
+        ).fetchall()
+
     return jsonify({
         "run": fmt_job(run_p_raw),
-        "eval": fmt_job(eval_p_raw)
+        "eval": fmt_job(eval_p_raw),
+        "results": [dict(r) for r in rows],
     })
 
 

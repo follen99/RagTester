@@ -10,6 +10,8 @@ import logging
 import re
 import time
 
+import threading as _threading
+
 from ..database import get_db
 from .llm_client import get_llm_client, generate_with_limits
 
@@ -98,7 +100,7 @@ def _coerce_score(value: object) -> int:
         return 0
 
 
-def _evaluate_single(item: dict, settings: dict[str, str]) -> dict | None:
+def _evaluate_single(item: dict, settings: dict[str, str], stop_event=None) -> dict | None:
     contexts = item.get("retrieved_contexts") or []
     if isinstance(contexts, str):
         try:
@@ -137,38 +139,69 @@ def _evaluate_single(item: dict, settings: dict[str, str]) -> dict | None:
 
     temperature = float(settings.get("eval_temperature", "0.2"))
     client = get_llm_client(settings, role="evaluator")
+    provider = settings.get("llm_provider", "ollama")
 
-    last_error: Exception | None = None
+    # Timeout configurabile
+    llm_timeout = int(settings.get("eval_timeout_sec", "120" if provider == "ollama" else "60"))
+
+    last_error = None
     for attempt in range(1, 4):
+        if stop_event and stop_event.is_set():
+            logger.info("Evaluation cancelled before attempt %d", attempt)
+            return None
+
         try:
-            raw = generate_with_limits(client, settings, prompt, temperature)
+            raw = generate_with_limits(
+                client,
+                settings,
+                prompt,
+                temperature,
+                stop_event=stop_event,
+                timeout_sec=llm_timeout,
+            )
+        except Exception as exc:
+            last_error = exc
+            logger.warning("generate_with_limits error (attempt %d): %s", attempt, exc)
+            raw = None
+
+        if raw is None:
+            if stop_event and stop_event.is_set():
+                logger.info("Evaluation cancelled during LLM call at attempt %d", attempt)
+                return None
+            logger.warning("Empty response from LLM (attempt %d)", attempt)
+            # continua il retry
+        else:
             parsed = _extract_json(raw)
-            if not parsed:
-                logger.warning("Could not parse evaluation JSON (attempt %d): %s", attempt, raw[:200])
-                last_error = None
-            else:
-                result = {
+            if parsed:
+                return {
                     "answer_correctness": max(0, min(100, _coerce_score(parsed.get("answer_correctness", 0)))),
                     "context_relevance":  max(0, min(100, _coerce_score(parsed.get("context_relevance", 0)))),
                     "faithfulness":       max(0, min(100, _coerce_score(parsed.get("faithfulness", 0)))),
                     "answer_relevance":   max(0, min(100, _coerce_score(parsed.get("answer_relevance", 0)))),
                 }
-                return result
-        except Exception as exc:
-            last_error = exc
+            else:
+                logger.warning("Could not parse evaluation JSON (attempt %d): %s", attempt, raw[:200])
+                last_error = None
 
+        # Retry sleep interrompibile
         if attempt < 3:
-            time.sleep(0.3)
+            for _ in range(6):  # 3 secondi totali
+                if stop_event and stop_event.is_set():
+                    return None
+                time.sleep(0.5)
 
     if last_error is not None:
         logger.error("Evaluation error after retries: %s", last_error)
     return None
 
 
-def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None) -> None:
+def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None, stop_event=None) -> None:
     """
     Evaluate all un-evaluated successful results for a run.
     Inserts rows into `evaluations` table.
+
+    stop_event: threading.Event — when set, the current LLM call is abandoned
+    as soon as possible (within poll_interval, default 0.5s).
     """
     with get_db() as conn:
         pending = conn.execute(
@@ -192,9 +225,19 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None) 
 
     total = len(pending)
     for i, row in enumerate(pending):
+        # Check stop before each item
+        if stop_event and stop_event.is_set():
+            logger.info("Evaluation for run %d cancelled before item %d", run_id, i)
+            return
+
         item = dict(row)
-        score = _evaluate_single(item, settings)
+        score = _evaluate_single(item, settings, stop_event=stop_event)
+
+        # _evaluate_single returns None on cancel too — check stop_event to distinguish
         if score is None:
+            if stop_event and stop_event.is_set():
+                logger.info("Evaluation for run %d cancelled during item %d", run_id, i)
+                return
             logger.warning("Skipping result_id=%d (evaluation failed)", row["id"])
             continue
 
@@ -216,11 +259,14 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None) 
         if progress_callback:
             should_continue = progress_callback(i + 1, total, row["query"])
             if should_continue is False:
-                logger.info("Evaluation for run %d cancelled by user", run_id)
+                logger.info("Evaluation for run %d cancelled by progress_callback", run_id)
                 return
 
-        # Small delay to avoid rate-limiting on cloud providers
+        # Interruptible delay for cloud rate-limiting
         if provider == "google":
-            time.sleep(0.5)
+            for _ in range(10):  # 10 × 0.1s = 1s total, interruptible
+                if stop_event and stop_event.is_set():
+                    return
+                time.sleep(0.1)
 
     logger.info("Evaluation complete for run %d", run_id)
