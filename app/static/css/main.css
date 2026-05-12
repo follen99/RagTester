@@ -1058,3 +1058,128 @@ select.form-control { cursor: pointer; }
 .json-empty {
   color: var(--text-3, #aaa);
 }
+
+/* ── Dataset responsive layout ─────────────────────────────────────────────── */
+
+.dataset-table-desktop {
+  display: block;
+}
+
+.dataset-table-scroll {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.dataset-table th,
+.dataset-table td {
+  white-space: nowrap;
+}
+
+.dataset-table .col-query {
+  max-width: 0;
+  width: 38%;
+  color: var(--text);
+}
+
+.dataset-table .col-answer {
+  max-width: 0;
+  width: 32%;
+}
+
+.dataset-table .col-query .truncate,
+.dataset-table .col-answer .truncate {
+  max-width: 100%;
+  display: block;
+}
+
+.dataset-mobile-list {
+  display: none;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dataset-card {
+  background: var(--bg-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+}
+
+.dataset-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.dataset-card-meta {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.dataset-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dataset-card-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dataset-card-label {
+  font-family: var(--mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-3);
+}
+
+.dataset-card-value {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+  word-break: break-word;
+}
+
+/* ── Mobile adaptations ─────────────────────────────────────────────────────── */
+
+@media (max-width: 768px) {
+  .tab-content {
+    padding: 16px;
+  }
+
+  .project-header {
+    padding: 16px 16px 0;
+  }
+
+  .panel-header {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .dataset-table-desktop {
+    display: none;
+  }
+
+  .dataset-mobile-list {
+    display: flex;
+  }
+}
+
+@media (max-width: 480px) {
+  .dataset-card-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .card {
+    padding: 14px;
+  }
+}

@@ -209,26 +209,59 @@ async function refreshDatasetTable(pid) {
     return;
   }
 
-  wrap.innerHTML = `<table class="data-table">
-    <thead>
-      <tr><th>Query</th><th>Expected answer</th><th>Source</th><th>Cat.</th><th></th></tr>
-    </thead>
-    <tbody>
+  // Desktop table + mobile cards
+  wrap.innerHTML = `
+    <div class="dataset-table-desktop">
+      <div class="dataset-table-scroll">
+        <table class="data-table dataset-table">
+          <thead>
+            <tr><th>Query</th><th>Expected answer</th><th>Source</th><th>Cat.</th><th></th></tr>
+          </thead>
+          <tbody>
+            ${items.map(item => `
+              <tr id="item-row-${item.id}">
+                <td class="col-query"><span class="truncate">${esc(item.query)}</span></td>
+                <td class="col-answer"><span class="truncate">${esc(item.expected_answer)}</span></td>
+                <td><span class="chip">${esc(item.source_file || "—")}</span></td>
+                <td><span class="chip">${esc(item.category)}</span></td>
+                <td>
+                  <div class="btn-row">
+                    <button class="btn-secondary btn-sm" onclick="openEditItemModal(${pid}, ${item.id})">Edit</button>
+                    <button class="btn-danger btn-sm" onclick="deleteItem(${pid}, ${item.id})">✕</button>
+                  </div>
+                </td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <div class="dataset-mobile-list">
       ${items.map(item => `
-        <tr id="item-row-${item.id}">
-          <td class="col-query"><span class="truncate" style="max-width:280px">${esc(item.query)}</span></td>
-          <td class="col-answer"><span class="truncate" style="max-width:220px">${esc(item.expected_answer)}</span></td>
-          <td><span class="chip">${esc(item.source_file || "—")}</span></td>
-          <td><span class="chip">${esc(item.category)}</span></td>
-          <td>
+        <div class="dataset-card" id="item-card-${item.id}">
+          <div class="dataset-card-header">
+            <div class="dataset-card-meta">
+              <span class="chip">${esc(item.source_file || "—")}</span>
+              <span class="chip">${esc(item.category)}</span>
+            </div>
             <div class="btn-row">
               <button class="btn-secondary btn-sm" onclick="openEditItemModal(${pid}, ${item.id})">Edit</button>
               <button class="btn-danger btn-sm" onclick="deleteItem(${pid}, ${item.id})">✕</button>
             </div>
-          </td>
-        </tr>`).join("")}
-    </tbody>
-  </table>`;
+          </div>
+          <div class="dataset-card-body">
+            <div class="dataset-card-field">
+              <div class="dataset-card-label">Query</div>
+              <div class="dataset-card-value">${esc(item.query)}</div>
+            </div>
+            <div class="dataset-card-field">
+              <div class="dataset-card-label">Expected answer</div>
+              <div class="dataset-card-value">${esc(item.expected_answer)}</div>
+            </div>
+          </div>
+        </div>
+      `).join("")}
+    </div>
+  `;
 }
 
 function _itemModalHtml(title, item = {}) {
