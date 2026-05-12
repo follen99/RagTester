@@ -10,8 +10,6 @@ import logging
 import re
 import time
 
-import threading as _threading
-
 from ..database import get_db
 from .llm_client import get_llm_client, generate_with_limits
 
@@ -139,53 +137,34 @@ def _evaluate_single(item: dict, settings: dict[str, str], stop_event=None) -> d
 
     temperature = float(settings.get("eval_temperature", "0.2"))
     client = get_llm_client(settings, role="evaluator")
-    provider = settings.get("llm_provider", "ollama")
 
-    # Timeout configurabile
-    llm_timeout = int(settings.get("eval_timeout_sec", "120" if provider == "ollama" else "60"))
-
-    last_error = None
+    last_error: Exception | None = None
     for attempt in range(1, 4):
         if stop_event and stop_event.is_set():
-            logger.info("Evaluation cancelled before attempt %d", attempt)
             return None
 
         try:
-            raw = generate_with_limits(
-                client,
-                settings,
-                prompt,
-                temperature,
-                stop_event=stop_event,
-                timeout_sec=llm_timeout,
-            )
-        except Exception as exc:
-            last_error = exc
-            logger.warning("generate_with_limits error (attempt %d): %s", attempt, exc)
-            raw = None
-
-        if raw is None:
-            if stop_event and stop_event.is_set():
-                logger.info("Evaluation cancelled during LLM call at attempt %d", attempt)
-                return None
-            logger.warning("Empty response from LLM (attempt %d)", attempt)
-            # continua il retry
-        else:
+            raw = generate_with_limits(client, settings, prompt, temperature, stop_event=stop_event)
             parsed = _extract_json(raw)
-            if parsed:
+            if not parsed:
+                logger.warning("Could not parse evaluation JSON (attempt %d): %s", attempt, raw[:200])
+            else:
                 return {
                     "answer_correctness": max(0, min(100, _coerce_score(parsed.get("answer_correctness", 0)))),
                     "context_relevance":  max(0, min(100, _coerce_score(parsed.get("context_relevance", 0)))),
                     "faithfulness":       max(0, min(100, _coerce_score(parsed.get("faithfulness", 0)))),
                     "answer_relevance":   max(0, min(100, _coerce_score(parsed.get("answer_relevance", 0)))),
                 }
-            else:
-                logger.warning("Could not parse evaluation JSON (attempt %d): %s", attempt, raw[:200])
-                last_error = None
+        except StopIteration:
+            # OllamaClient raises StopIteration on cancel — propagate as cancellation
+            return None
+        except Exception as exc:
+            last_error = exc
+            logger.warning("Evaluation attempt %d failed: %s", attempt, exc)
 
-        # Retry sleep interrompibile
         if attempt < 3:
-            for _ in range(6):  # 3 secondi totali
+            # Interruptible sleep between retries
+            for _ in range(6):  # 6 × 0.5s = 3s total
                 if stop_event and stop_event.is_set():
                     return None
                 time.sleep(0.5)
