@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import time
 from typing import Any
@@ -14,6 +15,111 @@ from typing import Any
 import httpx
 
 logger = logging.getLogger(__name__)
+
+# ── Ollama context-window management ─────────────────────────────────────────
+# Read once at import time; override via .env.
+# OLLAMA_MAX_CTX:        hard ceiling on num_ctx sent to Ollama (default 32768).
+# OLLAMA_HEADROOM_PCT:   fraction reserved for model reasoning + output (default 0.25 = 25%).
+#                        Usable input = MAX_CTX * (1 - HEADROOM_PCT).
+_OLLAMA_MAX_CTX: int = int(os.getenv("OLLAMA_MAX_CTX", "32768"))
+_OLLAMA_HEADROOM_PCT: float = float(os.getenv("OLLAMA_HEADROOM_PCT", "0.25"))
+_CHARS_PER_TOKEN: int = 4  # rough approximation
+
+
+def _char_budget() -> int:
+    """Maximum characters we can put in the prompt (input-only, excl. headroom)."""
+    usable_tokens = int(_OLLAMA_MAX_CTX * (1.0 - _OLLAMA_HEADROOM_PCT))
+    return usable_tokens * _CHARS_PER_TOKEN
+
+
+def _count_chars(text: str | None) -> int:
+    return len(text) if text else 0
+
+
+def _tokens_for_chars(n_chars: int) -> int:
+    """Rough token estimate from character count."""
+    return max(1, n_chars // _CHARS_PER_TOKEN)
+
+
+def _fit_prompt(prompt: str) -> tuple[str, int]:
+    """
+    If prompt fits within budget: return (prompt, num_ctx_needed).
+    Otherwise: truncate intelligently and return (truncated_prompt, _OLLAMA_MAX_CTX).
+
+    num_ctx is always set explicitly so Ollama never uses a stale cached value.
+    Formula: num_ctx = ceil(prompt_tokens / (1 - HEADROOM_PCT)), capped at MAX_CTX.
+
+    Truncation strategy (priority order — higher = never truncated):
+      1. Everything above RETRIEVED CONTEXTS section (query, answers, etc.)
+      2. Context document blocks — truncated proportionally from the start
+         (RAG systems put most relevant content first).
+    """
+    budget = _char_budget()
+
+    if len(prompt) <= budget:
+        # Fits comfortably — compute exact num_ctx needed
+        prompt_tokens = _tokens_for_chars(len(prompt))
+        # Add headroom so the model can actually generate a response
+        num_ctx = int(prompt_tokens / (1.0 - _OLLAMA_HEADROOM_PCT)) + 512
+        num_ctx = max(4096, min(num_ctx, _OLLAMA_MAX_CTX))
+        return prompt, num_ctx
+
+    # Prompt is too long — truncate contexts section
+    logger.warning(
+        "Prompt (%d chars) exceeds budget (%d chars, max_ctx=%d, headroom=%.0f%%); truncating contexts.",
+        len(prompt), budget, _OLLAMA_MAX_CTX, _OLLAMA_HEADROOM_PCT * 100,
+    )
+
+    # Split at the RETRIEVED CONTEXTS marker that _EVAL_PROMPT inserts
+    ctx_marker = "RETRIEVED CONTEXTS:"
+    marker_pos = prompt.find(ctx_marker)
+    if marker_pos == -1:
+        # No marker found — hard truncate with ellipsis
+        truncated = prompt[:budget] + "\n\n[input truncated — context too long]"
+        logger.warning("No RETRIEVED CONTEXTS marker found; hard-truncating.")
+        return truncated, _OLLAMA_MAX_CTX
+
+    prefix = prompt[:marker_pos + len(ctx_marker)]
+    suffix_raw = prompt[marker_pos + len(ctx_marker):]
+
+    remaining_for_contexts = budget - len(prefix)
+    if remaining_for_contexts <= 100:
+        # Edge case: query+answers alone exceed budget
+        logger.error(
+            "Prompt prefix alone (%d chars) exceeds budget (%d). "
+            "Consider shortening expected/generated answers.",
+            len(prefix), budget,
+        )
+        return prompt[:budget] + "\n\n[truncated]", _OLLAMA_MAX_CTX
+
+    # Split contexts by double-newline separator
+    context_blocks = [b for b in suffix_raw.split("\n\n") if b.strip()]
+
+    fitted_blocks: list[str] = []
+    chars_used = 0
+
+    for block in context_blocks:
+        if chars_used >= remaining_for_contexts:
+            break
+        available = remaining_for_contexts - chars_used - 4  # 4 for "\n\n" separator
+        if available <= 0:
+            break
+        if len(block) <= available:
+            fitted_blocks.append(block)
+            chars_used += len(block) + 4
+        else:
+            # Truncate this block at a word boundary
+            truncated = block[:max(0, available - 25)]
+            last_space = truncated.rfind(" ")
+            if last_space > len(truncated) // 2:
+                truncated = truncated[:last_space]
+            fitted_blocks.append(truncated + "\n[...truncated]")
+            break  # no room for further blocks
+
+    contexts_fitted = "\n\n".join(fitted_blocks)
+    final_prompt = prefix + "\n" + contexts_fitted
+    logger.info("Truncated prompt: %d → %d chars (budget: %d)", len(prompt), len(final_prompt), budget)
+    return final_prompt, _OLLAMA_MAX_CTX
 
 
 class RateLimiter:
@@ -101,20 +207,32 @@ class OllamaClient:
         """
         Generate a response from Ollama.
 
+        Automatically fits the prompt into the context window:
+        - Computes the minimum num_ctx needed (capped at OLLAMA_MAX_CTX from .env).
+        - If the prompt exceeds the usable budget (MAX_CTX * (1 - HEADROOM_PCT)),
+          truncates the retrieved-contexts section intelligently.
+
         timeout:    hard wall-clock limit in seconds (default 120s).
-                    The httpx client will raise ReadTimeout if Ollama hasn't
-                    responded within this window.
-        stop_event: threading.Event — when set, the underlying httpx client
-                    is closed immediately, unblocking the blocked .post() call
-                    and raising an exception that propagates as StopIteration
-                    to the caller (evaluator handles this as cancellation).
+        stop_event: threading.Event — when set, closes the httpx client immediately.
         """
+        # Fit prompt to context window before sending
+        fitted_prompt, num_ctx = _fit_prompt(prompt)
+        logger.info(
+            "Ollama generate: model=%s prompt=%d chars num_ctx=%d (max=%d headroom=%.0f%%)",
+            self.model, len(fitted_prompt), num_ctx, _OLLAMA_MAX_CTX, _OLLAMA_HEADROOM_PCT * 100,
+        )
+
         url = f"{self.base_url}/api/generate"
         payload = {
             "model": self.model,
-            "prompt": prompt,
+            "prompt": fitted_prompt,
             "stream": False,
-            "options": {"temperature": temperature},
+            "format": "json",        # forces valid JSON output, no markdown wrapping
+            "options": {
+                "temperature": temperature,
+                "num_ctx": num_ctx,
+                "num_predict": 200,  # output is a small JSON — cap to save KV space for input
+            },
         }
 
         client = httpx.Client(timeout=httpx.Timeout(timeout, connect=10.0))
@@ -123,7 +241,7 @@ class OllamaClient:
         def _watch_stop():
             """Background thread: closes the httpx client when stop_event fires."""
             if stop_event:
-                stop_event.wait()  # blocks until event is set
+                stop_event.wait()
                 try:
                     client.close()
                 except Exception:
@@ -134,13 +252,28 @@ class OllamaClient:
                 _stop_watcher = threading.Thread(target=_watch_stop, daemon=True)
                 _stop_watcher.start()
 
-            # Check stop before blocking
             if stop_event and stop_event.is_set():
                 raise StopIteration("cancelled before Ollama call")
 
             resp = client.post(url, json=payload)
             resp.raise_for_status()
-            return resp.json().get("response", "").strip()
+            data = resp.json()
+
+            # Log actual token usage so we can detect truncation
+            prompt_eval_count = data.get("prompt_eval_count", "?")
+            eval_count = data.get("eval_count", "?")
+            done_reason = data.get("done_reason", "?")
+            logger.info(
+                "Ollama tokens: prompt_eval=%s output=%s done_reason=%s (num_ctx=%d)",
+                prompt_eval_count, eval_count, done_reason, num_ctx,
+            )
+            if done_reason == "length":
+                logger.warning(
+                    "Ollama output was cut by num_predict limit — "
+                    "response may be incomplete. Increase num_predict if scores look wrong."
+                )
+
+            return data.get("response", "").strip()
 
         except StopIteration:
             raise
@@ -216,7 +349,7 @@ def get_llm_client(settings: dict[str, str], role: str = "default") -> OllamaCli
             model=model,
         )
     else:
-        base_model = settings.get("ollama_model", "qwen3.5:0.8b-q8_0")
+        base_model = settings.get("ollama_model", "llama3.2")
         role_model = settings.get(f"{role}_model", "").strip()
         model = role_model or base_model
         return OllamaClient(

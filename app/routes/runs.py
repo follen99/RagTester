@@ -428,7 +428,8 @@ def run_progress(project_id: int, run_id: int):
     with get_db() as conn:
         rows = conn.execute(
             """SELECT rr.id, rr.status, rr.is_selected, rr.category, rr.query,
-                      rr.generated_answer, rr.latency_sec,
+                      rr.generated_answer, rr.expected_answer, rr.latency_sec,
+                      rr.retrieved_contexts, rr.retrieval_scores,
                       e.answer_correctness, e.context_relevance,
                       e.faithfulness, e.answer_relevance
                FROM run_results rr
@@ -437,10 +438,25 @@ def run_progress(project_id: int, run_id: int):
             (run_id,),
         ).fetchall()
 
+    def _parse_json_field(val):
+        if isinstance(val, str):
+            try:
+                return json.loads(val)
+            except Exception:
+                return []
+        return val or []
+
+    results = []
+    for r in rows:
+        it = dict(r)
+        it["retrieved_contexts"] = _parse_json_field(it.get("retrieved_contexts"))
+        it["retrieval_scores"] = _parse_json_field(it.get("retrieval_scores"))
+        results.append(it)
+
     return jsonify({
         "run": fmt_job(run_p_raw),
         "eval": fmt_job(eval_p_raw),
-        "results": [dict(r) for r in rows],
+        "results": results,
     })
 
 

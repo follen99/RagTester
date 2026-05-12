@@ -31,17 +31,22 @@ GENERATED ANSWER:
 RETRIEVED CONTEXTS:
 {contexts}
 
-Scoring range: integer 0-100 for each metric.
+SCORING RULES — read carefully:
+- Use INTEGER values from 0 to 100 (whole numbers only, NOT decimals, NOT fractions).
+- 0 = completely wrong/missing, 50 = partially correct, 100 = perfect.
+- Examples of valid scores: 0, 25, 50, 75, 100.
+- Examples of INVALID scores: 0.5, 1.0, true, "high".
 
-- answer_correctness: factual alignment with the expected answer.
-- context_relevance: how useful the retrieved contexts are for answering the query.
-- faithfulness: whether the answer is grounded in the provided contexts (no hallucinations).
-- answer_relevance: directness and pertinence of the answer to the user query.
+METRICS:
+- answer_correctness: factual alignment with the expected answer (0-100 integer).
+- context_relevance: how useful the retrieved contexts are for answering the query (0-100 integer).
+- faithfulness: whether the answer is grounded in the provided contexts, no hallucinations (0-100 integer).
+- answer_relevance: directness and pertinence of the answer to the user query (0-100 integer).
 
 {context_note}
 
-Return ONLY this JSON object, no text before or after:
-{{"answer_correctness": 0, "context_relevance": 0, "faithfulness": 0, "answer_relevance": 0}}
+Return ONLY this JSON object with your integer scores, no text before or after:
+{{"answer_correctness": 75, "context_relevance": 80, "faithfulness": 90, "answer_relevance": 85}}
 """
 
 
@@ -76,16 +81,35 @@ def _contexts_have_text(contexts: list) -> bool:
 
 def _extract_json(text: str) -> dict | None:
     text = text.strip()
-    text = re.sub(r"^```(?:json)?\s*", "", text)
-    text = re.sub(r"\s*```$", "", text)
+
+    # 1. Try direct parse first (works when format="json" is used with Ollama)
+    try:
+        value = json.loads(text)
+        if isinstance(value, dict):
+            return value
+    except json.JSONDecodeError:
+        pass
+
+    # 2. Strip markdown code fences
+    cleaned = re.sub(r"^```(?:json)?\s*", "", text)
+    cleaned = re.sub(r"\s*```\s*$", "", cleaned).strip()
+    try:
+        value = json.loads(cleaned)
+        if isinstance(value, dict):
+            return value
+    except json.JSONDecodeError:
+        pass
+
+    # 3. Regex fallback for JSON embedded in prose
     pattern = r"\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}"
-    for match in re.findall(pattern, text, re.DOTALL):
+    for match in re.findall(pattern, cleaned, re.DOTALL):
         try:
             value = json.loads(match)
             if isinstance(value, dict):
                 return value
         except json.JSONDecodeError:
             continue
+
     return None
 
 
@@ -93,7 +117,19 @@ def _coerce_score(value: object) -> int:
     try:
         if value is None:
             return 0
-        return int(float(value))
+        f = float(value)
+        # Detect 0-1 scale (model returned e.g. 0.75 instead of 75)
+        # Only apply when value is strictly between 0 and 1 exclusive,
+        # OR is exactly 1.0 but context suggests 0-1 scale (e.g. 1.0 not 1).
+        # Heuristic: if the raw value has a decimal point and is <= 1.0, rescale.
+        if isinstance(value, float) and 0.0 <= f <= 1.0:
+            return int(round(f * 100))
+        # String like "0.75"
+        if isinstance(value, str) and "." in value:
+            f2 = float(value)
+            if 0.0 <= f2 <= 1.0:
+                return int(round(f2 * 100))
+        return max(0, min(100, int(f)))
     except (TypeError, ValueError):
         return 0
 
@@ -145,9 +181,10 @@ def _evaluate_single(item: dict, settings: dict[str, str], stop_event=None) -> d
 
         try:
             raw = generate_with_limits(client, settings, prompt, temperature, stop_event=stop_event)
+            logger.info("Ollama raw response (attempt %d): %r", attempt, raw[:500])
             parsed = _extract_json(raw)
             if not parsed:
-                logger.warning("Could not parse evaluation JSON (attempt %d): %s", attempt, raw[:200])
+                logger.warning("Could not parse evaluation JSON (attempt %d): %r", attempt, raw[:500])
             else:
                 return {
                     "answer_correctness": max(0, min(100, _coerce_score(parsed.get("answer_correctness", 0)))),

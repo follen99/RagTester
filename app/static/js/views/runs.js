@@ -671,7 +671,28 @@ function _renderResultsSectionInto(pid, rid) {
   const state = _getRunViewState(rid);
   const target = document.getElementById(`results-section-${rid}`);
   if (!target) return;
-  target.innerHTML = _renderResultsSection(pid, rid, state.results, state.hasEvals, state.filter, state.sort, state.categoryFilter);
+
+  // Snapshot which detail rows are currently open so we can restore them
+  const expandedIds = new Set();
+  target.querySelectorAll('tr[id^="detail-"]').forEach(row => {
+    if (row.style.display !== "none") {
+      expandedIds.add(row.id.replace("detail-", ""));
+    }
+  });
+
+  try {
+    target.innerHTML = _renderResultsSection(pid, rid, state.results, state.hasEvals, state.filter, state.sort, state.categoryFilter);
+  } catch (err) {
+    console.error("[_renderResultsSectionInto] render error:", err);
+    return; // don't wipe expanded state on error
+  }
+
+  // Restore previously expanded rows
+  expandedIds.forEach(id => {
+    const row = document.getElementById(`detail-${id}`);
+    if (row) row.style.display = "table-row";
+  });
+
   _updateSummaryMetrics(rid);
 }
 
