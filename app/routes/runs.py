@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from typing import Dict
 
 from flask import Blueprint, jsonify, request
 
@@ -16,6 +17,94 @@ from ..services.job_manager import (
 )
 
 bp = Blueprint("runs", __name__, url_prefix="/api/projects/<int:project_id>/runs")
+
+# ── Stop-event registry ───────────────────────────────────────────────────────
+# Maps job_key → threading.Event so that cancel requests can immediately
+# signal the worker thread to abort in-flight HTTP calls, not just between items.
+#
+# HOW TO USE stop_event IN runner.py / evaluator.py:
+# ─────────────────────────────────────────────────
+# Both run_tests_for_run() and evaluate_run() now receive a `stop_event`
+# (threading.Event). Use it to abort long-running HTTP/LLM calls promptly:
+#
+#   import httpx
+#   # For the RAG HTTP call in runner.py:
+#   timeout = httpx.Timeout(RAG_TIMEOUT_SEC, connect=10.0)
+#   with httpx.Client(timeout=timeout) as client:
+#       for item in pending_items:
+#           if stop_event.is_set(): break
+#           resp = client.post(endpoint, json=payload)
+#           ...
+#
+#   # For local Ollama eval in evaluator.py (blocking):
+#   if stop_event.is_set(): break
+#   score = _evaluate_single(result, settings, stop_event)
+#
+#   # For API-based eval (httpx/openai), pass the event and poll it:
+#   if stop_event.wait(timeout=0):  # non-blocking check
+#       break
+#
+# The stop_event is set by _signal_stop_event() when the user presses Stop.
+# It COMPLEMENTS the cooperative is_cancel_requested() check — the event
+# unblocks threads that are sleeping inside an HTTP wait.
+_stop_events: Dict[str, threading.Event] = {}
+_stop_events_lock = threading.Lock()
+
+def _register_stop_event(job_key: str, event: threading.Event) -> None:
+    with _stop_events_lock:
+        _stop_events[job_key] = event
+
+def _unregister_stop_event(job_key: str) -> None:
+    with _stop_events_lock:
+        _stop_events.pop(job_key, None)
+
+def _signal_stop_event(job_key: str) -> None:
+    with _stop_events_lock:
+        ev = _stop_events.get(job_key)
+    if ev:
+        ev.set()
+
+
+# ── Boot health check ─────────────────────────────────────────────────────────
+
+@bp.get("/health-check")
+def jobs_health_check(project_id: int):
+    """Return jobs that were left in 'running' state (app crashed/restarted)."""
+    with get_db() as conn:
+        stale = conn.execute(
+            """SELECT j.job_key, j.job_type, j.run_id, j.status,
+                      j.progress, j.total, j.current_item, j.created_at,
+                      r.name as run_name
+               FROM async_jobs j
+               LEFT JOIN runs r ON r.id = j.run_id
+               WHERE j.status = 'running'
+               ORDER BY j.created_at DESC""",
+        ).fetchall()
+    return jsonify({"stale_jobs": [dict(r) for r in stale]})
+
+
+@bp.post("/health-check/reset-stale")
+def reset_stale_jobs(project_id: int):
+    """Reset all 'running' jobs to 'error' (called from boot health popup)."""
+    with get_db() as conn:
+        cur = conn.execute(
+            """UPDATE async_jobs
+               SET status = 'error',
+                   error_msg = 'Reset automatico al riavvio app',
+                   cancel_requested = 1,
+                   updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
+               WHERE status = 'running'"""
+        )
+        updated = cur.rowcount
+        # Also ensure the parent runs are not stuck in 'running'
+        conn.execute(
+            """UPDATE runs SET status = 'error'
+               WHERE status = 'running'
+                 AND id NOT IN (
+                   SELECT DISTINCT run_id FROM async_jobs WHERE status = 'running'
+                 )"""
+        )
+    return jsonify({"ok": True, "updated": updated})
 
 
 def _get_settings() -> dict[str, str]:
@@ -51,6 +140,15 @@ def create_run(project_id: int):
     if not name:
         return jsonify({"error": "name is required"}), 400
 
+    question_ids = data.get("question_ids")
+    if question_ids is not None:
+        if not isinstance(question_ids, list):
+            return jsonify({"error": "question_ids must be a list of integer IDs"}), 400
+        try:
+            question_ids = [int(x) for x in question_ids]
+        except (TypeError, ValueError):
+            return jsonify({"error": "question_ids must be a list of integer IDs"}), 400
+
     settings = _get_settings()
 
     # Resolve endpoint: use project endpoint or override from request
@@ -67,14 +165,25 @@ def create_run(project_id: int):
         top_k = int(data.get("top_k") or settings.get("default_top_k", 8))
         version_id = data.get("version_id")
 
-        # Load golden items
+        # Load golden items (for validation or default population)
         golden_items = conn.execute(
             "SELECT * FROM golden_items WHERE project_id = ? ORDER BY id",
             (project_id,),
         ).fetchall()
 
-        if not golden_items:
+        if question_ids is None and not golden_items:
             return jsonify({"error": "No golden items in dataset"}), 400
+
+        if question_ids:
+            placeholders = ",".join("?" for _ in question_ids)
+            valid_rows = conn.execute(
+                f"SELECT id FROM golden_items WHERE project_id = ? AND id IN ({placeholders})",
+                (project_id, *question_ids),
+            ).fetchall()
+            valid_ids = {row["id"] for row in valid_rows}
+            invalid = [qid for qid in question_ids if qid not in valid_ids]
+            if invalid:
+                return jsonify({"error": f"Invalid golden item IDs: {invalid}"}), 400
 
         cur = conn.execute(
             """INSERT INTO runs (project_id, version_id, name, status, rag_model,
@@ -84,14 +193,21 @@ def create_run(project_id: int):
         )
         run_id = cur.lastrowid
 
-        # Pre-populate run_results as pending
-        for item in golden_items:
-            conn.execute(
-                """INSERT INTO run_results
-                   (run_id, golden_item_id, category, query, expected_answer)
-                   VALUES (?, ?, ?, ?, ?)""",
-                (run_id, item["id"], item["category"], item["query"], item["expected_answer"]),
-            )
+        # Pre-populate run_results when requested; otherwise leave empty for manual selection.
+        items_to_insert = None
+        if question_ids is None:
+            items_to_insert = golden_items
+        elif question_ids:
+            items_to_insert = [item for item in golden_items if item["id"] in set(question_ids)]
+
+        if items_to_insert:
+            for item in items_to_insert:
+                conn.execute(
+                    """INSERT INTO run_results
+                       (run_id, golden_item_id, category, query, expected_answer)
+                       VALUES (?, ?, ?, ?, ?)""",
+                    (run_id, item["id"], item["category"], item["query"], item["expected_answer"]),
+                )
 
     return jsonify({"id": run_id}), 201
 
@@ -110,7 +226,7 @@ def execute_run(project_id: int, run_id: int):
         if mode == "overwrite":
             # Elimina le valutazioni esistenti e resetta lo stato dei risultati
             conn.execute("DELETE FROM evaluations WHERE result_id IN (SELECT id FROM run_results WHERE run_id = ?)", (run_id,))
-            conn.execute("""UPDATE run_results SET status = 'pending', generated_answer = NULL, 
+            conn.execute("""UPDATE run_results SET status = 'pending', generated_answer = NULL, raw_response = NULL,
                             retrieved_contexts = NULL, latency_sec = NULL, retrieval_scores = NULL WHERE run_id = ?""", (run_id,))
             conn.execute("UPDATE runs SET status = 'pending' WHERE id = ?", (run_id,))
         elif mode == "append":
@@ -125,31 +241,50 @@ def execute_run(project_id: int, run_id: int):
     # Crea job nel database
     job_key = create_job('run_execution', project_id, run_id)
 
+    # stop_event lets the runner abort in-flight HTTP requests immediately
+    stop_event = threading.Event()
+    _register_stop_event(job_key, stop_event)
+
     def _progress(done, total, query, status):
         update_job_progress(job_key, done, total, query[:100] if query else "")
-        return not is_cancel_requested(job_key)
+        cancelled = is_cancel_requested(job_key)
+        if cancelled:
+            stop_event.set()
+        return not cancelled
 
     def _run():
         try:
-            asyncio.run(run_tests_for_run(run_id, progress_callback=_progress))
-            if not is_cancel_requested(job_key):
-                set_job_done(job_key, {"run_id": run_id})
-            else:
+            import inspect
+            runner_sig = inspect.signature(run_tests_for_run)
+            kwargs = {"progress_callback": _progress}
+            if "stop_event" in runner_sig.parameters:
+                kwargs["stop_event"] = stop_event
+            asyncio.run(run_tests_for_run(run_id, **kwargs))
+            if is_cancel_requested(job_key):
                 set_job_cancelled(job_key)
+                with get_db() as conn:
+                    conn.execute(
+                        "UPDATE runs SET status = 'cancelled' WHERE id = ? AND status = 'running'",
+                        (run_id,)
+                    )
+            else:
+                set_job_done(job_key, {"run_id": run_id})
         except Exception as exc:
             set_job_error(job_key, str(exc))
+        finally:
+            _unregister_stop_event(job_key)
 
     threading.Thread(target=_run, daemon=True).start()
     return jsonify({"status": "started", "job_key": job_key}), 202
 
 @bp.post("/<int:run_id>/execute/cancel")
 def cancel_run(project_id: int, run_id: int):
-    # Trova il job più recente per questa run
     jobs = get_run_jobs(run_id, 'run_execution')
     for job in jobs:
         if job["status"] == 'running':
-            if request_cancel(job["job_key"]):
-                return jsonify({"status": "cancelling"})
+            request_cancel(job["job_key"])
+            _signal_stop_event(job["job_key"])  # unblock any in-flight HTTP call
+            return jsonify({"status": "cancelling"})
     return jsonify({"status": "no_active_job"})
 
 @bp.post("/<int:run_id>/evaluate")
@@ -203,19 +338,32 @@ def evaluate(project_id: int, run_id: int):
     settings = _get_settings()
     job_key = create_job('evaluation', project_id, run_id)
 
+    stop_event = threading.Event()
+    _register_stop_event(job_key, stop_event)
+
     def _progress(done, total, query):
         update_job_progress(job_key, done, total, query[:100] if query else "")
-        return not is_cancel_requested(job_key)
+        cancelled = is_cancel_requested(job_key)
+        if cancelled:
+            stop_event.set()
+        return not cancelled
 
     def _run():
         try:
-            evaluate_run(run_id, settings, progress_callback=_progress)
-            if not is_cancel_requested(job_key):
-                set_job_done(job_key, {"run_id": run_id})
-            else:
+            import inspect
+            eval_sig = inspect.signature(evaluate_run)
+            kwargs = {"progress_callback": _progress}
+            if "stop_event" in eval_sig.parameters:
+                kwargs["stop_event"] = stop_event
+            evaluate_run(run_id, settings, **kwargs)
+            if is_cancel_requested(job_key):
                 set_job_cancelled(job_key)
+            else:
+                set_job_done(job_key, {"run_id": run_id})
         except Exception as exc:
             set_job_error(job_key, str(exc))
+        finally:
+            _unregister_stop_event(job_key)
 
     threading.Thread(target=_run, daemon=True).start()
     return jsonify({"status": "started", "job_key": job_key}), 202
@@ -225,22 +373,44 @@ def cancel_evaluate(project_id: int, run_id: int):
     jobs = get_run_jobs(run_id, 'evaluation')
     for job in jobs:
         if job["status"] == 'running':
-            if request_cancel(job["job_key"]):
-                return jsonify({"status": "cancelling"})
+            request_cancel(job["job_key"])
+            _signal_stop_event(job["job_key"])  # unblock in-flight LLM call
+            return jsonify({"status": "cancelling"})
     return jsonify({"status": "no_active_job"})
+
+
+@bp.post("/<int:run_id>/jobs/reset")
+def reset_run_jobs(project_id: int, run_id: int):
+    with get_db() as conn:
+        run = conn.execute(
+            "SELECT id FROM runs WHERE id = ? AND project_id = ?",
+            (run_id, project_id),
+        ).fetchone()
+        if not run:
+            return jsonify({"error": "Run not found"}), 404
+
+        cur = conn.execute(
+            """UPDATE async_jobs
+               SET status = 'error',
+                   error_msg = 'force reset by user',
+                   cancel_requested = 1,
+                   updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
+               WHERE run_id = ? AND status IN ('running', 'pending')""",
+            (run_id,),
+        )
+        updated = cur.rowcount
+
+    return jsonify({"ok": True, "updated": updated})
 
 
 @bp.get("/<int:run_id>/progress")
 def run_progress(project_id: int, run_id: int):
-    # Ottieni job più recenti per run ed eval
     run_jobs = get_run_jobs(run_id, 'run_execution')
     eval_jobs = get_run_jobs(run_id, 'evaluation')
 
-    # Prendi il più recente di ogni tipo
     run_p_raw = run_jobs[0] if run_jobs else {}
     eval_p_raw = eval_jobs[0] if eval_jobs else {}
 
-    # Formatta per compatibilità frontend
     def fmt_job(job):
         if not job:
             return {}
@@ -252,9 +422,41 @@ def run_progress(project_id: int, run_id: int):
             "error": job.get("error_msg")
         }
 
+    # Include lightweight results snapshot so the poller needs only ONE request
+    # per tick — avoids the second GET /runs/{id} that caused a race condition
+    # where openRunDetail saw status="pending" and skipped starting the poller.
+    with get_db() as conn:
+        rows = conn.execute(
+            """SELECT rr.id, rr.status, rr.is_selected, rr.category, rr.query,
+                      rr.generated_answer, rr.expected_answer, rr.latency_sec,
+                      rr.retrieved_contexts, rr.retrieval_scores,
+                      e.answer_correctness, e.context_relevance,
+                      e.faithfulness, e.answer_relevance
+               FROM run_results rr
+               LEFT JOIN evaluations e ON e.result_id = rr.id
+               WHERE rr.run_id = ? ORDER BY rr.id""",
+            (run_id,),
+        ).fetchall()
+
+    def _parse_json_field(val):
+        if isinstance(val, str):
+            try:
+                return json.loads(val)
+            except Exception:
+                return []
+        return val or []
+
+    results = []
+    for r in rows:
+        it = dict(r)
+        it["retrieved_contexts"] = _parse_json_field(it.get("retrieved_contexts"))
+        it["retrieval_scores"] = _parse_json_field(it.get("retrieval_scores"))
+        results.append(it)
+
     return jsonify({
         "run": fmt_job(run_p_raw),
-        "eval": fmt_job(eval_p_raw)
+        "eval": fmt_job(eval_p_raw),
+        "results": results,
     })
 
 
@@ -281,11 +483,20 @@ def get_run(project_id: int, run_id: int):
                 return []
         return val or []
 
+    def _parse_raw_response(val):
+        if isinstance(val, str):
+            try:
+                return json.loads(val)
+            except Exception:
+                return val
+        return val
+
     items = []
     for r in results:
         it = dict(r)
         it["retrieved_contexts"] = _parse_json_field(it.get("retrieved_contexts"))
         it["retrieval_scores"] = _parse_json_field(it.get("retrieval_scores"))
+        it["raw_response"] = _parse_raw_response(it.get("raw_response"))
         items.append(it)
 
     return jsonify({"run": dict(run), "results": items})
@@ -349,6 +560,75 @@ def select_unprocessed(project_id: int, run_id: int):
         updated = cur.rowcount
 
     return jsonify({"ok": True, "updated": updated})
+
+
+@bp.delete("/<int:run_id>/results/<int:result_id>")
+def delete_result(project_id: int, run_id: int, result_id: int):
+    with get_db() as conn:
+        run = conn.execute(
+            "SELECT id FROM runs WHERE id = ? AND project_id = ?",
+            (run_id, project_id),
+        ).fetchone()
+        if not run:
+            return jsonify({"error": "Run not found"}), 404
+
+        conn.execute("DELETE FROM evaluations WHERE result_id = ?", (result_id,))
+        cur = conn.execute(
+            "DELETE FROM run_results WHERE id = ? AND run_id = ?",
+            (result_id, run_id),
+        )
+        
+        if cur.rowcount == 0:
+            return jsonify({"error": "Result not found"}), 404
+            
+    return jsonify({"ok": True})
+
+
+@bp.delete("/<int:run_id>/results/<int:result_id>/answer")
+def clear_generated_answer(project_id: int, run_id: int, result_id: int):
+    with get_db() as conn:
+        run = conn.execute(
+            "SELECT id FROM runs WHERE id = ? AND project_id = ?",
+            (run_id, project_id),
+        ).fetchone()
+        if not run:
+            return jsonify({"error": "Run not found"}), 404
+
+        conn.execute("DELETE FROM evaluations WHERE result_id = ?", (result_id,))
+        cur = conn.execute(
+            """UPDATE run_results 
+               SET status = 'pending', 
+                   generated_answer = NULL, 
+                   raw_response = NULL, 
+                   retrieved_contexts = NULL, 
+                   retrieval_scores = NULL, 
+                   latency_sec = NULL
+               WHERE id = ? AND run_id = ?""",
+            (result_id, run_id),
+        )
+        
+        if cur.rowcount == 0:
+            return jsonify({"error": "Result not found"}), 404
+
+    return jsonify({"ok": True})
+
+
+@bp.delete("/<int:run_id>/results/<int:result_id>/evaluation")
+def clear_evaluation(project_id: int, run_id: int, result_id: int):
+    with get_db() as conn:
+        run = conn.execute(
+            "SELECT id FROM runs WHERE id = ? AND project_id = ?",
+            (run_id, project_id),
+        ).fetchone()
+        if not run:
+            return jsonify({"error": "Run not found"}), 404
+
+        cur = conn.execute("DELETE FROM evaluations WHERE result_id = ?", (result_id,))
+        
+        if cur.rowcount == 0:
+            return jsonify({"error": "Evaluation not found or already deleted"}), 404
+
+    return jsonify({"ok": True})
 
 
 @bp.post("/<int:run_id>/questions/sync")
@@ -415,16 +695,101 @@ def sync_run_questions(project_id: int, run_id: int):
         "orphans_count": orphan_count,
     })
 
+
+@bp.put("/<int:run_id>/questions")
+def set_run_questions(project_id: int, run_id: int):
+    """Replace the run questions with the provided golden item IDs."""
+    data = request.json or {}
+    question_ids = data.get("question_ids")
+
+    if not isinstance(question_ids, list):
+        return jsonify({"error": "question_ids must be a list of integer IDs"}), 400
+
+    try:
+        normalized_ids = [int(x) for x in question_ids]
+    except (TypeError, ValueError):
+        return jsonify({"error": "question_ids must be a list of integer IDs"}), 400
+
+    if any(x <= 0 for x in normalized_ids):
+        return jsonify({"error": "question_ids must contain only positive IDs"}), 400
+
+    # Deduplicate while preserving order.
+    seen = set()
+    normalized_ids = [x for x in normalized_ids if not (x in seen or seen.add(x))]
+
+    with get_db() as conn:
+        run = conn.execute(
+            "SELECT id FROM runs WHERE id = ? AND project_id = ?",
+            (run_id, project_id),
+        ).fetchone()
+        if not run:
+            return jsonify({"error": "Run not found"}), 404
+
+        if normalized_ids:
+            placeholders = ",".join("?" for _ in normalized_ids)
+            valid_rows = conn.execute(
+                f"SELECT id FROM golden_items WHERE project_id = ? AND id IN ({placeholders})",
+                (project_id, *normalized_ids),
+            ).fetchall()
+            valid_ids = {row["id"] for row in valid_rows}
+            invalid = [qid for qid in normalized_ids if qid not in valid_ids]
+            if invalid:
+                return jsonify({"error": f"Invalid golden item IDs: {invalid}"}), 400
+
+            to_remove = conn.execute(
+                f"""SELECT id FROM run_results
+                    WHERE run_id = ? AND golden_item_id NOT IN ({placeholders})""",
+                (run_id, *normalized_ids),
+            ).fetchall()
+        else:
+            to_remove = conn.execute(
+                "SELECT id FROM run_results WHERE run_id = ?",
+                (run_id,),
+            ).fetchall()
+
+        if to_remove:
+            result_ids = [row["id"] for row in to_remove]
+            placeholders = ",".join("?" for _ in result_ids)
+            conn.execute(
+                f"DELETE FROM evaluations WHERE result_id IN ({placeholders})",
+                result_ids,
+            )
+            conn.execute(
+                f"DELETE FROM run_results WHERE id IN ({placeholders})",
+                result_ids,
+            )
+
+        if normalized_ids:
+            placeholders = ",".join("?" for _ in normalized_ids)
+            conn.execute(
+                f"""INSERT INTO run_results
+                    (run_id, golden_item_id, is_selected, category, query, expected_answer)
+                    SELECT ?, gi.id, 1, gi.category, gi.query, gi.expected_answer
+                    FROM golden_items gi
+                    WHERE gi.project_id = ?
+                      AND gi.id IN ({placeholders})
+                      AND gi.id NOT IN (
+                          SELECT rr.golden_item_id FROM run_results rr WHERE rr.run_id = ?
+                      )""",
+                (run_id, project_id, *normalized_ids, run_id),
+            )
+
+        conn.execute(
+            "UPDATE run_results SET is_selected = 1 WHERE run_id = ?",
+            (run_id,),
+        )
+
+    return jsonify({"ok": True})
+
 @bp.get("/<int:run_id>/summary")
 def get_run_summary(project_id: int, run_id: int):
     with get_db() as conn:
         stats = conn.execute(
             """SELECT 
-                SUM(CASE WHEN status='success' THEN 1 ELSE 0 END) as total_count,
+                COUNT(*) as total_count,
                 SUM(CASE WHEN status='success' THEN 1 ELSE 0 END) as success_count,
                 SUM(CASE WHEN status='error' THEN 1 ELSE 0 END) as error_count,
-                SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) as pending_count,
-                AVG(CASE WHEN status='success' THEN latency_sec END) as avg_latency
+                SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) as pending_count
                FROM run_results WHERE run_id = ?""",
             (run_id,)
         ).fetchone()
@@ -435,7 +800,8 @@ def get_run_summary(project_id: int, run_id: int):
                 AVG(answer_correctness) as avg_correctness,
                 AVG(context_relevance) as avg_relevance,
                 AVG(faithfulness) as avg_faithfulness,
-                AVG(answer_relevance) as avg_answer_relevance
+                AVG(answer_relevance) as avg_answer_relevance,
+                AVG(latency_sec) as avg_latency
                FROM evaluations e
                JOIN run_results rr ON e.result_id = rr.id
                WHERE rr.run_id = ? AND rr.status = 'success'""",
@@ -455,7 +821,8 @@ def delete_run(project_id: int, run_id: int):
     return jsonify({"ok": True})
 
 
-@bp.get("/<int:run_id>/results/export")
+@bp.get("/<int:run_id>/export-data")
 def export_run(project_id: int, run_id: int):
-    data = export_run_json(run_id)
+    with_eval = request.args.get('with_eval', type=int, default=0)
+    data = export_run_json(run_id, include_evaluations=bool(with_eval))
     return jsonify(data)

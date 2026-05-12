@@ -17,6 +17,36 @@ def generate_job_key(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:12]}"
 
 
+_STALE_JOB_MINUTES = 15
+
+
+def _mark_stale_jobs(run_id: Optional[int], job_type: Optional[str]) -> None:
+    """Mark running jobs as error when they have no recent heartbeat."""
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    params: list[object] = [f"-{_STALE_JOB_MINUTES} minutes"]
+    where = (
+        "status = 'running' AND "
+        "datetime(replace(replace(updated_at, 'T', ' '), 'Z', '')) < datetime('now', ?)"
+    )
+
+    if run_id is not None:
+        where += " AND run_id = ?"
+        params.append(run_id)
+    if job_type is not None:
+        where += " AND job_type = ?"
+        params.append(job_type)
+
+    with get_db() as conn:
+        conn.execute(
+            f"""UPDATE async_jobs
+               SET status = 'error',
+                   error_msg = 'stale job: no heartbeat',
+                   updated_at = ?
+               WHERE {where}""",
+            (now, *params),
+        )
+
+
 def create_job(job_type: str, project_id: int, run_id: Optional[int] = None) -> str:
     """Create a new job record and return its key."""
     job_key = generate_job_key(job_type[:3])
@@ -107,6 +137,7 @@ def set_job_cancelled(job_key: str) -> None:
 
 def get_run_jobs(run_id: int, job_type: Optional[str] = None) -> list[dict]:
     """Get all jobs for a specific run."""
+    _mark_stale_jobs(run_id, job_type)
     with get_db() as conn:
         if job_type:
             rows = conn.execute(

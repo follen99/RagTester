@@ -39,6 +39,9 @@ const API = {
   exportDataset: (pid) => API.get(`/api/projects/${pid}/dataset/export`),
   importDataset: (pid, data) => API.post(`/api/projects/${pid}/dataset/import`, data),
 
+  // Golden dataset
+  listGoldenQuestions: (pid) => API.get(`/api/projects/${pid}/golden/`),
+
   // Documents
   listDocs: (pid) => API.get(`/api/projects/${pid}/dataset/documents`),
   uploadDoc: (pid, form) => API.upload(`/api/projects/${pid}/dataset/documents`, form),
@@ -53,10 +56,12 @@ const API = {
   evaluateRun: (pid, rid) => API.post(`/api/projects/${pid}/runs/${rid}/evaluate`),
   getRun: (pid, rid) => API.get(`/api/projects/${pid}/runs/${rid}`),
   syncRunQuestions: (pid, rid, data) => API.post(`/api/projects/${pid}/runs/${rid}/questions/sync`, data || {}),
+  setRunQuestions: (pid, rid, data) => API.put(`/api/projects/${pid}/runs/${rid}/questions`, data || {}),
   updateRunSelection: (pid, rid, data) => API.put(`/api/projects/${pid}/runs/${rid}/selection`, data),
   selectRunUnprocessed: (pid, rid) => API.post(`/api/projects/${pid}/runs/${rid}/selection/select-unprocessed`),
   getRunSummary: (pid, rid) => API.get(`/api/projects/${pid}/runs/${rid}/summary`),
   getRunProgress: (pid, rid) => API.get(`/api/projects/${pid}/runs/${rid}/progress`),
+  resetRunJobs: (pid, rid) => API.post(`/api/projects/${pid}/runs/${rid}/jobs/reset`),
   exportRun: (pid, rid, ev) => API.get(`/api/projects/${pid}/runs/${rid}/export${ev ? "?evaluated=true" : ""}`),
   deleteRun: (pid, rid) => API.delete(`/api/projects/${pid}/runs/${rid}`),
 

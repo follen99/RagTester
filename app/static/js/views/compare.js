@@ -14,6 +14,23 @@ async function renderCompareTab(pid) {
                 onclick="generateCompareReport(${pid})" disabled>
           Genera Report
         </button>
+        <button class="btn btn-secondary" id="compare-export-btn"
+                onclick="exportCompareData(${pid})">
+          Export Data
+        </button>
+
+        <button class="btn btn-secondary" onclick="exportCompareMetrics(${pid})">
+          Export Metrics (JSON/CSV)
+        </button>
+
+        <button class="btn btn-secondary" id="compare-pdf-btn"
+                onclick="downloadComparePdf()" disabled>
+          Scarica PDF
+        </button>
+        <button class="btn btn-secondary" id="compare-html-btn"
+                onclick="downloadCompareHtml()" disabled>
+          Scarica HTML
+        </button>
       </div>
       <div class="compare-report-area" id="compare-report-area">
         <div class="compare-placeholder">
@@ -66,6 +83,12 @@ async function generateCompareReport(pid) {
   btn.disabled = true;
   btn.textContent = 'Generazione...';
 
+  const pdfBtn = document.getElementById('compare-pdf-btn');
+  if (pdfBtn) pdfBtn.disabled = true;
+
+  const htmlBtn = document.getElementById('compare-html-btn');
+  if (htmlBtn) htmlBtn.disabled = true;
+
   try {
     const res = await fetch(`/api/projects/${pid}/compare/report`, {
       method: 'POST',
@@ -83,9 +106,11 @@ async function generateCompareReport(pid) {
     const html = await res.text();
 
     // iframe con allow-scripts: obbligatorio per Chart.js CDN. Vedere Nota 4.
+    // allow-modals: obbligatorio per usare window.print() all'interno dell'iframe
     const iframe = document.createElement('iframe');
+    iframe.id = 'compare-report-iframe';
     iframe.className = 'compare-iframe';
-    iframe.sandbox = 'allow-scripts allow-same-origin';
+    iframe.sandbox = 'allow-scripts allow-same-origin allow-modals allow-downloads';
     area.innerHTML = '';
     area.appendChild(iframe);
 
@@ -96,11 +121,13 @@ async function generateCompareReport(pid) {
     // Chart.js è sincrono ma i canvas vengono disegnati dopo onload.
     // Delay 600ms necessario per auto-resize corretto. Vedere Nota 5.
     iframe.addEventListener('load', () => {
+      if (pdfBtn) pdfBtn.disabled = false;
+      if (htmlBtn) htmlBtn.disabled = false;
       setTimeout(() => {
         try {
           const h = iframe.contentDocument.body.scrollHeight;
           if (h > 100) iframe.style.height = h + 'px';
-        } catch (e) {}
+        } catch (e) { }
       }, 600);
     });
 
@@ -108,3 +135,111 @@ async function generateCompareReport(pid) {
     updateCompareButton();
   }
 }
+
+async function exportCompareData(pid) {
+  const checkedBoxes = document.querySelectorAll('.compare-run-checkbox:checked');
+  const run_ids = Array.from(checkedBoxes).map(cb => parseInt(cb.value));
+
+  if (run_ids.length === 0) {
+    toast('Seleziona almeno una run per esportare i dati', 'warning');
+    return;
+  }
+
+  const exportBtn = document.getElementById('compare-export-btn');
+  const originalText = exportBtn.textContent;
+  exportBtn.disabled = true;
+  exportBtn.textContent = 'Download...';
+
+  try {
+    const res = await fetch(`/api/projects/${pid}/compare/export-data`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ run_ids })
+    });
+
+    if (!res.ok) {
+      const err = await res.json();
+      toast(err.error || 'Errore nell\'esportazione', 'error');
+      return;
+    }
+
+    const data = await res.json();
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `rag_compare_export_${Date.now()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast('Dati esportati con successo', 'success');
+  } catch (e) {
+    toast('Errore di rete durante l\'esportazione', 'error');
+  } finally {
+    exportBtn.disabled = false;
+    exportBtn.textContent = originalText;
+  }
+}
+
+async function exportCompareMetrics(pid) {
+  const checkedBoxes = document.querySelectorAll('.compare-run-checkbox:checked');
+  const run_ids = Array.from(checkedBoxes).map(cb => parseInt(cb.value));
+  if (run_ids.length === 0) {
+    toast('Seleziona almeno una run', 'warning');
+    return;
+  }
+
+  // Scegli formato: json o csv
+  const fmt = confirm("Vuoi esportare in CSV? (OK = CSV, Cancel = JSON)") ? 'csv' : 'json';
+  const res = await fetch(`/api/projects/${pid}/compare/export-metrics`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ run_ids, format: fmt })
+  });
+
+  if (!res.ok) {
+    toast('Errore export', 'error');
+    return;
+  }
+
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fmt === 'csv' ? `compare_metrics_${Date.now()}.csv` : `compare_metrics_${Date.now()}.json`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  toast('Export completato', 'success');
+}
+
+function downloadComparePdf() {
+  const iframe = document.getElementById('compare-report-iframe');
+  if (iframe && iframe.contentWindow) {
+    iframe.contentWindow.focus();
+    iframe.contentWindow.print();
+  } else {
+    toast('Genera prima il report per scaricare il PDF', 'warning');
+  }
+}
+
+function downloadCompareHtml() {
+  const iframe = document.getElementById('compare-report-iframe');
+  if (iframe && iframe.contentDocument) {
+    const htmlContent = "<!DOCTYPE html>\n" + iframe.contentDocument.documentElement.outerHTML;
+    const blob = new Blob([htmlContent], { type: 'text/html' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `rag_compare_report_${Date.now()}.html`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  } else {
+    toast("Genera prima il report per scaricare l'HTML", 'warning');
+  }
+}
+

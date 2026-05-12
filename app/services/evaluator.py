@@ -11,7 +11,7 @@ import re
 import time
 
 from ..database import get_db
-from .llm_client import get_llm_client
+from .llm_client import get_llm_client, generate_with_limits
 
 logger = logging.getLogger(__name__)
 
@@ -31,75 +31,193 @@ GENERATED ANSWER:
 RETRIEVED CONTEXTS:
 {contexts}
 
-Scoring range: integer 0-100 for each metric.
+SCORING RULES — read carefully:
+- Use INTEGER values from 0 to 100 (whole numbers only, NOT decimals, NOT fractions).
+- 0 = completely wrong/missing, 50 = partially correct, 100 = perfect.
+- Examples of valid scores: 0, 25, 50, 75, 100.
+- Examples of INVALID scores: 0.5, 1.0, true, "high".
 
-- answer_correctness: factual alignment with the expected answer.
-- context_relevance: how useful the retrieved contexts are for answering the query.
-- faithfulness: whether the answer is grounded in the provided contexts (no hallucinations).
-- answer_relevance: directness and pertinence of the answer to the user query.
+METRICS:
+- answer_correctness: factual alignment with the expected answer (0-100 integer).
+- context_relevance: how useful the retrieved contexts are for answering the query (0-100 integer).
+- faithfulness: whether the answer is grounded in the provided contexts, no hallucinations (0-100 integer).
+- answer_relevance: directness and pertinence of the answer to the user query (0-100 integer).
 
-Return ONLY this JSON object, no text before or after:
-{{"answer_correctness": 0, "context_relevance": 0, "faithfulness": 0, "answer_relevance": 0}}
+{context_note}
+
+Return ONLY this JSON object with your integer scores, no text before or after:
+{{"answer_correctness": 75, "context_relevance": 80, "faithfulness": 90, "answer_relevance": 85}}
 """
+
+
+def _extract_context_texts(value: object, text_keys: set[str]) -> list[str]:
+    texts: list[str] = []
+    if isinstance(value, str):
+        if value.strip():
+            texts.append(value)
+        return texts
+    if isinstance(value, dict):
+        for key, val in value.items():
+            if key in text_keys and isinstance(val, str) and val.strip():
+                texts.append(val)
+            else:
+                texts.extend(_extract_context_texts(val, text_keys))
+        return texts
+    if isinstance(value, list):
+        for item in value:
+            texts.extend(_extract_context_texts(item, text_keys))
+        return texts
+    return texts
+
+
+def _contexts_have_text(contexts: list) -> bool:
+    if not contexts:
+        return False
+
+    # Chiavi comuni per il testo in vari standard (incluso Langchain, OpenAI, etc.)
+    text_keys = {"text", "content", "page_content", "document", "snippet"}
+    return bool(_extract_context_texts(contexts, text_keys))
 
 
 def _extract_json(text: str) -> dict | None:
     text = text.strip()
-    text = re.sub(r"^```(?:json)?\s*", "", text)
-    text = re.sub(r"\s*```$", "", text)
+
+    # 1. Try direct parse first (works when format="json" is used with Ollama)
+    try:
+        value = json.loads(text)
+        if isinstance(value, dict):
+            return value
+    except json.JSONDecodeError:
+        pass
+
+    # 2. Strip markdown code fences
+    cleaned = re.sub(r"^```(?:json)?\s*", "", text)
+    cleaned = re.sub(r"\s*```\s*$", "", cleaned).strip()
+    try:
+        value = json.loads(cleaned)
+        if isinstance(value, dict):
+            return value
+    except json.JSONDecodeError:
+        pass
+
+    # 3. Regex fallback for JSON embedded in prose
     pattern = r"\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}"
-    for match in re.findall(pattern, text, re.DOTALL):
+    for match in re.findall(pattern, cleaned, re.DOTALL):
         try:
             value = json.loads(match)
             if isinstance(value, dict):
                 return value
         except json.JSONDecodeError:
             continue
+
     return None
 
 
-def _evaluate_single(item: dict, settings: dict[str, str]) -> dict | None:
+def _coerce_score(value: object) -> int:
+    try:
+        if value is None:
+            return 0
+        f = float(value)
+        # Detect 0-1 scale (model returned e.g. 0.75 instead of 75)
+        # Only apply when value is strictly between 0 and 1 exclusive,
+        # OR is exactly 1.0 but context suggests 0-1 scale (e.g. 1.0 not 1).
+        # Heuristic: if the raw value has a decimal point and is <= 1.0, rescale.
+        if isinstance(value, float) and 0.0 <= f <= 1.0:
+            return int(round(f * 100))
+        # String like "0.75"
+        if isinstance(value, str) and "." in value:
+            f2 = float(value)
+            if 0.0 <= f2 <= 1.0:
+                return int(round(f2 * 100))
+        return max(0, min(100, int(f)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _evaluate_single(item: dict, settings: dict[str, str], stop_event=None) -> dict | None:
     contexts = item.get("retrieved_contexts") or []
     if isinstance(contexts, str):
         try:
             contexts = json.loads(contexts)
         except Exception:
             contexts = [contexts]
-    contexts_text = "\n".join(str(c) for c in contexts) if contexts else "No contexts retrieved"
+    text_keys = {"text", "content", "page_content", "document", "snippet"}
+    extracted_texts = _extract_context_texts(contexts, text_keys)
+    if extracted_texts:
+        contexts_text = "\n\n".join(extracted_texts)
+    else:
+        contexts_text = "\n".join(str(c) for c in contexts) if contexts else "No contexts retrieved"
+
+    if not _contexts_have_text(contexts):
+        context_note = (
+            "IMPORTANT: The retrieved contexts contain only metadata (titles, URLs, scores) "
+            "without the actual document text. Therefore, it is IMPOSSIBLE to reliably assess "
+            "faithfulness and context relevance. For this evaluation ONLY, set:\n"
+            "- context_relevance = 0\n"
+            "- faithfulness = 0\n"
+            "Still evaluate answer_correctness and answer_relevance normally by comparing "
+            "EXPECTED ANSWER and GENERATED ANSWER.\n"
+            "These two scores will be 0 by default for runs where full texts are not exposed, "
+            "ensuring consistent comparisons."
+        )
+    else:
+        context_note = ""
 
     prompt = _EVAL_PROMPT.format(
         query=item.get("query", ""),
         expected_answer=item.get("expected_answer", ""),
         generated_answer=item.get("generated_answer", ""),
         contexts=contexts_text,
+        context_note=context_note,
     )
 
     temperature = float(settings.get("eval_temperature", "0.2"))
     client = get_llm_client(settings, role="evaluator")
 
-    try:
-        raw = client.generate(prompt, temperature=temperature)
-        parsed = _extract_json(raw)
-        if not parsed:
-            logger.warning("Could not parse evaluation JSON: %s", raw[:200])
+    last_error: Exception | None = None
+    for attempt in range(1, 4):
+        if stop_event and stop_event.is_set():
             return None
 
-        result = {
-            "answer_correctness": max(0, min(100, int(parsed.get("answer_correctness", 0)))),
-            "context_relevance":  max(0, min(100, int(parsed.get("context_relevance", 0)))),
-            "faithfulness":       max(0, min(100, int(parsed.get("faithfulness", 0)))),
-            "answer_relevance":   max(0, min(100, int(parsed.get("answer_relevance", 0)))),
-        }
-        return result
-    except Exception as exc:
-        logger.error("Evaluation error: %s", exc)
-        return None
+        try:
+            raw = generate_with_limits(client, settings, prompt, temperature, stop_event=stop_event)
+            logger.info("Ollama raw response (attempt %d): %r", attempt, raw[:500])
+            parsed = _extract_json(raw)
+            if not parsed:
+                logger.warning("Could not parse evaluation JSON (attempt %d): %r", attempt, raw[:500])
+            else:
+                return {
+                    "answer_correctness": max(0, min(100, _coerce_score(parsed.get("answer_correctness", 0)))),
+                    "context_relevance":  max(0, min(100, _coerce_score(parsed.get("context_relevance", 0)))),
+                    "faithfulness":       max(0, min(100, _coerce_score(parsed.get("faithfulness", 0)))),
+                    "answer_relevance":   max(0, min(100, _coerce_score(parsed.get("answer_relevance", 0)))),
+                }
+        except StopIteration:
+            # OllamaClient raises StopIteration on cancel — propagate as cancellation
+            return None
+        except Exception as exc:
+            last_error = exc
+            logger.warning("Evaluation attempt %d failed: %s", attempt, exc)
+
+        if attempt < 3:
+            # Interruptible sleep between retries
+            for _ in range(6):  # 6 × 0.5s = 3s total
+                if stop_event and stop_event.is_set():
+                    return None
+                time.sleep(0.5)
+
+    if last_error is not None:
+        logger.error("Evaluation error after retries: %s", last_error)
+    return None
 
 
-def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None) -> None:
+def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None, stop_event=None) -> None:
     """
     Evaluate all un-evaluated successful results for a run.
     Inserts rows into `evaluations` table.
+
+    stop_event: threading.Event — when set, the current LLM call is abandoned
+    as soon as possible (within poll_interval, default 0.5s).
     """
     with get_db() as conn:
         pending = conn.execute(
@@ -123,9 +241,19 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None) 
 
     total = len(pending)
     for i, row in enumerate(pending):
+        # Check stop before each item
+        if stop_event and stop_event.is_set():
+            logger.info("Evaluation for run %d cancelled before item %d", run_id, i)
+            return
+
         item = dict(row)
-        score = _evaluate_single(item, settings)
+        score = _evaluate_single(item, settings, stop_event=stop_event)
+
+        # _evaluate_single returns None on cancel too — check stop_event to distinguish
         if score is None:
+            if stop_event and stop_event.is_set():
+                logger.info("Evaluation for run %d cancelled during item %d", run_id, i)
+                return
             logger.warning("Skipping result_id=%d (evaluation failed)", row["id"])
             continue
 
@@ -147,11 +275,14 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None) 
         if progress_callback:
             should_continue = progress_callback(i + 1, total, row["query"])
             if should_continue is False:
-                logger.info("Evaluation for run %d cancelled by user", run_id)
+                logger.info("Evaluation for run %d cancelled by progress_callback", run_id)
                 return
 
-        # Small delay to avoid rate-limiting on cloud providers
+        # Interruptible delay for cloud rate-limiting
         if provider == "google":
-            time.sleep(0.5)
+            for _ in range(10):  # 10 × 0.1s = 1s total, interruptible
+                if stop_event and stop_event.is_set():
+                    return
+                time.sleep(0.1)
 
     logger.info("Evaluation complete for run %d", run_id)

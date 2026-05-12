@@ -13,6 +13,60 @@ let _ollamaModelCache = {
   embedding_models: [],
 };
 
+const RATE_PRESET_NONE = "none";
+let _ratePresets = [];
+
+function _parseRatePresets(raw) {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(p => p && typeof p.name === "string" && p.name.trim())
+      .map(p => ({
+        name: p.name.trim(),
+        tpm: Number(p.tpm) || 0,
+        rpm: Number(p.rpm) || 0,
+        rpd: Number(p.rpd) || 0,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function _renderRatePresetOptions(presets, current) {
+  const opts = [`<option value="${RATE_PRESET_NONE}" ${current === RATE_PRESET_NONE ? "selected" : ""}>No limits (0/0/0)</option>`];
+  presets.forEach(preset => {
+    const selected = preset.name === current ? "selected" : "";
+    opts.push(`<option value="${esc(preset.name)}" ${selected}>${esc(preset.name)}</option>`);
+  });
+  return opts.join("");
+}
+
+function _syncRatePresetSelect(current) {
+  const select = document.getElementById("s-llm-rate-preset");
+  if (!select) return;
+  select.innerHTML = _renderRatePresetOptions(_ratePresets, current || RATE_PRESET_NONE);
+}
+
+function applyRatePreset(name) {
+  const tpm = document.getElementById("s-llm-tpm");
+  const rpm = document.getElementById("s-llm-rpm");
+  const rpd = document.getElementById("s-llm-rpd");
+  if (!tpm || !rpm || !rpd) return;
+  if (!name || name === RATE_PRESET_NONE) {
+    tpm.value = 0;
+    rpm.value = 0;
+    rpd.value = 0;
+    return;
+  }
+  const preset = _ratePresets.find(p => p.name === name);
+  if (!preset) return;
+  tpm.value = preset.tpm;
+  rpm.value = preset.rpm;
+  rpd.value = preset.rpd;
+}
+
 function _renderOptions(models, current, includeEmpty = false) {
   const items = Array.from(new Set(models.filter(Boolean)));
   if (current && !items.includes(current)) {
@@ -62,8 +116,16 @@ async function renderSettingsView() {
     "eval_temperature",
     "eval_top_p",
     "default_top_k",
+    "llm_tpm",
+    "llm_rpm",
+    "llm_rpd",
+    "llm_rate_preset",
+    "llm_rate_presets",
   ]);
   const extraSettings = Object.entries(settings).filter(([k]) => !knownKeys.has(k));
+
+  _ratePresets = _parseRatePresets(settings.llm_rate_presets);
+  const currentPreset = settings.llm_rate_preset || RATE_PRESET_NONE;
 
   view.innerHTML = `
     <div class="settings-layout">
@@ -110,14 +172,12 @@ async function renderSettingsView() {
         <div class="settings-section-title">Google Gemini</div>
         <div class="settings-row">
           <label>API KEY</label>
-          <input id="s-google-key" class="form-control" data-setting-key="google_api_key" type="password" placeholder="${settings.google_api_key ? "••••••••" : "Enter API key"}" />
+          <input id="s-google-key" class="form-control" data-setting-key="google_api_key" type="password" value="${settings.google_api_key ? esc(settings.google_api_key) : ""}" placeholder="${settings.google_api_key ? "••••••••" : "Enter API key"}" />
         </div>
         <div class="settings-row">
           <label>DEFAULT MODEL</label>
           <select id="s-google-model" class="form-control" data-setting-key="google_model">
-            ${GOOGLE_MODELS.map(m =>
-              `<option value="${m}" ${settings.google_model === m ? "selected" : ""}>${m}</option>`
-            ).join("")}
+            ${_renderOptions(GOOGLE_MODELS, settings.google_model, false)}
           </select>
         </div>
       </div>
@@ -159,6 +219,40 @@ async function renderSettingsView() {
         </div>
       </div>
 
+      <!-- Rate limits -->
+      <div class="settings-section">
+        <div class="settings-section-title">Rate Limits</div>
+        <div class="text-muted" style="margin-bottom:12px;font-size:12px">
+          Set 0 to disable a limit.
+        </div>
+        <div class="settings-row">
+          <label>PRESET</label>
+          <select id="s-llm-rate-preset" class="form-control" data-setting-key="llm_rate_preset">
+            ${_renderRatePresetOptions(_ratePresets, currentPreset)}
+          </select>
+          <button class="btn-secondary btn-sm" onclick="toggleRatePresetMenu()">Manage</button>
+          <div id="rate-preset-menu" class="dropdown" style="display:none;position:relative">
+            <div class="dropdown-menu" style="position:absolute;right:0;top:6px">
+              <button class="dropdown-item" onclick="addRatePreset()">Add preset</button>
+              <button class="dropdown-item" onclick="editRatePreset()">Edit selected</button>
+              <button class="dropdown-item" onclick="removeRatePreset()">Remove selected</button>
+            </div>
+          </div>
+        </div>
+        <div class="settings-row">
+          <label>TPM</label>
+          <input id="s-llm-tpm" type="number" min="0" class="form-control" data-setting-key="llm_tpm" value="${settings.llm_tpm || 0}" />
+        </div>
+        <div class="settings-row">
+          <label>RPM</label>
+          <input id="s-llm-rpm" type="number" min="0" class="form-control" data-setting-key="llm_rpm" value="${settings.llm_rpm || 0}" />
+        </div>
+        <div class="settings-row">
+          <label>RPD</label>
+          <input id="s-llm-rpd" type="number" min="0" class="form-control" data-setting-key="llm_rpd" value="${settings.llm_rpd || 0}" />
+        </div>
+      </div>
+
       ${extraSettings.length ? `
       <div class="settings-section">
         <div class="settings-section-title">Advanced Settings (DB)</div>
@@ -183,6 +277,87 @@ async function renderSettingsView() {
   checkOllamaStatus();
   refreshOllamaModels();
   _refreshPhaseModelDropdowns();
+  bindRatePresetControls();
+}
+
+function bindRatePresetControls() {
+  const select = document.getElementById("s-llm-rate-preset");
+  if (select) {
+    select.addEventListener("change", () => applyRatePreset(select.value));
+  }
+}
+
+function toggleRatePresetMenu() {
+  const menu = document.getElementById("rate-preset-menu");
+  if (!menu) return;
+  const next = menu.style.display === "none" ? "block" : "none";
+  menu.style.display = next;
+  if (next === "block") {
+    const close = (e) => {
+      if (!menu.contains(e.target)) {
+        menu.style.display = "none";
+        document.removeEventListener("click", close);
+      }
+    };
+    setTimeout(() => document.addEventListener("click", close), 0);
+  }
+}
+
+function _promptNumber(label, value) {
+  const raw = window.prompt(label, String(value ?? 0));
+  if (raw === null) return null;
+  const num = Number(raw);
+  return Number.isFinite(num) && num >= 0 ? Math.floor(num) : 0;
+}
+
+function addRatePreset() {
+  const name = window.prompt("Preset name");
+  if (!name || !name.trim()) return;
+  const tpm = _promptNumber("TPM", 0);
+  if (tpm === null) return;
+  const rpm = _promptNumber("RPM", 0);
+  if (rpm === null) return;
+  const rpd = _promptNumber("RPD", 0);
+  if (rpd === null) return;
+  _ratePresets.push({ name: name.trim(), tpm, rpm, rpd });
+  _syncRatePresetSelect(name.trim());
+  const select = document.getElementById("s-llm-rate-preset");
+  if (select) select.value = name.trim();
+  applyRatePreset(name.trim());
+}
+
+function editRatePreset() {
+  const select = document.getElementById("s-llm-rate-preset");
+  if (!select || select.value === RATE_PRESET_NONE) return;
+  const preset = _ratePresets.find(p => p.name === select.value);
+  if (!preset) return;
+  const name = window.prompt("Preset name", preset.name);
+  if (!name || !name.trim()) return;
+  const tpm = _promptNumber("TPM", preset.tpm);
+  if (tpm === null) return;
+  const rpm = _promptNumber("RPM", preset.rpm);
+  if (rpm === null) return;
+  const rpd = _promptNumber("RPD", preset.rpd);
+  if (rpd === null) return;
+  preset.name = name.trim();
+  preset.tpm = tpm;
+  preset.rpm = rpm;
+  preset.rpd = rpd;
+  _syncRatePresetSelect(preset.name);
+  if (select) select.value = preset.name;
+  applyRatePreset(preset.name);
+}
+
+function removeRatePreset() {
+  const select = document.getElementById("s-llm-rate-preset");
+  if (!select || select.value === RATE_PRESET_NONE) return;
+  const target = select.value;
+  const ok = window.confirm(`Remove preset "${target}"?`);
+  if (!ok) return;
+  _ratePresets = _ratePresets.filter(p => p.name !== target);
+  _syncRatePresetSelect(RATE_PRESET_NONE);
+  select.value = RATE_PRESET_NONE;
+  applyRatePreset(RATE_PRESET_NONE);
 }
 
 function onProviderChange() {
@@ -239,9 +414,14 @@ async function saveSettings() {
     if (!key) return;
 
     const value = typeof el.value === "string" ? el.value.trim() : el.value;
-    if (key === "google_api_key" && !value) return;
+    if (key === "google_api_key") {
+      if (!value) return;
+      if (value.includes("*")) return;
+    }
     data[key] = value;
   });
+
+  data.llm_rate_presets = JSON.stringify(_ratePresets);
 
   try {
     await API.saveSettings(data);

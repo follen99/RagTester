@@ -44,6 +44,18 @@ def _run_post_init_migrations(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE run_results ADD COLUMN is_selected INTEGER NOT NULL DEFAULT 1"
         )
+    if "raw_response" not in cols:
+        conn.execute(
+            "ALTER TABLE run_results ADD COLUMN raw_response TEXT"
+        )
+
+    # New migration: add hardware_info column to runs table
+    run_cols = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(runs)").fetchall()
+    }
+    if "hardware_info" not in run_cols:
+        conn.execute("ALTER TABLE runs ADD COLUMN hardware_info TEXT")
 
 
 # ---------------------------------------------------------------------------
@@ -97,6 +109,7 @@ CREATE TABLE IF NOT EXISTS runs (
     embedding_model  TEXT,
     top_k            INTEGER,
     endpoint         TEXT NOT NULL,
+    hardware_info    TEXT,               -- JSON snapshot of system hardware
     started_at       TEXT,
     completed_at     TEXT,
     created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
@@ -111,6 +124,7 @@ CREATE TABLE IF NOT EXISTS run_results (
     query               TEXT NOT NULL,
     expected_answer     TEXT NOT NULL,
     generated_answer    TEXT,
+    raw_response        TEXT,
     retrieved_contexts  TEXT,
     latency_sec         REAL,
     status              TEXT NOT NULL DEFAULT 'pending',
@@ -147,7 +161,12 @@ INSERT OR IGNORE INTO settings (key, value) VALUES
     ('evaluator_model',     ''),
     ('default_top_k',       '8'),
     ('eval_temperature',    '0.2'),
-    ('eval_top_p',          '0.95');
+    ('eval_top_p',          '0.95'),
+    ('llm_tpm',             '0'),
+    ('llm_rpm',             '0'),
+    ('llm_rpd',             '0'),
+    ('llm_rate_preset',     'none'),
+    ('llm_rate_presets',    '[{"name":"gemini 3.1 flash lite","tpm":250000,"rpm":15,"rpd":500},{"name":"gemma 4 31B","tpm":0,"rpm":15,"rpd":1500},{"name":"gemma 3 27B","tpm":15000,"rpm":30,"rpd":14400}]');
 
 CREATE TABLE IF NOT EXISTS question_categories (
     name            TEXT PRIMARY KEY,

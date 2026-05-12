@@ -40,21 +40,74 @@ def generate_report(pid):
 
     runs_data = []
     for rid in run_ids:
-        # export_run_json deve ritornare un dict puro (non una Response Flask).
-        # Vedere Nota 1 in fondo al documento.
         run_dict = export_run_json(rid, include_evaluations=True)
         if run_dict:
-            # _source_file è obbligatorio: run_label() lo usa come fallback
-            # se run_metadata.rag_model è assente. Accesso diretto (non .get()),
-            # genera KeyError se mancante. Vedere Nota 2.
-            run_dict['_source_file'] = f"run_{rid}.json"
+            # Ensure _source_file is present for report generation
+            run_dict.setdefault('_source_file', f"run_{rid}.json")
             runs_data.append(run_dict)
 
     if len(runs_data) < 2:
         return jsonify({'error': 'Dati insufficienti per il confronto'}), 400
 
-    # build_html chiama internamente enrich_run e aggregate_run.
-    # Passare i dict raw con _source_file aggiunto è sufficiente. Vedere Nota 3.
     html_content = build_html(runs_data)
-
     return Response(html_content, mimetype='text/html')
+
+
+@bp.route('/export-data', methods=['POST'])
+def export_compare_data(pid):
+    """
+    Body: { "run_ids": [1, 2, 3] }
+    Restituisce un JSON contenente i dati completi delle run selezionate.
+    """
+    data = request.get_json()
+    run_ids = data.get('run_ids', [])
+
+    if not run_ids:
+        return jsonify({'error': 'Seleziona almeno una run'}), 400
+
+    exported = []
+    for rid in run_ids:
+        run_dict = export_run_json(rid, include_evaluations=True)
+        if run_dict:
+            exported.append(run_dict)
+
+    if not exported:
+        return jsonify({'error': 'Nessuna run valida trovata'}), 404
+
+    return jsonify(exported)
+
+
+@bp.route('/export-metrics', methods=['POST'])
+def export_metrics(pid):
+    """
+    Body: { "run_ids": [1,2], "format": "json" | "csv" }
+    Restituisce metriche aggregate + per-query (JSON) o solo aggregate (CSV).
+    """
+    data = request.get_json()
+    run_ids = data.get('run_ids', [])
+    fmt = data.get('format', 'json').lower()
+
+    if not run_ids:
+        return jsonify({'error': 'Seleziona almeno una run'}), 400
+
+    from app.services.exporter import export_compare_metrics, export_compare_metrics_csv
+
+    if fmt == 'csv':
+        csv_data = export_compare_metrics_csv(run_ids)
+        return Response(csv_data, mimetype='text/csv',
+                        headers={'Content-Disposition': f'attachment; filename=compare_metrics_{pid}.csv'})
+    else:
+        metrics = export_compare_metrics(run_ids)
+        return jsonify(metrics)
+
+
+@bp.route('/export-single-metrics/<int:run_id>', methods=['GET'])
+def export_single_run_metrics(pid, run_id):
+    """Esporta metriche lean di una singola run (JSON)."""
+    # Opzionale: verifica che la run appartenga al progetto pid
+    from app.services.exporter import export_run_metrics
+    try:
+        metrics = export_run_metrics(run_id, include_per_query=True)
+        return jsonify(metrics)
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 404

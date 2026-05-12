@@ -91,3 +91,49 @@ Il parser è già implementato in `app/services/doc_parser.py`.
 - **Nuovi formati documento**: aggiungi una funzione in `doc_parser.py` e registrala in `PARSERS`
 - **Nuovi provider LLM**: estendi `llm_client.py` con una nuova classe e aggiornala in `get_llm_client()`
 - **Script di confronto run**: file di confronto già implementato ma non integrato: l'integrazione avviene in `services/` senza toccare il resto
+
+## Processo di ask
+
+## Processo di valutazione
+Nel file `evaluator.py` è presente la logiaca per la valutazione.
+Il flusso è:
+
+- Per ogni risultato di una run con `status = 'success'` **e non ancora valutato**, `evaluate_run` chiama `_evaluate_single`.
+- Questa funzione costruisce un **prompt** (costante `_EVAL_PROMPT`) che contiene:
+  - La query originale
+  - La risposta attesa (golden answer)
+  - La risposta generata dal RAG (`generated_answer`)
+  - I contesti recuperati (`retrieved_contexts`), trasformati in testo (uno per riga). **Ora che hai popolato `retrieved_contexts`, questi vengono effettivamente passati come dati strutturati.**
+- Il prompt viene inviato a un LLM “giudice” (scelto tramite le impostazioni: può essere Ollama o Google Gemini, con un modello specifico per l’evaluator).
+- Il LLM deve restituire **unicamente un oggetto JSON** con quattro punteggi interi 0-100:
+  - **answer_correctness**: quanto la risposta generata corrisponde a quella attesa.
+  - **context_relevance**: quanto i contesti recuperati sono utili per rispondere alla domanda.
+  - **faithfulness**: se la risposta generata è fedele ai contesti (non inventa cose).
+  - **answer_relevance**: pertinenza e immediatezza della risposta rispetto alla query.
+- I punteggi vengono poi salvati nella tabella `evaluations`.
+
+In sintesi: **l’evaluator valuta la qualità della risposta generata e dei contesti recuperati**, e ora che hai i contesti nel DB, la valutazione della `context_relevance` e `faithfulness` sarà molto più accurata.
+
+## Metriche disponibili
+### metriche aggregate:
+
+Model 	Correctness	Context Rel.	Faithfulness	Answer Rel. 	Avg Quality 	Avg Latency ↓ 	Avg Tok/s ↑ 	Avg Tokens 	Avg Ret.Score 	Avg N Retrieved
+
+### Quality Analysis
+- Quality Radar (avg by metric)
+- Quality by Metric (bars)
+- Quality per Question (line)
+- Quality by Category (bars)
+
+### Performance
+- Latency vs Quality (per question)
+- Tokens/s per question
+- Average Latency (s) by run
+- Average Tokens/s by run
+
+
+
+### Per-Question Detail
+| # | Query | qwen3.5:0.8b-q8_0 (Quality · Lat · Tps) | tripolskypetr/gemma4-uncens… (Quality · Lat · Tps) |
+|---|---|---|---|
+

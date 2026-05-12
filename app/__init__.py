@@ -31,12 +31,18 @@ def create_app() -> Flask:
     # Register blueprints
     from .routes.projects import bp as projects_bp
     from .routes.dataset import bp as dataset_bp
+    from .routes.golden import bp as golden_bp
     from .routes.runs import bp as runs_bp
     from .routes.settings import bp as settings_bp
     from .routes.compare import bp as compare_bp
+    from .routes.utils import bp as utils_bp
+
+    # Blueprint per API di utilità (es. test endpoint, health check)
+    app.register_blueprint(utils_bp)
 
     app.register_blueprint(projects_bp)
     app.register_blueprint(dataset_bp)
+    app.register_blueprint(golden_bp)
     app.register_blueprint(runs_bp)
     app.register_blueprint(settings_bp)
     app.register_blueprint(compare_bp)
@@ -49,8 +55,12 @@ def create_app() -> Flask:
 
 
 def _seed_settings_from_env() -> None:
-    """Write .env values into settings table (only if the DB value is empty)."""
+    """Write .env values into settings table if DB value is empty or default."""
     from .database import get_db
+
+    defaults = {
+        "google_model": "gemini-2.0-flash",
+    }
 
     env_map = {
         "OLLAMA_BASE_URL": "ollama_base_url",
@@ -59,15 +69,26 @@ def _seed_settings_from_env() -> None:
         "GOOGLE_API_KEY": "google_api_key",
         "GOOGLE_MODEL": "google_model",
         "LLM_PROVIDER": "llm_provider",
+        "LLM_TPM": "llm_tpm",
+        "LLM_RPM": "llm_rpm",
+        "LLM_RPD": "llm_rpd",
     }
     with get_db() as conn:
+        rows = conn.execute("SELECT key, value FROM settings").fetchall()
+        existing = {row["key"]: row["value"] for row in rows}
+
         for env_key, db_key in env_map.items():
             val = os.getenv(env_key, "").strip()
-            if val:
-                conn.execute(
-                    """INSERT INTO settings (key, value)
-                       VALUES (?, ?)
-                       ON CONFLICT(key) DO UPDATE SET value = excluded.value
-                       WHERE settings.value = ''""",
-                    (db_key, val),
-                )
+            if not val:
+                continue
+
+            current = existing.get(db_key, "")
+            if current and current != defaults.get(db_key, current):
+                continue
+
+            conn.execute(
+                """INSERT INTO settings (key, value)
+                   VALUES (?, ?)
+                   ON CONFLICT(key) DO UPDATE SET value = excluded.value""",
+                (db_key, val),
+            )

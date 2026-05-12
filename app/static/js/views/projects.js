@@ -29,7 +29,11 @@ function openNewProjectModal() {
     </div>
     <div class="form-group">
       <label>RAG ENDPOINT</label>
-      <input id="np-endpoint" class="form-control" placeholder="http://localhost:8080" />
+      <div style="display: flex; gap: 8px; align-items: center;">
+        <input id="np-endpoint" class="form-control" placeholder="http://localhost:8080" style="flex:1" />
+        <button type="button" class="btn-secondary btn-sm" id="prj-test-btn"
+                onclick="testEndpointFromInput()">Test</button>
+      </div>
     </div>
     <div class="form-group">
       <label>DESCRIPTION (optional)</label>
@@ -55,4 +59,36 @@ async function submitNewProject() {
     await loadProjects();
     openProject(res.id);
   } catch (e) { toast(e.message, "error"); }
+}
+
+async function testEndpointFromInput() {
+  const input = document.getElementById('np-endpoint');
+  const endpoint = input ? input.value.trim() : '';
+  const btn = document.getElementById('prj-test-btn');
+  if (!endpoint) {
+    toast('Inserisci un endpoint prima di testare', 'warning');
+    return;
+  }
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '...';
+  }
+  await testEndpoint(endpoint);
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = 'Test';
+  }
+}
+
+async function handleHeaderTest(button, endpoint) {
+  if (!endpoint) {
+    toast('Endpoint non disponibile', 'warning');
+    return;
+  }
+  button.disabled = true;
+  const originalText = button.textContent;
+  button.textContent = '...';
+  await testEndpoint(endpoint);
+  button.disabled = false;
+  button.textContent = originalText;
 }
