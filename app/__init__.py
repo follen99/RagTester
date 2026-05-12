@@ -25,6 +25,10 @@ def create_app() -> Flask:
     except Exception:
         pass
 
+    # App log buffer
+    from .services.log_buffer import setup_log_buffer
+    setup_log_buffer(max_entries=500)
+
     # Seed settings from .env if not already set
     _seed_settings_from_env()
 
@@ -36,6 +40,7 @@ def create_app() -> Flask:
     from .routes.settings import bp as settings_bp
     from .routes.compare import bp as compare_bp
     from .routes.utils import bp as utils_bp
+    from .routes.logs_route import bp as logs_bp
 
     # Blueprint per API di utilità (es. test endpoint, health check)
     app.register_blueprint(utils_bp)
@@ -46,6 +51,7 @@ def create_app() -> Flask:
     app.register_blueprint(runs_bp)
     app.register_blueprint(settings_bp)
     app.register_blueprint(compare_bp)
+    app.register_blueprint(logs_bp)
 
     @app.get("/")
     def index():
