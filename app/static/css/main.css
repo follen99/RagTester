@@ -1183,3 +1183,18 @@ select.form-control { cursor: pointer; }
     padding: 14px;
   }
 }
+
+/* ── Colored chips ─────────────────────────────────────────────────────────── */
+.chip {
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.dataset-card-meta {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.dataset-card-meta .chip {
+  margin-bottom: 0;
+}

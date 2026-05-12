@@ -67,6 +67,20 @@ async function renderDatasetTab(pid) {
 }
 
 let _categories = [];
+
+function _hueForString(str) {
+  let hash = 0;
+  for (let i = 0; i < str.length; i++) {
+    hash = str.charCodeAt(i) + ((hash << 5) - hash);
+  }
+  return Math.abs(hash % 360);
+}
+
+function _chipHtml(str, text) {
+  const hue = _hueForString(str);
+  return `<span class="chip" style="background:hsla(${hue},72%,68%,0.13);border-color:hsla(${hue},72%,68%,0.35);color:hsl(${hue},72%,68%);">${esc(text)}</span>`;
+}
+
 async function refreshCategoryList() {
   _categories = await API.getCategories();
   const sel = document.getElementById("gen-category");
@@ -209,7 +223,6 @@ async function refreshDatasetTable(pid) {
     return;
   }
 
-  // Desktop table + mobile cards
   wrap.innerHTML = `
     <div class="dataset-table-desktop">
       <div class="dataset-table-scroll">
@@ -222,8 +235,8 @@ async function refreshDatasetTable(pid) {
               <tr id="item-row-${item.id}">
                 <td class="col-query"><span class="truncate">${esc(item.query)}</span></td>
                 <td class="col-answer"><span class="truncate">${esc(item.expected_answer)}</span></td>
-                <td><span class="chip">${esc(item.source_file || "—")}</span></td>
-                <td><span class="chip">${esc(item.category)}</span></td>
+                <td>${_chipHtml(item.source_file || "—", item.source_file || "—")}</td>
+                <td>${_chipHtml(item.category, item.category)}</td>
                 <td>
                   <div class="btn-row">
                     <button class="btn-secondary btn-sm" onclick="openEditItemModal(${pid}, ${item.id})">Edit</button>
@@ -240,8 +253,8 @@ async function refreshDatasetTable(pid) {
         <div class="dataset-card" id="item-card-${item.id}">
           <div class="dataset-card-header">
             <div class="dataset-card-meta">
-              <span class="chip">${esc(item.source_file || "—")}</span>
-              <span class="chip">${esc(item.category)}</span>
+              ${_chipHtml(item.source_file || "—", item.source_file || "—")}
+              ${_chipHtml(item.category, item.category)}
             </div>
             <div class="btn-row">
               <button class="btn-secondary btn-sm" onclick="openEditItemModal(${pid}, ${item.id})">Edit</button>
@@ -323,7 +336,7 @@ function openManageCategoriesModal() {
   const listHtml = _categories.map(c => `
     <div style="border-bottom: 1px solid var(--bg-3); padding: 10px 0; display: flex; justify-content: space-between; align-items: center;">
       <div style="flex: 1">
-        <div style="font-weight: bold">${esc(c.name)} ${c.is_builtin ? '<span class="chip">Built-in</span>' : ''}</div>
+        <div style="font-weight: bold; color: hsl(${_hueForString(c.name)},72%,68%)">${esc(c.name)} ${c.is_builtin ? '<span class="chip">Built-in</span>' : ''}</div>
         <div class="text-muted small">${esc(c.description)}</div>
       </div>
       <div class="btn-row">
