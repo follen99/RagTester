@@ -134,6 +134,22 @@ def _coerce_score(value: object) -> int:
         return 0
 
 
+def _scores_suspicious(score: dict) -> bool:
+    values = [
+        score.get("answer_correctness"),
+        score.get("context_relevance"),
+        score.get("faithfulness"),
+        score.get("answer_relevance"),
+    ]
+    if any(v == -1 for v in values):
+        return True
+    if any(v is None for v in values):
+        return False
+    if len(set(values)) != 1:
+        return False
+    return values[0] in (0, 1)
+
+
 def _evaluate_single(item: dict, settings: dict[str, str], stop_event=None) -> dict | None:
     contexts = item.get("retrieved_contexts") or []
     if isinstance(contexts, str):
@@ -175,6 +191,7 @@ def _evaluate_single(item: dict, settings: dict[str, str], stop_event=None) -> d
     client = get_llm_client(settings, role="evaluator")
 
     last_error: Exception | None = None
+    parse_error_seen = False
     for attempt in range(1, 4):
         if stop_event and stop_event.is_set():
             return None
@@ -184,14 +201,24 @@ def _evaluate_single(item: dict, settings: dict[str, str], stop_event=None) -> d
             logger.info("Ollama raw response (attempt %d): %r", attempt, raw[:500])
             parsed = _extract_json(raw)
             if not parsed:
+                parse_error_seen = True
                 logger.warning("Could not parse evaluation JSON (attempt %d): %r", attempt, raw[:500])
             else:
-                return {
+                score = {
                     "answer_correctness": max(0, min(100, _coerce_score(parsed.get("answer_correctness", 0)))),
                     "context_relevance":  max(0, min(100, _coerce_score(parsed.get("context_relevance", 0)))),
                     "faithfulness":       max(0, min(100, _coerce_score(parsed.get("faithfulness", 0)))),
                     "answer_relevance":   max(0, min(100, _coerce_score(parsed.get("answer_relevance", 0)))),
                 }
+                if _scores_suspicious(score):
+                    logger.warning("Suspicious eval scores; marking as -1 for retry")
+                    return {
+                        "answer_correctness": -1,
+                        "context_relevance": -1,
+                        "faithfulness": -1,
+                        "answer_relevance": -1,
+                    }
+                return score
         except StopIteration:
             # OllamaClient raises StopIteration on cancel — propagate as cancellation
             return None
@@ -205,6 +232,15 @@ def _evaluate_single(item: dict, settings: dict[str, str], stop_event=None) -> d
                 if stop_event and stop_event.is_set():
                     return None
                 time.sleep(0.5)
+
+    if parse_error_seen:
+        logger.warning("Evaluation parse failed after retries; returning -1 scores")
+        return {
+            "answer_correctness": -1,
+            "context_relevance": -1,
+            "faithfulness": -1,
+            "answer_relevance": -1,
+        }
 
     if last_error is not None:
         logger.error("Evaluation error after retries: %s", last_error)
@@ -256,6 +292,14 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None, 
                 return
             logger.warning("Skipping result_id=%d (evaluation failed)", row["id"])
             continue
+
+        if score and _scores_suspicious(score):
+            logger.info("Suspicious eval scores for result_id=%d; retrying", row["id"])
+            retry_score = _evaluate_single(item, settings, stop_event=stop_event)
+            if retry_score is not None:
+                score = retry_score
+            else:
+                logger.warning("Retry eval failed for result_id=%d; keeping original score", row["id"])
 
         with get_db() as conn:
             conn.execute(

@@ -338,6 +338,87 @@ async function showQuestionSelectionModal(pid, options = {}) {
   }
 }
 
+function showRunResultSelectionModal(options = {}) {
+  const {
+    title = "Seleziona risultati",
+    results = [],
+    preSelectedIds = new Set(),
+    onConfirm,
+  } = options;
+
+  const normalizedPreselected = new Set(
+    Array.from(preSelectedIds || []).map(id => Number(id)).filter(id => Number.isFinite(id))
+  );
+
+  const content = `
+    <div class="modal-title">${esc(title)}</div>
+    <div class="form-group" style="max-height: 60vh; overflow-y: auto;">
+      <input type="text" id="result-filter" class="form-control" placeholder="Filtra domande..." />
+      <div style="margin: 8px 0;">
+        <button class="btn-secondary btn-sm" id="rs-select-all">Select All</button>
+        <button class="btn-secondary btn-sm" id="rs-deselect-all">Deselect All</button>
+      </div>
+      <div id="result-list" class="question-list">
+        ${results.length ? results.map(r => `
+          <label class="question-item">
+            <input type="checkbox" value="${r.id}" ${normalizedPreselected.has(r.id) ? "checked" : ""} />
+            <span class="question-text">${esc(r.query || "")}</span>
+          </label>
+        `).join("") : "<div class=\"text-muted\" style=\"padding:6px 0\">Nessun risultato disponibile</div>"}
+      </div>
+    </div>
+    <div class="btn-row">
+      <button class="btn-primary" id="confirm-result-selection-btn">Conferma</button>
+      <button class="btn-secondary" id="cancel-result-selection-btn">Annulla</button>
+    </div>
+  `;
+
+  openModal(content);
+
+  const listEl = document.getElementById("result-list");
+  const filterEl = document.getElementById("result-filter");
+  const selectAllBtn = document.getElementById("rs-select-all");
+  const deselectAllBtn = document.getElementById("rs-deselect-all");
+  const confirmBtn = document.getElementById("confirm-result-selection-btn");
+  const cancelBtn = document.getElementById("cancel-result-selection-btn");
+
+  if (selectAllBtn) {
+    selectAllBtn.addEventListener("click", () => {
+      listEl?.querySelectorAll('input[type="checkbox"]').forEach(cb => { cb.checked = true; });
+    });
+  }
+
+  if (deselectAllBtn) {
+    deselectAllBtn.addEventListener("click", () => {
+      listEl?.querySelectorAll('input[type="checkbox"]').forEach(cb => { cb.checked = false; });
+    });
+  }
+
+  if (filterEl) {
+    filterEl.addEventListener("input", () => {
+      const filter = filterEl.value.toLowerCase();
+      listEl?.querySelectorAll(".question-item").forEach(item => {
+        const text = item.querySelector(".question-text")?.textContent?.toLowerCase() || "";
+        item.style.display = text.includes(filter) ? "" : "none";
+      });
+    });
+  }
+
+  if (confirmBtn) {
+    confirmBtn.addEventListener("click", () => {
+      const checkedIds = Array.from(
+        listEl?.querySelectorAll('input[type="checkbox"]:checked') || []
+      ).map(cb => Number(cb.value)).filter(id => Number.isFinite(id));
+      closeModal();
+      if (onConfirm) onConfirm(checkedIds);
+    });
+  }
+
+  if (cancelBtn) {
+    cancelBtn.addEventListener("click", () => closeModal());
+  }
+}
+
 async function submitNewRun(pid) {
   const name = document.getElementById("nr-name").value.trim();
   if (!name) { toast("Run name is required", "error"); return; }
@@ -455,6 +536,7 @@ async function startEvaluation(pid, rid, overrideMode = null) {
         <div class="btn-row" style="flex-direction: column; gap: 10px;">
           <button class="btn-primary" style="width:100%" onclick="startEvaluation(${pid}, ${rid}, 'resume'); closeModal();">Resume (valuta i mancanti)</button>
           <button class="btn-danger" style="width:100%" onclick="if(confirm('Vuoi davvero sovrascrivere le valutazioni delle sole domande selezionate e gia risposte?')) { startEvaluation(${pid}, ${rid}, 'overwrite'); closeModal(); }">Overwrite (solo selezionate gia risposte)</button>
+          <button class="btn-secondary" style="width:100%" onclick="reEvalSuspiciousFromModal(${pid}, ${rid});">Rivaluta metriche sospette (0/1/-1)</button>
         </div>
       `);
       return;
@@ -1445,6 +1527,42 @@ async function retryErrorsFromAskModal(pid, rid) {
     closeModal();
     toast(`Selezionati ${errorIds.length} item in errore`, "info");
     await executeRun(pid, rid, "selected");
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function reEvalSuspiciousFromModal(pid, rid) {
+  try {
+    const runData = await API.getRun(pid, rid);
+    const suspiciousResults = runData.results
+      .filter(r => r.status === "success")
+      .filter(r => [r.answer_correctness, r.context_relevance, r.faithfulness, r.answer_relevance]
+        .some(v => v === -1 || v === 0 || v === 1))
+      .map(r => ({ id: r.id, query: r.query }));
+
+    if (!suspiciousResults.length) {
+      closeModal();
+      toast("Nessun item con metriche sospette", "info");
+      return;
+    }
+
+    closeModal();
+    showRunResultSelectionModal({
+      title: "Rivaluta metriche sospette",
+      results: suspiciousResults,
+      preSelectedIds: new Set(suspiciousResults.map(r => r.id)),
+      onConfirm: async (selectedIds) => {
+        if (!selectedIds.length) {
+          toast("Nessun item selezionato", "warning");
+          return;
+        }
+        await API.updateRunSelection(pid, rid, { selected: false });
+        await API.updateRunSelection(pid, rid, { selected: true, result_ids: selectedIds });
+        toast(`Selezionati ${selectedIds.length} item sospetti`, "info");
+        await startEvaluation(pid, rid, "overwrite");
+      }
+    });
   } catch (e) {
     toast(e.message, "error");
   }
