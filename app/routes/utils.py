@@ -1,41 +1,47 @@
+import time
+from urllib.parse import urlparse
+
+import httpx
 from flask import Blueprint, request, jsonify
-from app.services.runner import _query_rag
-import asyncio
 
 bp = Blueprint('utils', __name__, url_prefix='/api/utils')
 
 @bp.route('/test-rag', methods=['POST'])
 def test_rag_endpoint():
-    """Testa la connettività a un endpoint RAG generico (senza progetto)."""
+    """Testa la raggiungibilità di un endpoint generico (senza protocollo specifico)."""
     data = request.get_json(silent=True) or {}
     endpoint = (data.get('endpoint') or '').strip()
     if not endpoint:
         return jsonify({"ok": False, "error": "Nessun endpoint fornito"}), 400
 
+    parsed = urlparse(endpoint)
+    if not parsed.scheme:
+        endpoint = f"http://{endpoint}"
+
+    start = time.monotonic()
+    timeout = httpx.Timeout(6.0, connect=3.0)
+
     try:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        answer, _, latency, _ = loop.run_until_complete(
-            _query_rag(endpoint, "ping", timeout=8)
-        )
-        loop.close()
+        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+            try:
+                resp = client.head(endpoint)
+                if resp.status_code == 405:
+                    resp = client.get(endpoint)
+            except httpx.RequestError:
+                resp = client.get(endpoint)
 
-        if answer.startswith("ERROR"):
-            return jsonify({
-                "ok": False,
-                "endpoint": endpoint,
-                "error": answer
-            })
-
+        latency_ms = round((time.monotonic() - start) * 1000, 1)
         return jsonify({
             "ok": True,
             "endpoint": endpoint,
             "status": "online",
-            "latency_ms": round(latency * 1000, 1)
+            "latency_ms": latency_ms,
+            "http_status": resp.status_code,
         })
-    except Exception as e:
+    except Exception:
         return jsonify({
             "ok": False,
             "endpoint": endpoint,
-            "error": f"Connessione fallita: {str(e)}"
+            "status": "offline",
+            "error": "Endpoint irraggiungibile",
         })

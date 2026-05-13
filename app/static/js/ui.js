@@ -86,35 +86,24 @@ async function testEndpoint(endpoint) {
     return false;
   }
 
-  toast('Test della connessione in corso...', 'info', 3000);
+  toast('Test connessione in corso...', 'info', 2500);
 
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      const res = await fetch('/api/utils/test-rag', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ endpoint })
-      });
-      const data = await res.json();
-      if (data.ok) {
-        toast(`✅ Connesso (${data.latency_ms} ms)`, 'success');
-        return true;
-      } else {
-        if (attempt === 2) {
-          toast(`❌ ${data.error || 'Connessione fallita'}`, 'error');
-          return false;
-        }
-      }
-    } catch (e) {
-      if (attempt === 2) {
-        toast('❌ Errore di rete', 'error');
-        return false;
-      }
+  try {
+    const res = await fetch('/api/utils/test-rag', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ endpoint })
+    });
+    const data = await res.json();
+    if (data.ok) {
+      const latency = data.latency_ms != null ? ` (${data.latency_ms} ms)` : "";
+      toast(`✅ Online${latency}`, 'success');
+      return true;
     }
-
-    if (attempt === 1) {
-      toast('Connessione al RAG lenta o fallita, ritento...', 'warning', 3000);
-      await new Promise(r => setTimeout(r, 1000));
-    }
+  } catch (e) {
+    /* ignore, handled below */
   }
+
+  toast('❌ Endpoint irraggiungibile', 'error');
+  return false;
 }

@@ -220,7 +220,7 @@ def execute_run(project_id: int, run_id: int):
         return jsonify({"error": "Run already in progress"}), 409
 
     data = request.json or {}
-    mode = data.get("mode", "resume") # 'resume', 'append', o 'overwrite'
+    mode = data.get("mode", "resume") # 'resume', 'append', 'overwrite', o 'selected'
 
     with get_db() as conn:
         if mode == "overwrite":
@@ -228,6 +228,24 @@ def execute_run(project_id: int, run_id: int):
             conn.execute("DELETE FROM evaluations WHERE result_id IN (SELECT id FROM run_results WHERE run_id = ?)", (run_id,))
             conn.execute("""UPDATE run_results SET status = 'pending', generated_answer = NULL, raw_response = NULL,
                             retrieved_contexts = NULL, latency_sec = NULL, retrieval_scores = NULL WHERE run_id = ?""", (run_id,))
+            conn.execute("UPDATE runs SET status = 'pending' WHERE id = ?", (run_id,))
+        elif mode == "selected":
+            # Resetta solo i risultati selezionati (anche se già eseguiti)
+            conn.execute(
+                """DELETE FROM evaluations
+                   WHERE result_id IN (
+                     SELECT id FROM run_results
+                     WHERE run_id = ? AND is_selected = 1
+                   )""",
+                (run_id,),
+            )
+            conn.execute(
+                """UPDATE run_results SET status = 'pending', generated_answer = NULL, raw_response = NULL,
+                           retrieved_contexts = NULL, latency_sec = NULL, retrieval_scores = NULL,
+                           n_retrieved = NULL, output_token_count = NULL
+                   WHERE run_id = ? AND is_selected = 1""",
+                (run_id,),
+            )
             conn.execute("UPDATE runs SET status = 'pending' WHERE id = ?", (run_id,))
         elif mode == "append":
             # Aggiunge le domande mancanti dal golden dataset

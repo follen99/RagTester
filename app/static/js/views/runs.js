@@ -394,12 +394,12 @@ async function executeRun(pid, rid, overrideMode = null) {
 
     if (hasResults && run.status !== 'running') {
       openModal(`
-        <div class="modal-title">Ask RAG: Vuoi riprendere, aggiungere o sovrascrivere?</div>
-        <p style="font-size: 14px; margin-bottom: 20px;">Questa run contiene già dei risultati. Cosa vuoi fare?</p>
+        <div class="modal-title">Ask RAG: cosa vuoi riprocessare?</div>
+        <p style="font-size: 14px; margin-bottom: 20px;">Questa run contiene già dei risultati. Scegli un'azione.</p>
         <div class="btn-row" style="flex-direction: column; gap: 10px;">
-          <button class="btn-primary" style="width:100%" onclick="executeRun(${pid}, ${rid}, 'resume'); closeModal();">Resume (esegui solo i pending)</button>
-          <button class="btn-secondary" style="width:100%" onclick="processUnprocessedFromAskModal(${pid}, ${rid});">Process Unprocessed (seleziona pending + esegui)</button>
-          <button class="btn-danger" style="width:100%" onclick="if(confirm('Vuoi davvero sovrascrivere tutto perdendo i vecchi risultati?')) { executeRun(${pid}, ${rid}, 'overwrite'); closeModal(); }">Overwrite (cancella e rifai tutto)</button>
+          <button class="btn-primary" style="width:100%" onclick="processUnprocessedFromAskModal(${pid}, ${rid});">Esegui i pending (auto-seleziona)</button>
+          <button class="btn-secondary" style="width:100%" onclick="executeSelectedFromAskModal(${pid}, ${rid});">Esegui solo i selezionati (anche già eseguiti)</button>
+          <button class="btn-secondary" style="width:100%" onclick="retryErrorsFromAskModal(${pid}, ${rid});">Riprocessa gli errori (auto-seleziona)</button>
         </div>
       `);
       return;
@@ -1421,6 +1421,30 @@ async function processUnprocessedFromAskModal(pid, rid) {
     closeModal();
     toast(`Selected ${res.updated || 0} unprocessed questions`, "info");
     await executeRun(pid, rid, "resume");
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function executeSelectedFromAskModal(pid, rid) {
+  closeModal();
+  await executeRun(pid, rid, "selected");
+}
+
+async function retryErrorsFromAskModal(pid, rid) {
+  try {
+    const runData = await API.getRun(pid, rid);
+    const errorIds = runData.results.filter(r => r.status === "error").map(r => r.id);
+    if (!errorIds.length) {
+      closeModal();
+      toast("Nessun item in errore da riprocessare", "info");
+      return;
+    }
+    await API.updateRunSelection(pid, rid, { selected: false });
+    await API.updateRunSelection(pid, rid, { selected: true, result_ids: errorIds });
+    closeModal();
+    toast(`Selezionati ${errorIds.length} item in errore`, "info");
+    await executeRun(pid, rid, "selected");
   } catch (e) {
     toast(e.message, "error");
   }
