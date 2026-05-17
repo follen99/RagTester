@@ -44,6 +44,19 @@ function _getCategoryOptions(results) {
   return Array.from(cats).sort((a, b) => a.localeCompare(b));
 }
 
+function _hueForString(str) {
+  let hash = 0;
+  for (let i = 0; i < str.length; i++) {
+    hash = str.charCodeAt(i) + ((hash << 5) - hash);
+  }
+  return Math.abs(hash % 360);
+}
+
+function _chipHtml(str, text) {
+  const hue = _hueForString(str);
+  return `<span class="chip" style="background:hsla(${hue},72%,68%,0.13);border-color:hsla(${hue},72%,68%,0.35);color:hsl(${hue},72%,68%);">${esc(text)}</span>`;
+}
+
 function _getSelectedEvalState(results) {
   const selected = results.filter(_isSelectedResult);
   const selectedAnswered = selected.filter(r => r.status === "success");
@@ -814,10 +827,10 @@ async function openRunDetail(pid, rid, options = {}) {
 
       <!-- Run metadata chips -->
       <div class="btn-row" style="margin-bottom:16px;flex-wrap:wrap">
-        <span class="chip">model: ${esc(run.rag_model || "—")}</span>
-        <span class="chip">embed: ${esc(run.embedding_model || "—")}</span>
-        <span class="chip">top_k: ${run.top_k || "—"}</span>
-        <span class="chip">endpoint: ${esc(run.endpoint || "—")}</span>
+        ${_chipHtml("model", `model: ${run.rag_model || "—"}`)}
+        ${_chipHtml("embed", `embed: ${run.embedding_model || "—"}`)}
+        ${_chipHtml("top_k", `top_k: ${run.top_k || "—"}`)}
+        ${_chipHtml("endpoint", `endpoint: ${run.endpoint || "—"}`)}
       </div>
 
       <!-- Progress area -->
