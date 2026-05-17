@@ -52,6 +52,7 @@ const API = {
   // Runs
   listRuns: (pid) => API.get(`/api/projects/${pid}/runs/`),
   createRun: (pid, data) => API.post(`/api/projects/${pid}/runs/`, data),
+  updateRun: (pid, rid, data) => API.put(`/api/projects/${pid}/runs/${rid}`, data),
   executeRun: (pid, rid) => API.post(`/api/projects/${pid}/runs/${rid}/execute`),
   evaluateRun: (pid, rid) => API.post(`/api/projects/${pid}/runs/${rid}/evaluate`),
   getRun: (pid, rid) => API.get(`/api/projects/${pid}/runs/${rid}`),

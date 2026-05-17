@@ -183,21 +183,18 @@ async function refreshRunsList(pid) {
     const avgScore = r.evaluated_count > 0 && r.avg_correctness != null
       ? Math.round(r.avg_correctness)
       : "—";
-    const askBtnText = r.success_count > 0 ? "Re-Ask" : "Ask";
-    const evalBtnText = r.evaluated_count > 0 ? "Re-Evaluate" : "Evaluate";
     return `<tr>
           <td><b>${esc(r.name)}</b></td>
           <td class="text-mono" style="font-size:11px">${esc(r.rag_model || "—")}</td>
-          <td class="text-mono">${r.success_count || 0}/${r.total_items || 0}</td>
-          <td class="text-mono">${r.evaluated_count || 0}/${r.success_count || 0}</td>
-          <td class="text-mono">${avgScore}</td>
+          <td class="text-mono"><span data-run-items="${r.id}">${r.success_count || 0}/${r.total_items || 0}</span></td>
+          <td class="text-mono"><span data-run-evaluated="${r.id}">${r.evaluated_count || 0}/${r.success_count || 0}</span></td>
+          <td class="text-mono"><span data-run-avg="${r.id}">${avgScore}</span></td>
           <td>${statusBadge(r.status)}</td>
           <td class="text-muted">${r.created_at.slice(0, 10)}</td>
           <td>
             <div class="btn-row">
               <button class="btn-secondary btn-sm" onclick="openRunDetail(${pid}, ${r.id})">View</button>
-              ${r.status !== "running" ? `<button class="btn-primary btn-sm" onclick="executeRun(${pid}, ${r.id})">${askBtnText}</button>` : ""}
-              ${r.status === "completed" ? `<button class="btn-secondary btn-sm" onclick="startEvaluation(${pid}, ${r.id})">${evalBtnText}</button>` : ""}
+              <button class="btn-secondary btn-sm" onclick="openEditRunModal(${pid}, ${r.id})">Edit</button>
               <button class="btn-danger btn-sm" onclick="deleteRun(${pid}, ${r.id})">✕</button>
             </div>
           </td>
@@ -205,6 +202,23 @@ async function refreshRunsList(pid) {
   }).join("")}
     </tbody>
   </table>`;
+}
+
+function _refreshRunListRowFromResults(rid, results) {
+  if (!Array.isArray(results)) return;
+  const totalCount = results.length;
+  const successCount = results.filter(r => r.status === "success").length;
+  const evaluatedCount = results.filter(r => r.answer_correctness != null).length;
+  const avgCorrectness = _mean(results.map(r => r.answer_correctness).filter(v => v != null));
+
+  const itemsEl = document.querySelector(`[data-run-items="${rid}"]`);
+  if (itemsEl) itemsEl.textContent = `${successCount}/${totalCount}`;
+
+  const evalEl = document.querySelector(`[data-run-evaluated="${rid}"]`);
+  if (evalEl) evalEl.textContent = `${evaluatedCount}/${successCount}`;
+
+  const avgEl = document.querySelector(`[data-run-avg="${rid}"]`);
+  if (avgEl) avgEl.textContent = evaluatedCount > 0 && avgCorrectness != null ? Math.round(avgCorrectness) : "—";
 }
 
 function openNewRunModal(pid) {
@@ -236,6 +250,80 @@ function openNewRunModal(pid) {
     </div>
   `);
   setTimeout(() => document.getElementById("nr-name")?.focus(), 50);
+}
+
+async function openEditRunModal(pid, rid) {
+  try {
+    const runData = await API.getRun(pid, rid);
+    const run = runData.run || {};
+
+    openModal(`
+      <div class="modal-title">Edit Run</div>
+      <div class="form-group">
+        <label>RUN NAME</label>
+        <input id="er-name" class="form-control" value="${esc(run.name || "")}" />
+      </div>
+      <div class="form-group">
+        <label>ENDPOINT <span class="text-muted">(leave blank to keep current)</span></label>
+        <input id="er-endpoint" class="form-control" value="${esc(run.endpoint || "")}" data-current="${esc(run.endpoint || "")}" />
+      </div>
+      <div class="form-group">
+        <label>RAG MODEL</label>
+        <input id="er-rag-model" class="form-control" value="${esc(run.rag_model || "")}" />
+      </div>
+      <div class="form-group">
+        <label>EMBEDDING MODEL</label>
+        <input id="er-emb-model" class="form-control" value="${esc(run.embedding_model || "")}" />
+      </div>
+      <div class="form-group">
+        <label>TOP-K</label>
+        <input id="er-top-k" type="number" class="form-control" value="${run.top_k != null ? run.top_k : ""}" data-current="${run.top_k != null ? run.top_k : ""}" min="1" max="50" />
+      </div>
+      <div class="btn-row">
+        <button class="btn-primary" onclick="submitRunEdit(${pid}, ${rid})">Save</button>
+        <button class="btn-secondary" onclick="closeModal()">Cancel</button>
+      </div>
+    `);
+    setTimeout(() => document.getElementById("er-name")?.focus(), 50);
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function submitRunEdit(pid, rid) {
+  const name = document.getElementById("er-name").value.trim();
+  const endpointEl = document.getElementById("er-endpoint");
+  const endpoint = endpointEl.value.trim() || endpointEl.dataset.current || "";
+  const ragModel = document.getElementById("er-rag-model").value.trim();
+  const embModel = document.getElementById("er-emb-model").value.trim();
+  const topKEl = document.getElementById("er-top-k");
+  const topKRaw = topKEl.value || topKEl.dataset.current || "";
+
+  if (!name) { toast("Run name is required", "error"); return; }
+  if (!endpoint) { toast("Endpoint is required", "error"); return; }
+  if (!topKRaw) { toast("Top-k is required", "error"); return; }
+
+  const topK = parseInt(topKRaw, 10);
+  if (!Number.isFinite(topK) || topK < 1) {
+    toast("Top-k must be a positive integer", "error");
+    return;
+  }
+
+  try {
+    await API.updateRun(pid, rid, {
+      name,
+      endpoint,
+      rag_model: ragModel || null,
+      embedding_model: embModel || null,
+      top_k: topK,
+    });
+    closeModal();
+    toast("Run aggiornata", "success");
+    await refreshRunsList(pid);
+    await openRunDetail(pid, rid);
+  } catch (e) {
+    toast(e.message, "error");
+  }
 }
 
 async function showQuestionSelectionModal(pid, options = {}) {
@@ -587,6 +675,7 @@ function _startRunPolling(pid, rid) {
         const state = _getRunViewState(rid);
         state.results = prog.results;
         state.hasEvals = prog.results.some(r => r.answer_correctness != null);
+        _refreshRunListRowFromResults(rid, prog.results);
         try { _renderResultsSectionInto(pid, rid); } catch (_) { }
       }
 
@@ -617,6 +706,7 @@ function _startEvalPolling(pid, rid) {
         const state = _getRunViewState(rid);
         state.results = prog.results;
         state.hasEvals = prog.results.some(r => r.answer_correctness != null);
+        _refreshRunListRowFromResults(rid, prog.results);
         try { _renderResultsSectionInto(pid, rid); } catch (_) { }
         try { _updateSummaryMetrics(rid); } catch (_) { }
       }

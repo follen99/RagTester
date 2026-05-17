@@ -122,7 +122,8 @@ def list_runs(project_id: int):
                       SUM(CASE WHEN rr.status='success' THEN 1 ELSE 0 END) as success_count,
                       SUM(CASE WHEN rr.status='error' THEN 1 ELSE 0 END) as error_count,
                       SUM(CASE WHEN rr.status='pending' THEN 1 ELSE 0 END) as pending_count,
-                      COUNT(e.id) as evaluated_count
+                      COUNT(e.id) as evaluated_count,
+                      AVG(CASE WHEN rr.status='success' THEN e.answer_correctness END) as avg_correctness
                FROM runs r
                LEFT JOIN run_results rr ON rr.run_id = r.id
                LEFT JOIN evaluations e ON e.result_id = rr.id
@@ -518,6 +519,67 @@ def get_run(project_id: int, run_id: int):
         items.append(it)
 
     return jsonify({"run": dict(run), "results": items})
+
+
+@bp.put("/<int:run_id>")
+def update_run(project_id: int, run_id: int):
+    data = request.json or {}
+
+    name = data.get("name")
+    endpoint = data.get("endpoint")
+    rag_model = data.get("rag_model")
+    embedding_model = data.get("embedding_model")
+    top_k = data.get("top_k")
+
+    if name is not None and not str(name).strip():
+        return jsonify({"error": "name is required"}), 400
+    if endpoint is not None and not str(endpoint).strip():
+        return jsonify({"error": "endpoint is required"}), 400
+
+    if top_k is not None:
+        try:
+            top_k = int(top_k)
+        except (TypeError, ValueError):
+            return jsonify({"error": "top_k must be an integer"}), 400
+        if top_k < 1:
+            return jsonify({"error": "top_k must be >= 1"}), 400
+
+    updates = []
+    params = []
+    if name is not None:
+        updates.append("name = ?")
+        params.append(str(name).strip())
+    if endpoint is not None:
+        updates.append("endpoint = ?")
+        params.append(str(endpoint).strip())
+    if rag_model is not None:
+        updates.append("rag_model = ?")
+        params.append(rag_model)
+    if embedding_model is not None:
+        updates.append("embedding_model = ?")
+        params.append(embedding_model)
+    if top_k is not None:
+        updates.append("top_k = ?")
+        params.append(top_k)
+
+    if not updates:
+        return jsonify({"ok": True, "updated": 0})
+
+    with get_db() as conn:
+        run = conn.execute(
+            "SELECT id FROM runs WHERE id = ? AND project_id = ?",
+            (run_id, project_id),
+        ).fetchone()
+        if not run:
+            return jsonify({"error": "Run not found"}), 404
+
+        params.extend([run_id, project_id])
+        cur = conn.execute(
+            f"UPDATE runs SET {', '.join(updates)} WHERE id = ? AND project_id = ?",
+            params,
+        )
+
+    return jsonify({"ok": True, "updated": cur.rowcount})
 
 
 @bp.put("/<int:run_id>/selection")
