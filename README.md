@@ -18,6 +18,32 @@ python run.py
 # → http://localhost:5000
 ```
 
+## Setup con Docker (alternativa)
+
+```bash
+# 1. Configura l'ambiente (se non già fatto)
+cp .env.example .env
+# Edita .env con i tuoi valori
+
+# 2. Build + avvio
+docker compose up -d --build
+# → http://localhost:5000
+```
+
+Comandi utili:
+
+```bash
+docker compose logs -f      # segui i log del container
+docker compose down         # ferma e rimuove il container
+docker compose up -d --build   # rebuild dopo aver modificato codice/dipendenze
+```
+
+Note:
+- **Dati persistenti**: `./data` è montata come volume nel container, quindi `rag_tester.db` sopravvive a `docker compose down` / rebuild. Va cancellata manualmente solo se si vuole ripartire da zero.
+- **Cache delle dipendenze**: `requirements.txt` viene copiato e installato in un layer separato *prima* del codice applicativo, quindi un rebuild dopo una modifica al codice riusa il layer con i pacchetti già installati invece di riscaricarli (rebuild in pochi secondi anziché ~20s). Le dipendenze vengono riscaricate solo quando `requirements.txt` cambia.
+- **Ollama sull'host**: se `LLM_PROVIDER=ollama`, `OLLAMA_BASE_URL` in `.env` è tipicamente `http://localhost:11434`, corretto per l'esecuzione nativa ma non per il container (dove `localhost` punta al container stesso). Il `docker-compose.yml` risolve automaticamente questo caso puntando a `http://host.docker.internal:11434`, senza bisogno di modificare `.env`. Se il tuo Ollama gira altrove, imposta `OLLAMA_BASE_URL_DOCKER` in `.env` per sovrascrivere questo default.
+- **Un solo container**: il servizio non va scalato a più repliche — lo stato dei job asincroni (esecuzione run, valutazione), gli eventi di cancellazione e il buffer dei log del terminale in-app vivono in memoria di un singolo processo (vedi `app/services/job_manager.py` e `app/services/log_buffer.py`).
+
 ## Struttura
 
 ```

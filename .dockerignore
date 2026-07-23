@@ -1,0 +1,46 @@
+# Virtual environments — the image installs its own deps, never reuse a host venv
+venv/
+.venv/
+ENV/
+env/
+
+# Python artifacts
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Git
+.git/
+.gitignore
+
+# Runtime data — persisted via the docker-compose volume instead, must never
+# be baked into the image
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# Secrets — passed in at runtime via env_file, never copied into the image
+.env
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Project docs & scratch files not needed to run the app
+doc/
+test/
+deepbase.txt
+.deepbase.toml
+models_google.json
+CLAUDE.md
+README.md
+
+# Docker files themselves don't need to be in the build context
+Dockerfile
+docker-compose.yml
+.dockerignore

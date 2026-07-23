@@ -1,0 +1,29 @@
+services:
+  ragtester:
+    build: .
+    image: ragtester:latest
+    container_name: ragtester
+    ports:
+      - "${PORT:-5000}:${PORT:-5000}"
+    env_file:
+      - .env
+    environment:
+      # .env's OLLAMA_BASE_URL is normally "http://localhost:11434", correct
+      # for a native `python run.py` but wrong in a container — "localhost"
+      # there resolves to the container itself, not the host machine running
+      # Ollama. This override takes precedence over the env_file value and
+      # points at the host via the gateway added below. If your Ollama
+      # instance lives elsewhere, set OLLAMA_BASE_URL_DOCKER in .env instead
+      # of editing this file.
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL_DOCKER:-http://host.docker.internal:11434}
+    volumes:
+      # Persists data/rag_tester.db (+ backups) across rebuilds/recreations.
+      - ./data:/app/data
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # Do not scale this service beyond 1 replica: async job progress,
+    # run-cancellation events, and the in-app log terminal all live in this
+    # single process's memory (see app/services/job_manager.py and
+    # app/services/log_buffer.py). A second replica would silently miss
+    # progress/cancel calls routed to the other container.
