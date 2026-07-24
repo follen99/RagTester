@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 
 from .llm_client import get_llm_client, generate_with_limits
 
@@ -64,6 +65,7 @@ def generate_questions_from_document(
     category_name: str = "standard",
     category_prompt: str = "Genera domande fattuali e dirette sulle informazioni principali del testo.",
     existing_queries: list[str] = [],
+    stop_event: threading.Event | None = None,
 ) -> list[dict]:
     """
     Generate n_questions QA pairs from document content.
@@ -95,8 +97,10 @@ def generate_questions_from_document(
     )
 
     try:
-        raw = generate_with_limits(client, settings, prompt, 0.7)
+        raw = generate_with_limits(client, settings, prompt, 0.7, stop_event=stop_event)
         items = _extract_json_array(raw)
+    except StopIteration:
+        raise
     except Exception as exc:
         logger.error("LLM call failed during question generation: %s", exc)
         raise RuntimeError(f"LLM call failed during question generation: {exc}") from exc

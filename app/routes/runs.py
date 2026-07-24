@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-from typing import Dict
 
 from flask import Blueprint, jsonify, request
 
@@ -13,56 +12,17 @@ from ..services.evaluator import evaluate_run
 from ..services.exporter import export_run_json
 from ..services.job_manager import (
     create_job, update_job_progress, set_job_done, set_job_error,
-    request_cancel, is_cancel_requested, set_job_cancelled, get_run_jobs
+    request_cancel, is_cancel_requested, set_job_cancelled, get_run_jobs,
+    register_stop_event as _register_stop_event,
+    unregister_stop_event as _unregister_stop_event,
+    signal_stop_event as _signal_stop_event,
 )
 
 bp = Blueprint("runs", __name__, url_prefix="/api/projects/<int:project_id>/runs")
 
-# ── Stop-event registry ───────────────────────────────────────────────────────
-# Maps job_key → threading.Event so that cancel requests can immediately
-# signal the worker thread to abort in-flight HTTP calls, not just between items.
-#
-# HOW TO USE stop_event IN runner.py / evaluator.py:
-# ─────────────────────────────────────────────────
-# Both run_tests_for_run() and evaluate_run() now receive a `stop_event`
-# (threading.Event). Use it to abort long-running HTTP/LLM calls promptly:
-#
-#   import httpx
-#   # For the RAG HTTP call in runner.py:
-#   timeout = httpx.Timeout(RAG_TIMEOUT_SEC, connect=10.0)
-#   with httpx.Client(timeout=timeout) as client:
-#       for item in pending_items:
-#           if stop_event.is_set(): break
-#           resp = client.post(endpoint, json=payload)
-#           ...
-#
-#   # For local Ollama eval in evaluator.py (blocking):
-#   if stop_event.is_set(): break
-#   score = _evaluate_single(result, settings, stop_event)
-#
-#   # For API-based eval (httpx/openai), pass the event and poll it:
-#   if stop_event.wait(timeout=0):  # non-blocking check
-#       break
-#
-# The stop_event is set by _signal_stop_event() when the user presses Stop.
-# It COMPLEMENTS the cooperative is_cancel_requested() check — the event
-# unblocks threads that are sleeping inside an HTTP wait.
-_stop_events: Dict[str, threading.Event] = {}
-_stop_events_lock = threading.Lock()
-
-def _register_stop_event(job_key: str, event: threading.Event) -> None:
-    with _stop_events_lock:
-        _stop_events[job_key] = event
-
-def _unregister_stop_event(job_key: str) -> None:
-    with _stop_events_lock:
-        _stop_events.pop(job_key, None)
-
-def _signal_stop_event(job_key: str) -> None:
-    with _stop_events_lock:
-        ev = _stop_events.get(job_key)
-    if ev:
-        ev.set()
+# Stop-event registry (register/unregister/signal) lives in job_manager.py,
+# shared with dataset.py's question-generation job — see the comment there
+# for how stop_event is threaded through runner.py / evaluator.py / llm_client.py.
 
 
 # ── Boot health check ─────────────────────────────────────────────────────────
@@ -300,7 +260,11 @@ def execute_run(project_id: int, run_id: int):
 def cancel_run(project_id: int, run_id: int):
     jobs = get_run_jobs(run_id, 'run_execution')
     for job in jobs:
-        if job["status"] == 'running':
+        # 'pending' jobs are included too: a freshly-created job sits in
+        # 'pending' until its first progress tick, which can take a while
+        # (retries/backoff) — without this, Stop silently no-ops if clicked
+        # in that window.
+        if job["status"] in ('running', 'pending'):
             request_cancel(job["job_key"])
             _signal_stop_event(job["job_key"])  # unblock any in-flight HTTP call
             return jsonify({"status": "cancelling"})
@@ -391,7 +355,8 @@ def evaluate(project_id: int, run_id: int):
 def cancel_evaluate(project_id: int, run_id: int):
     jobs = get_run_jobs(run_id, 'evaluation')
     for job in jobs:
-        if job["status"] == 'running':
+        # See cancel_run() above for why 'pending' is included alongside 'running'.
+        if job["status"] in ('running', 'pending'):
             request_cancel(job["job_key"])
             _signal_stop_event(job["job_key"])  # unblock in-flight LLM call
             return jsonify({"status": "cancelling"})

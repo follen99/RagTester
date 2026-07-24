@@ -141,11 +141,21 @@ class RateLimiter:
             self._day_start = now
             self._day_requests = 0
 
-    def consume(self, tpm_limit: int, rpm_limit: int, rpd_limit: int, tokens: int) -> None:
+    def consume(
+        self,
+        tpm_limit: int,
+        rpm_limit: int,
+        rpd_limit: int,
+        tokens: int,
+        stop_event: threading.Event | None = None,
+    ) -> None:
         if tpm_limit <= 0 and rpm_limit <= 0 and rpd_limit <= 0:
             return
 
         while True:
+            if stop_event and stop_event.is_set():
+                raise StopIteration("cancelled during rate limit wait")
+
             wait_seconds = 0.0
             now = time.monotonic()
             with self._lock:
@@ -164,7 +174,10 @@ class RateLimiter:
                     self._minute_tokens += tokens
                     return
 
-            time.sleep(wait_seconds)
+            # Sleep in short slices (rather than the full wait, which can be
+            # up to a day for an RPD limit) so a stop_event or a limit reset
+            # is noticed promptly instead of only after the whole wait elapses.
+            time.sleep(min(wait_seconds, 0.5))
 
     def add_output_tokens(self, tokens: int) -> None:
         if tokens <= 0:
@@ -307,21 +320,51 @@ class GeminiClient:
         self.api_key = api_key
         self.model = model
 
-    def generate(self, prompt: str, temperature: float = 0.2) -> str:
+    def generate(self, prompt: str, temperature: float = 0.2,
+                 timeout: int = 120, stop_event: threading.Event | None = None) -> str:
+        """
+        The google-genai SDK call is fully blocking with no cancellation hook,
+        so it's run on a background (daemon) thread. This lets us return as
+        soon as stop_event fires or timeout elapses, without waiting for the
+        SDK call itself to return — mirrors OllamaClient's cancellation
+        semantics so both providers behave the same way under Stop.
+        """
         from google import genai
         from google.genai import types as genai_types
         import os
         os.environ["GOOGLE_API_KEY"] = self.api_key
-        client = genai.Client()
-        resp = client.models.generate_content(
-            model=self.model,
-            contents=prompt,
-            config=genai_types.GenerateContentConfig(
-                temperature=temperature,
-                max_output_tokens=2048,
-            ),
-        )
-        return (resp.text or "").strip()
+
+        outcome: dict = {}
+
+        def _call():
+            try:
+                client = genai.Client()
+                resp = client.models.generate_content(
+                    model=self.model,
+                    contents=prompt,
+                    config=genai_types.GenerateContentConfig(
+                        temperature=temperature,
+                        max_output_tokens=2048,
+                    ),
+                )
+                outcome["text"] = (resp.text or "").strip()
+            except Exception as exc:
+                outcome["error"] = exc
+
+        thread = threading.Thread(target=_call, daemon=True)
+        thread.start()
+
+        deadline = time.monotonic() + timeout
+        while thread.is_alive():
+            if stop_event and stop_event.is_set():
+                raise StopIteration("cancelled during Gemini call")
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Gemini call exceeded {timeout}s timeout")
+            thread.join(timeout=0.2)
+
+        if "error" in outcome:
+            raise outcome["error"]
+        return outcome.get("text", "")
 
     def list_models(self) -> list[str]:
         return [
@@ -367,15 +410,13 @@ def generate_with_limits(
 ) -> str:
     tpm, rpm, rpd = _get_rate_limits(settings)
     prompt_tokens = _estimate_tokens(prompt)
-    _rate_limiter.consume(tpm, rpm, rpd, prompt_tokens)
+    _rate_limiter.consume(tpm, rpm, rpd, prompt_tokens, stop_event=stop_event)
 
-    # Pass stop_event and timeout to OllamaClient; GeminiClient ignores extras via **kwargs safety
-    kwargs: dict = {}
-    if isinstance(client, OllamaClient):
-        provider = settings.get("llm_provider", "ollama")
-        kwargs["timeout"] = int(settings.get("eval_timeout_sec", "120"))
-        if stop_event is not None:
-            kwargs["stop_event"] = stop_event
+    # Both clients accept timeout/stop_event uniformly, so Stop and hang
+    # protection behave the same regardless of provider.
+    kwargs: dict = {"timeout": int(settings.get("eval_timeout_sec", "120"))}
+    if stop_event is not None:
+        kwargs["stop_event"] = stop_event
 
     response = client.generate(prompt, temperature=temperature, **kwargs)
     _rate_limiter.add_output_tokens(_estimate_tokens(response))

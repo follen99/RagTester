@@ -694,6 +694,9 @@ function _startRunPolling(pid, rid) {
 
       if (rp.status === "done" || rp.status === "error" || rp.status === "cancelled") {
         _runPollHandle = null;
+        if (rp.status === "error") {
+          toast(rp.error || "Run interrotta per un errore", "error");
+        }
         await refreshRunsList(pid);
         await openRunDetail(pid, rid, { skipPollerStart: true });
         return true;
@@ -726,6 +729,9 @@ function _startEvalPolling(pid, rid) {
 
       if (ep.status === "done" || ep.status === "error" || ep.status === "cancelled") {
         _evalPollHandle = null;
+        if (ep.status === "error") {
+          toast(ep.error || "Valutazione interrotta per un errore", "error");
+        }
         await refreshRunsList(pid);
         await openRunDetail(pid, rid, { skipPollerStart: true });
         return true;

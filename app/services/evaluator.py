@@ -15,6 +15,14 @@ from .llm_client import get_llm_client, generate_with_limits
 
 logger = logging.getLogger(__name__)
 
+# If this many items IN A ROW fail evaluation completely (not just a
+# malformed-JSON retry — a real error like an invalid API key or an
+# unreachable provider), the whole job aborts instead of grinding through
+# every remaining pending item with the same doomed retries. Resets to 0 on
+# any item that gets a response at all (even a suspicious/-1 one), so a
+# single transient blip doesn't trip it.
+_MAX_CONSECUTIVE_FAILURES = 3
+
 _EVAL_PROMPT = """You are an expert evaluator for RAG (Retrieval-Augmented Generation) systems.
 
 Evaluate the generated answer using the four metrics below and return ONLY valid JSON.
@@ -276,6 +284,7 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None, 
     logger.info("Evaluating run %d: %d items with %s/%s", run_id, len(pending), provider, evaluator_model)
 
     total = len(pending)
+    consecutive_failures = 0
     for i, row in enumerate(pending):
         # Check stop before each item
         if stop_event and stop_event.is_set():
@@ -290,8 +299,25 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None, 
             if stop_event and stop_event.is_set():
                 logger.info("Evaluation for run %d cancelled during item %d", run_id, i)
                 return
-            logger.warning("Skipping result_id=%d (evaluation failed)", row["id"])
+
+            consecutive_failures += 1
+            logger.warning(
+                "Skipping result_id=%d (evaluation failed) [%d/%d consecutive failures]",
+                row["id"], consecutive_failures, _MAX_CONSECUTIVE_FAILURES,
+            )
+            if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
+                msg = (
+                    f"Evaluation aborted for run {run_id}: {consecutive_failures} items in a row "
+                    f"failed evaluation using evaluator model '{evaluator_model}' ({provider}). "
+                    "This usually means the LLM provider is unreachable or its API key/credentials "
+                    "are invalid — check Settings and retry. No evaluations were lost: "
+                    "already-evaluated items are unaffected, and skipped items stay pending."
+                )
+                logger.error(msg)
+                raise RuntimeError(msg)
             continue
+
+        consecutive_failures = 0
 
         if score and _scores_suspicious(score):
             logger.info("Suspicious eval scores for result_id=%d; retrying", row["id"])

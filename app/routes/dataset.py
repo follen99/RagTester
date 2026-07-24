@@ -12,7 +12,8 @@ from ..services.question_gen import generate_questions_from_document
 from ..services.exporter import export_golden_dataset_json
 from ..services.job_manager import (
     create_job, update_job_progress, set_job_done, set_job_error,
-    request_cancel, is_cancel_requested, set_job_cancelled
+    request_cancel, is_cancel_requested, set_job_cancelled,
+    register_stop_event, unregister_stop_event, signal_stop_event,
 )
 
 bp = Blueprint("dataset", __name__, url_prefix="/api/projects/<int:project_id>/dataset")
@@ -212,12 +213,19 @@ def generate_questions(project_id: int):
 
     settings = _get_settings()
 
+    # stop_event lets a Stop click abort an in-flight LLM call immediately,
+    # not just once the current document finishes (same mechanism used for
+    # run execution / evaluation — see job_manager.py).
+    stop_event = threading.Event()
+    register_stop_event(job_key, stop_event)
+
     def _run():
         total_added = 0
         try:
             for idx, doc in enumerate(docs):
                 # Controlla cancellazione
                 if is_cancel_requested(job_key):
+                    stop_event.set()
                     set_job_cancelled(job_key)
                     return
 
@@ -225,13 +233,14 @@ def generate_questions(project_id: int):
                 update_job_progress(job_key, idx, len(docs), doc["filename"])
 
                 items = generate_questions_from_document(
-                    content=doc["content"], 
+                    content=doc["content"],
                     source_file=doc["filename"],
-                    settings=settings, 
+                    settings=settings,
                     n_questions=n_questions,
                     category_name=category_name,
                     category_prompt=category_prompt,
-                    existing_queries=existing_queries
+                    existing_queries=existing_queries,
+                    stop_event=stop_event,
                 )
                 with get_db() as conn:
                     for item in items:
@@ -243,10 +252,14 @@ def generate_questions(project_id: int):
                         total_added += 1
                         # Update existing queries to avoid duplicates within the same job run
                         existing_queries.append(item["query"])
-            
+
             set_job_done(job_key, {"added": total_added})
+        except StopIteration:
+            set_job_cancelled(job_key)
         except Exception as exc:
             set_job_error(job_key, str(exc))
+        finally:
+            unregister_stop_event(job_key)
 
     threading.Thread(target=_run, daemon=True).start()
     return jsonify({"job_key": job_key, "status": "running"}), 202
@@ -254,6 +267,7 @@ def generate_questions(project_id: int):
 @bp.post("/generate/cancel/<path:job_key>")
 def cancel_generation(project_id: int, job_key: str):
     if request_cancel(job_key):
+        signal_stop_event(job_key)
         return jsonify({"status": "cancelling"})
     return jsonify({"error": "Job not found"}), 404
 

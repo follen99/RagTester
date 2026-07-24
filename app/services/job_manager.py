@@ -5,6 +5,7 @@ Replaces in-memory dicts _gen_jobs and _run_progress.
 from __future__ import annotations
 
 import json
+import threading
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
@@ -15,6 +16,33 @@ from ..database import get_db
 def generate_job_key(prefix: str) -> str:
     """Generate unique job key."""
     return f"{prefix}_{uuid.uuid4().hex[:12]}"
+
+
+# ── Stop-event registry ───────────────────────────────────────────────────────
+# Maps job_key → threading.Event so cancel requests can unblock a worker
+# thread that's sleeping/blocked inside an HTTP call or rate-limit wait, not
+# just make it stop at the next loop iteration. Shared across all async job
+# types (run execution, evaluation, question generation) so "Stop" behaves
+# the same way everywhere instead of each route reimplementing it.
+_stop_events: dict[str, threading.Event] = {}
+_stop_events_lock = threading.Lock()
+
+
+def register_stop_event(job_key: str, event: threading.Event) -> None:
+    with _stop_events_lock:
+        _stop_events[job_key] = event
+
+
+def unregister_stop_event(job_key: str) -> None:
+    with _stop_events_lock:
+        _stop_events.pop(job_key, None)
+
+
+def signal_stop_event(job_key: str) -> None:
+    with _stop_events_lock:
+        ev = _stop_events.get(job_key)
+    if ev:
+        ev.set()
 
 
 _STALE_JOB_MINUTES = 15
