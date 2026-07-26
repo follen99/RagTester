@@ -1,4 +1,52 @@
 # ToDos
+
+## 🔧 Stato fix audit — branch `fixes` (avviato 2026-07-26)
+
+Riferimento completo dei problemi: **`doc/patch.md`**. Qui si traccia solo l'avanzamento.
+Ogni fix = un commit isolato, verificato prima di passare al successivo.
+
+### Blocco 0 — Sbloccante
+
+| # | ID | Descrizione | Stato |
+|---|---|---|---|
+| 1 | `H1` | `_seed_settings_from_env`: la scelta dei Settings da UI non deve essere sovrascritta da `.env` a ogni riavvio | ✅ **fatto** |
+| 2 | `G1` | `total` del job scritto alla creazione → basta il sintomo "0/?" | ⬜ da fare |
+| 3 | `G2` | I 3 percorsi di reset devono segnalare lo `stop_event` (niente thread zombie) | ⬜ da fare |
+| 4 | `G4` | Leak di thread in `OllamaClient._watch_stop` (`Event.wait()` senza timeout) | ⬜ da fare |
+| 5 | `G3` | `RateLimiter`: logging dell'attesa, cap sul tempo massimo, telemetria | ⬜ da fare |
+
+### Blocchi successivi (non ancora iniziati)
+- **Blocco 1 — Correttezza dati**: `A1` stato reale run · `A2` retry+circuit breaker runner ·
+  `A3` revisione `_scores_suspicious` · `A4` `-1` nei 3 punti mancanti · `D1` invio di `top_k`
+- **Blocco 2 — Affidabilità job**: `B1` · `B2` · `B3` · `B4` · `B5`
+- **Blocco 3 — Tracciabilità**: `C1` · `C2` · `C3` · `C4` · `C5`
+- **Blocco 4 — UI e performance**: `E1`–`E5` · `F` indici · `G5` · `H2`
+
+### Note operative
+- **2026-07-26** — Backup del DB pre-fix salvato in scratchpad di sessione (`rag_tester.db.bak`).
+  Da rifare se si toccano schema o dati.
+- **Job `eva_c95015f2b578`** (run 51) resta in stato `pending` orfano: nessun percorso automatico
+  lo ripulisce (vedi `B3`). Va chiuso a mano finché `B3` non è risolto.
+
+#### Fix 1 — `H1` (commit dedicato)
+`app/__init__.py`, `_seed_settings_from_env()`. Due difetti corretti insieme:
+- la guardia usava `defaults.get(db_key, current)`: con fallback `current` il confronto
+  `current != current` era **sempre falso**, quindi `.env` vinceva su tutto a ogni avvio;
+- `defaults` conteneva **solo** `google_model`: rimuovendo il fallback senza completarlo, `.env`
+  non sarebbe più stato applicato *nemmeno al primo avvio* (SCHEMA_SQL pre-popola già le chiavi).
+
+Ora `defaults` rispecchia i valori di fabbrica di `SCHEMA_SQL` per tutte e 9 le chiavi mappate.
+Verificato con boot reale: `.env=ollama` + DB=`google` → il DB resta **`google`**; una chiave
+ancora al valore di fabbrica viene invece correttamente seedata da `.env`.
+
+> Residuo noto (`H1-bis`, vedi `patch.md`): se da UI si sceglie un valore *identico* al default
+> di fabbrica mentre `.env` ne indica un altro, al riavvio vince `.env`. Risolvibile con un flag
+> `settings.seeded`; non incluso qui per non cambiare la semantica documentata di `.env`.
+
+---
+
+## ToDos originali
+
 - Fare in modo che nella schermata "runs", per ogni test run si controlli se tutte le domande del golden dataset sono state già fatte al rag. in caso contrario mostrare uno stato diverso da "completed" nella card della run, facendo capire che non tutte le domande sono state poste al rag.
 
 ---

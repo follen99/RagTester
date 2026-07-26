@@ -61,11 +61,28 @@ def create_app() -> Flask:
 
 
 def _seed_settings_from_env() -> None:
-    """Write .env values into settings table if DB value is empty or default."""
+    """
+    Write .env values into the settings table, but ONLY while the DB value is
+    still empty or at its factory default — a value chosen from the Settings UI
+    always wins and survives restarts.
+
+    `defaults` must mirror the factory values seeded by SCHEMA_SQL in
+    database.py for every key in `env_map`; otherwise that key is either never
+    seeded from .env (if missing here) or silently overwritten on every boot.
+    """
     from .database import get_db
 
+    # Factory defaults — keep in sync with the settings INSERT in SCHEMA_SQL.
     defaults = {
+        "ollama_base_url": "http://localhost:11434",
+        "ollama_model": "llama3.2",
+        "ollama_embed_model": "nomic-embed-text",
+        "google_api_key": "",
         "google_model": "gemini-2.0-flash",
+        "llm_provider": "ollama",
+        "llm_tpm": "0",
+        "llm_rpm": "0",
+        "llm_rpd": "0",
     }
 
     env_map = {
@@ -89,7 +106,10 @@ def _seed_settings_from_env() -> None:
                 continue
 
             current = existing.get(db_key, "")
-            if current and current != defaults.get(db_key, current):
+            # NB: no fallback on .get() — a fallback of `current` would make the
+            # comparison always False and let .env overwrite the user's choice
+            # on every startup (the bug this guard is meant to prevent).
+            if current and current != defaults.get(db_key):
                 continue
 
             conn.execute(
