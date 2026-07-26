@@ -209,19 +209,28 @@ def set_job_cancelled(job_key: str) -> None:
 
 
 def get_run_jobs(run_id: int, job_type: Optional[str] = None) -> list[dict]:
-    """Get all jobs for a specific run."""
+    """
+    Get all jobs for a specific run, most recent first.
+
+    Ordered by id, not created_at: the timestamp has second granularity
+    (strftime '%Y-%m-%dT%H:%M:%SZ'), so two jobs created within the same second
+    order non-deterministically. Callers rely on jobs[0] being the latest —
+    run_progress renders it, and the cancel routes act on the first
+    running/pending one — so an ambiguous order shows or cancels the wrong job.
+    The autoincrement id is monotonic and never ties.
+    """
     _mark_stale_jobs(run_id, job_type)
     with get_db() as conn:
         if job_type:
             rows = conn.execute(
-                """SELECT * FROM async_jobs 
+                """SELECT * FROM async_jobs
                    WHERE run_id = ? AND job_type = ?
-                   ORDER BY created_at DESC""",
+                   ORDER BY id DESC""",
                 (run_id, job_type)
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT * FROM async_jobs WHERE run_id = ? ORDER BY created_at DESC",
+                "SELECT * FROM async_jobs WHERE run_id = ? ORDER BY id DESC",
                 (run_id,)
             ).fetchall()
     return [dict(r) for r in rows]

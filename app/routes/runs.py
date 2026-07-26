@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 
 from flask import Blueprint, jsonify, request
 
 from ..database import get_db
-from ..services.runner import run_tests_for_run
+from ..services.runner import run_tests_for_run, reconcile_run_status
 from ..services.evaluator import evaluate_run
 from ..services.exporter import export_run_json
 from ..services.job_manager import (
@@ -18,6 +19,8 @@ from ..services.job_manager import (
     unregister_stop_event as _unregister_stop_event,
     signal_stop_event as _signal_stop_event,
 )
+
+logger = logging.getLogger(__name__)
 
 bp = Blueprint("runs", __name__, url_prefix="/api/projects/<int:project_id>/runs")
 
@@ -52,16 +55,24 @@ def reset_stale_jobs(project_id: int):
     updated = force_error_jobs(
         "status = 'running'", (), "Reset automatico al riavvio app"
     )
+    # Sblocca anche le run rimaste appese. Passa da reconcile_run_status invece
+    # di marcare tutto 'error': lo stato deve descrivere i dati (quante domande
+    # risultano poste e riuscite), non l'evento che ha interrotto il job — il
+    # perché resta nell'error_msg del job.
     with get_db() as conn:
-        # Also ensure the parent runs are not stuck in 'running'
-        conn.execute(
-            """UPDATE runs SET status = 'error'
-               WHERE status = 'running'
-                 AND id NOT IN (
-                   SELECT DISTINCT run_id FROM async_jobs WHERE status = 'running'
-                 )"""
-        )
-    return jsonify({"ok": True, "updated": updated})
+        stuck = [
+            r["id"] for r in conn.execute(
+                """SELECT id FROM runs
+                    WHERE status = 'running'
+                      AND id NOT IN (
+                        SELECT run_id FROM async_jobs
+                         WHERE status = 'running' AND run_id IS NOT NULL
+                      )"""
+            ).fetchall()
+        ]
+    runs_reconciled = sum(1 for run_id in stuck if reconcile_run_status(run_id))
+
+    return jsonify({"ok": True, "updated": updated, "runs_reconciled": runs_reconciled})
 
 
 def _get_settings() -> dict[str, str]:
@@ -260,6 +271,13 @@ def execute_run(project_id: int, run_id: int):
                 set_job_done(job_key, {"run_id": run_id})
         except Exception as exc:
             set_job_error(job_key, str(exc))
+            # Senza questo la run resta 'running' per sempre: niente pulsante
+            # Ask, poller che riparte a ogni apertura, e nessun percorso
+            # automatico che la sblocchi (vedi doc/patch.md B4).
+            try:
+                reconcile_run_status(run_id)
+            except Exception:
+                logger.exception("Impossibile riallineare lo stato della run %d", run_id)
         finally:
             _unregister_stop_event(job_key)
 

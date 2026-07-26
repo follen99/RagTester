@@ -495,6 +495,38 @@ def resolve_run_completion_status(conn, run_id: int) -> str:
     return "completed"
 
 
+def reconcile_run_status(run_id: int) -> str | None:
+    """
+    Realign runs.status after an abnormal termination. Returns the new status,
+    or None if nothing needed changing.
+
+    Only touches runs still marked 'running'. A worker that died — unhandled
+    exception, killed process — left the run stuck in 'running' forever: the UI
+    hides the Ask button (`isRunning`) and restarts the poller on every open, and
+    the only escape was "Emergency Reset Jobs", which acts on async_jobs and
+    never on runs. See doc/patch.md section B4.
+
+    A status already set to 'cancelled'/'completed'/... is deliberate and is left
+    alone; the *why* of the failure lives in the job's error_msg, while the run
+    status describes the state of the data.
+    """
+    with get_db() as conn:
+        row = conn.execute("SELECT status FROM runs WHERE id = ?", (run_id,)).fetchone()
+        if not row or row["status"] != "running":
+            return None
+        status = resolve_run_completion_status(conn, run_id)
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        conn.execute(
+            "UPDATE runs SET status = ?, completed_at = ? WHERE id = ?",
+            (status, now, run_id),
+        )
+    logger.warning(
+        "Run %d era rimasta in stato 'running' dopo una terminazione anomala: "
+        "riallineata a '%s'.", run_id, status,
+    )
+    return status
+
+
 def _mark_run_complete(run_id: int) -> None:
     with get_db() as conn:
         status = resolve_run_completion_status(conn, run_id)
