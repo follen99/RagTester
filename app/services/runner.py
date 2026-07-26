@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from typing import Generator
 from datetime import datetime, timezone
@@ -22,6 +23,40 @@ logger = logging.getLogger(__name__)
 
 _OPENAI_CHAT_PATH = "/v1/chat/completions"
 _CUSTOM_CHAT_PATH = "/api/chat"
+
+# Tentativi per singola domanda. Un 502 transitorio non deve bruciare
+# definitivamente un item: prima ne bastava uno per perderlo (run 46: 47 item
+# su 100 persi così). Vedi doc/patch.md sezione A2.
+_MAX_QUERY_ATTEMPTS = 3
+_RETRY_BACKOFF_SEC = (2.0, 5.0)  # attesa prima del 2° e del 3° tentativo
+
+# Se questi item CONSECUTIVI falliscono anche dopo i retry, l'endpoint è di
+# fatto giù: si interrompe invece di macinare tutte le domande restanti a 60s
+# di timeout ciascuna. Si azzera al primo item riuscito.
+_MAX_CONSECUTIVE_ITEM_FAILURES = 3
+
+# 4xx "definitivi": riprovare non cambierà nulla (endpoint errato, payload non
+# accettato). 408 e 429 sono invece transitori e vanno ritentati.
+_NON_RETRYABLE_RE = re.compile(r"\b(4\d{2})\b")
+_RETRYABLE_4XX = {"408", "429"}
+
+
+def _is_retryable_error(message: str) -> bool:
+    """False solo per errori client permanenti; timeout/5xx/rete → True."""
+    match = _NON_RETRYABLE_RE.search(message or "")
+    if match and match.group(1) not in _RETRYABLE_4XX:
+        return False
+    return True
+
+
+async def _interruptible_sleep(seconds: float, stop_event) -> None:
+    """Attesa a fette, così lo Stop non deve aspettare tutto il backoff."""
+    waited = 0.0
+    while waited < seconds:
+        if stop_event and stop_event.is_set():
+            raise asyncio.CancelledError("stop requested during retry backoff")
+        await asyncio.sleep(0.1)
+        waited += 0.1
 
 
 def _get_hardware_info() -> dict:
@@ -226,6 +261,46 @@ def _extract_answer_and_sources(answer_text: str):
     return answer_text, [], []
 
 
+async def _query_rag_with_retry(
+    endpoint: str,
+    query: str,
+    top_k: int | None,
+    stop_event,
+) -> tuple[str, list, float, str, int]:
+    """
+    Come _query_rag, ma ritenta gli errori transitori.
+    Restituisce anche il numero di tentativi effettuati.
+    """
+    result: tuple[str, list, float, str] | None = None
+
+    for attempt in range(1, _MAX_QUERY_ATTEMPTS + 1):
+        result = await _query_rag(endpoint, query, stop_event=stop_event, top_k=top_k)
+        answer = result[0]
+
+        if not answer.startswith("ERROR"):
+            if attempt > 1:
+                logger.info("Query riuscita al tentativo %d/%d.", attempt, _MAX_QUERY_ATTEMPTS)
+            return (*result, attempt)
+
+        if not _is_retryable_error(answer):
+            logger.warning(
+                "Errore non ritentabile (client 4xx), nessun altro tentativo: %s",
+                answer[:200],
+            )
+            return (*result, attempt)
+
+        if attempt < _MAX_QUERY_ATTEMPTS:
+            backoff = _RETRY_BACKOFF_SEC[min(attempt - 1, len(_RETRY_BACKOFF_SEC) - 1)]
+            logger.warning(
+                "Tentativo %d/%d fallito (%s). Riprovo fra %.0fs.",
+                attempt, _MAX_QUERY_ATTEMPTS, answer[:150], backoff,
+            )
+            await _interruptible_sleep(backoff, stop_event)
+
+    logger.error("Query fallita dopo %d tentativi: %s", _MAX_QUERY_ATTEMPTS, result[0][:200])
+    return (*result, _MAX_QUERY_ATTEMPTS)
+
+
 async def run_tests_for_run(run_id: int, progress_callback=None, stop_event=None) -> None:
     """
     Execute all pending golden items for a run.
@@ -269,6 +344,7 @@ async def run_tests_for_run(run_id: int, progress_callback=None, stop_event=None
         _set_run_status(run_id, "cancelled")
         return
 
+    consecutive_failures = 0
     for i, row in enumerate(pending):
         # Check stop before each request
         if stop_event and stop_event.is_set():
@@ -277,8 +353,8 @@ async def run_tests_for_run(run_id: int, progress_callback=None, stop_event=None
             return
 
         try:
-            answer, contexts, latency, raw_response = await _query_rag(
-                endpoint, row["query"], stop_event=stop_event, top_k=top_k
+            answer, contexts, latency, raw_response, attempts = await _query_rag_with_retry(
+                endpoint, row["query"], top_k, stop_event
             )
         except asyncio.CancelledError:
             logger.info("Run %d cancelled mid-request at item %d", run_id, i)
@@ -312,6 +388,26 @@ async def run_tests_for_run(run_id: int, progress_callback=None, stop_event=None
                 logger.info("Run %d cancelled by user after item %d", run_id, i)
                 _set_run_status(run_id, "cancelled")
                 return
+
+        # Circuit breaker: se l'endpoint è giù, fermarsi subito invece di
+        # macinare ogni domanda restante a 3 tentativi × 60s di timeout.
+        if status == "error":
+            consecutive_failures += 1
+            if consecutive_failures >= _MAX_CONSECUTIVE_ITEM_FAILURES:
+                # Gli item non processati restano 'pending': la run risulterà
+                # 'partial' e l'esecuzione è riprendibile appena l'endpoint torna.
+                _mark_run_complete(run_id)
+                msg = (
+                    f"Esecuzione interrotta per run {run_id}: {consecutive_failures} domande "
+                    f"consecutive fallite anche dopo {_MAX_QUERY_ATTEMPTS} tentativi ciascuna "
+                    f"su {endpoint}. L'endpoint sembra non raggiungibile. Ultimo errore: "
+                    f"{answer[:200]}. Le risposte già ottenute sono salvate e le domande "
+                    f"restanti sono ancora 'pending': riavvia l'esecuzione per riprendere."
+                )
+                logger.error(msg)
+                raise RuntimeError(msg)
+        else:
+            consecutive_failures = 0
 
     _check_top_k_honoured(run_id, top_k)
     _mark_run_complete(run_id)

@@ -22,7 +22,7 @@ Ogni fix = un commit isolato, verificato prima di passare al successivo.
 | 6 | `A4` | Sentinella `-1` escluso anche dalle medie di UI e `/summary` | ✅ **fatto** |
 | 7 | `D1` | `top_k` va davvero inviato al RAG | ✅ **fatto** |
 | 8 | `A1` | Stato reale della run (no `completed` con errori/pending) | ✅ **fatto** |
-| 9 | `A2` | Retry + circuit breaker nel runner | ⬜ da fare |
+| 9 | `A2` | Retry + circuit breaker nel runner | ✅ **fatto** |
 | 10 | `A3` | Revisione di `_scores_suspicious` | ⬜ da fare |
 
 ### Blocchi successivi (non ancora iniziati)
@@ -231,6 +231,31 @@ non perde informazione e nessun `run_result` è stato toccato.
 Run esaminate 32, corrette 2, residue etichettate male: **0**.
 
 > ⚠️ Eventuali export già prodotti riportano ancora `"status": "completed"` per queste due run.
+
+#### Fix 9 — `A2` (commit dedicato)
+Il runner faceva **un solo tentativo** per domanda, mentre l'evaluator ne aveva già 3 più un
+circuit breaker. È così che run 46 ha perso 47 item su 100 per dei 502 transitori.
+
+- `_query_rag_with_retry()`: fino a 3 tentativi con backoff 2s/5s, interrompibile dallo Stop
+  (`_interruptible_sleep`, niente attese non annullabili);
+- `_is_retryable_error()`: i 4xx permanenti (404, 400…) **non** vengono ritentati — inutile
+  aspettare 7s per un endpoint sbagliato. 408 e 429 sì, sono transitori;
+- **circuit breaker**: dopo 3 domande consecutive fallite anche dopo i retry, l'esecuzione si
+  ferma con un messaggio azionabile invece di macinare tutte le restanti a 60s di timeout.
+
+Gli item non processati restano `pending`, quindi la run risulta `partial` (fix `A1`) ed è
+**riprendibile** appena l'endpoint torna: nessun lavoro perso.
+
+Verificato end-to-end (20 domande contro un endpoint sempre 502):
+
+| | prima | ora |
+|---|---|---|
+| durata | fino a ~20 min | **1.6s** |
+| item bruciati | 20 | **3** |
+| item recuperabili | 0 | **17** (restano `pending`) |
+| stato run | `completed` | `partial` |
+
+Più 4 test sulla classificazione degli errori e 3 sul recupero da guasto transitorio.
 
 ---
 
