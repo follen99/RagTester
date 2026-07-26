@@ -27,8 +27,26 @@ Ogni fix = un commit isolato, verificato prima di passare al successivo.
 ### Note operative
 - **2026-07-26** — Backup del DB pre-fix salvato in scratchpad di sessione (`rag_tester.db.bak`).
   Da rifare se si toccano schema o dati.
-- **Job `eva_c95015f2b578`** (run 51) resta in stato `pending` orfano: nessun percorso automatico
-  lo ripulisce (vedi `B3`). Va chiuso a mano finché `B3` non è risolto.
+- ~~Job `eva_c95015f2b578` (run 51) orfano in `pending`~~ → ripulito dal fix `G2`.
+  Resta `eva_aae4cd5f7081` (run 38), in attesa di `B3`.
+- **Integrità dati verificata** a fine Blocco 0: `runs`, `run_results`, `evaluations`,
+  `golden_items`, `projects` **identici al backup**. L'unica tabella cambiata è `async_jobs`
+  (job orfani chiusi + purge normale di `cleanup_old_jobs` a ogni avvio).
+  ⚠️ Le righe storiche usate come evidenza forense in `patch.md` sono state purgate da
+  `cleanup_old_jobs`: la ricostruzione resta documentata solo in `doc/patch.md`.
+
+### ✅ Blocco 0 completato — come verificare
+1. Avvia l'app: `source venv/bin/activate && python run.py`
+2. **`H1`** — la scelta del provider in Impostazioni sopravvive al riavvio, anche se `.env` dice
+   altro. (Nota: `.env` ha ancora `LLM_PROVIDER=ollama`, il DB `google`, e ora vince il DB.)
+3. **`G1`** — avvia un Evaluate: la barra mostra subito **`0/N`**, mai più `0/?`, con Stop
+   disponibile fin dal primo istante.
+4. **`G3`** — se il budget è saturo, il job fallisce in pochi secondi con un messaggio che dice
+   cosa è saturo e cosa fare; il terminale in-app mostra l'attesa mentre avviene.
+5. **`G2`** — "Emergency Reset Jobs" ferma davvero il worker (verificato: 0.09s).
+
+Test di integrazione finale eseguito su una run temporanea: 5 item valutati, progressione
+`(0,5,pending) → (1,5,running) → … → (5,5,done)`, summary coerente.
 
 #### Fix 1 — `H1` (commit dedicato)
 `app/__init__.py`, `_seed_settings_from_env()`. Due difetti corretti insieme:
