@@ -1,5 +1,41 @@
 # ToDos
 
+---
+
+# 🔴 LEGGI PRIMA — vincoli non negoziabili
+
+> Chi apre questo repo per la prima volta deve leggere questa sezione **prima di toccare
+> qualsiasi cosa che influenzi una run o una valutazione.**
+
+RAG-Tester non è solo un tool: è lo strumento di misura di una **campagna sperimentale di tesi
+magistrale** (repo `tesi-magistrale`, Cap. 7–8). Il design è **a variabile singola**: l'unica
+cosa che può cambiare fra due run è il **modello generativo**. Tutto il resto va tenuto
+rigorosamente costante, altrimenti le run smettono di essere confrontabili fra loro e i dati
+già raccolti perdono validità.
+
+**Da NON modificare mai senza una decisione esplicita dell'utente:**
+
+| Elemento | Dove vive nel codice | Perché |
+|---|---|---|
+| **Prompt del giudice** | `_EVAL_PROMPT` in `app/services/evaluator.py` | Cambia la scala di giudizio: i punteggi non sarebbero più confrontabili con quelli già raccolti |
+| **Modello giudice** | impostazione `evaluator_model` / `google_model` | Cap. 7 motiva Gemini Flash come giudice esterno per evitare self-enhancement bias |
+| **Temperatura del giudice = 0.2** | impostazione `eval_temperature` | Parametro dichiarato nel protocollo |
+| **Definizione delle 4 metriche** | `_EVAL_PROMPT` + schema `evaluations` | `answer_correctness`, `context_relevance`, `faithfulness`, `answer_relevance` (0–100). Aggiungerne o ridefinirne una rompe tutte le tabelle del Cap. 8 |
+| **Golden dataset** | tabella `golden_items` | 100 domande × 5 categorie per corpus. Non rigenerare, non riordinare, non riscrivere le risposte oracolo |
+| **`top_k` = 4** | `settings.default_top_k`, `runs.top_k` | Il retriever di RAG-Maker gira a 4 (Cap. 5 Step 4). Verificato empiricamente: 2750/2750 risposte con esattamente 4 contesti |
+
+Costanti anche: modello di embedding, chunk size 1500 token, score threshold 0.25, hybrid
+search, temperatura generativa 0.1 dei modelli sotto test, prompt di sistema.
+
+**Se una modifica al codice può cambiare i punteggi o il retrieval, va segnalata all'utente
+prima di applicarla**, anche se è una correzione di bug. È già successo: vedi `D1` più sotto,
+un fix corretto che avrebbe silenziosamente portato le nuove run a top-K=8.
+
+Contesto sperimentale completo (protocollo, modelli, corpora, decisioni già prese):
+`~/Documents/uni-repos/tesi-magistrale/doc/context/sperimentazione.md` e `riassunto_tesi.md`.
+
+---
+
 ## 🔧 Stato fix audit — branch `fixes` (avviato 2026-07-26)
 
 Riferimento completo dei problemi: **`doc/patch.md`**. Qui si traccia solo l'avanzamento.
@@ -24,6 +60,7 @@ Ogni fix = un commit isolato, verificato prima di passare al successivo.
 | 8 | `A1` | Stato reale della run (no `completed` con errori/pending) | ✅ **fatto** |
 | 9 | `A2` | Retry + circuit breaker nel runner | ✅ **fatto** |
 | 10 | `A3` | Revisione di `_scores_suspicious` | ✅ **fatto** |
+| 11 | `D1-bis` | `top_k` allineato a **4** (default, fallback, UI, etichette storiche) | ✅ **fatto** |
 
 ### Blocchi successivi (non ancora iniziati)
 - **Blocco 2 — Affidabilità job**: `B1` · `B2` · `B3` · `B4` · `B5`
@@ -32,9 +69,115 @@ Ogni fix = un commit isolato, verificato prima di passare al successivo.
 - **Nuovo da audit in corso**: `G7` lo Stop non interrompe la chiamata LLM in volo
   (portare il pattern `_race_or_stop` del runner dentro `OllamaClient`) — va con `E5`
 
+---
+
+## 📊 Stato delle campagne sperimentali — mappa del DB (2026-07-26)
+
+> Ricostruito dai dati reali, non dalla documentazione. Serve a sapere **quali run sono
+> utilizzabili, quali no e cosa manca**, senza doverlo ri-dedurre da capo.
+
+### I tre progetti "ufficiali" (gli altri sono test da ignorare)
+
+| Progetto | ID | Corpus | Note |
+|---|---|---|---|
+| `follen99-rag_maker` | **4** | **Corpus 1** — portfolio statico (domande su DeepBase) | **È la campagna del Cap. 8**: run 25–31 riproducono esattamente i numeri pubblicati |
+| `localhost-oracle` | **5** | **Corpus 2** — TestSite Pro (domande su API/token) | Golden dataset diverso: 0 domande in comune con 4 e 7 |
+| `follen99 oracle` | **7** | **Corpus 1** — stesse identiche 100 domande del progetto 4 | Secondo giro sullo stesso corpus, **incompleto** |
+
+Progetti `test` (1), `follen99` (2), `cagliari faq` (3): dataset da 37/80 domande con le
+categorie builtin — **non fanno parte della sperimentazione**, ignorare.
+
+### Corrispondenza col Cap. 8 (verificata)
+Progetto 4, run **25, 26, 27, 29, 30, 31** → 78.6 · 71.3 · 94.9 · 94.1 · 94.5 · 97.8.
+Coincidono esattamente con i valori pubblicati. **Zero righe `-1`, zero errori.**
+
+### Matrice di completezza
+
+| Modello | Prog. 4 (corpus 1) | Prog. 5 (corpus 2) | Prog. 7 (corpus 1 bis) |
+|---|---|---|---|
+| gemma-4-31b (cloud) | ✅ 97.8 | ✅ 96.8 | ❌ **manca** |
+| nemotron-3-super | ✅ 94.5 | 🔴 **rotta** (47 errori, 0 valutazioni) | ❌ **manca** |
+| gpt-oss-120b | ✅ 94.1 | ✅ 94.6 | ❌ **manca** |
+| qwen3.5:4b | ✅ 94.9 | ✅ 95.1 | ⚠️ **duplicata** (92.7 e 91.2) |
+| qwen3.5:0.8b | ✅ 71.3 | ✅ 78.3 | ✅ 76.1 |
+| gemma4-uncensored | ✅ 78.6 | ❓ «Gemma 4 ollama» 87.2 — **da confermare se è lui** | ❌ **manca** |
+| phi3.5:3.8b *(Fase 2)* | ✅ 91.1 | ✅ 91.3 | 🟡 solo **27/100** valutati |
+| llama3.2:3b *(Fase 2)* | ✅ 81.0 | ✅ 86.9 | 🟡 solo **61/100** valutati |
+| llama3.2:1b *(Fase 2)* | ✅ 55.9 | ✅ 60.3 | 🔴 solo **3/100** valutati, e i 3 punteggi sono identici (`0/100/0/0`) → media 25.0 contro 55.9/60.3 altrove: **giudizio da buttare** |
+
+### ❓ Domande aperte — servono all'utente, non deducibili dai dati
+1. **Cosa distingue il progetto 7 dal 4?** Stesso corpus, stesse 100 domande. Il nome suggerisce
+   una KB "oracle" (manuale/completa) contro la KB scrappata del progetto 4 — coerente col piano
+   a due fasi descritto in `sperimentazione.md` §"scraped → completa" — ma **non è dimostrabile
+   dal DB**. Finché non è chiarito, non si può sapere se il progetto 7 vada completato o buttato.
+2. **Il progetto 5 è TestSite Pro con KB scrappata o completa?**
+3. **La run «Gemma 4 ollama» (prog. 5) è `gemma4-uncensored`?** Il nome non lo dice e il
+   punteggio (87.2) è lontano dal 78.6 dello stesso modello sul corpus 1.
+
+---
+
+## 🎯 Cosa rieseguire — piano consigliato
+
+Principio guida: **rieseguire il meno possibile**. Ogni ri-esecuzione con giudice a temperatura
+0.2 sposta i numeri anche a parità di codice, quindi ri-eseguire ciò che non serve significa
+solo doversi riscrivere le tabelle.
+
+### Priorità 1 — completare, non rieseguire (costo basso, sblocca dati già pagati)
+| Cosa | Azione | Costo |
+|---|---|---|
+| Prog. 7: `phi3.5` (27/100), `llama3.2:3b` (61/100) | **Solo Evaluate**, le risposte del RAG ci sono già | basso — solo giudice |
+| Prog. 7: `llama3.2:1b` | Cancellare le 3 valutazioni anomale, poi Evaluate da zero | basso |
+| Prog. 5: `nemotron` (run 46) | **Ri-eseguire da zero** (Ask + Evaluate): 47 errori e nessuna valutazione | 1 run intera |
+| Prog. 7: `qwen3.5:4b` duplicata | Decidere quale tenere, eliminare l'altra | nullo |
+
+> La run 46 è il caso che i fix `A2` (retry + circuit breaker) ora prevengono: un endpoint che
+> cade non brucia più 47 item, si ferma dopo 3 e lascia il resto `pending` e riprendibile.
+
+### Priorità 2 — riallineare le 10 righe `-1` (solo rivalutazione, NON ri-ask)
+Il fix `A3` riguarda **solo il giudizio**, non le risposte del RAG: basta rivalutare gli item
+interessati, non rifare le run.
+
+| Run | Progetto | Righe `-1` |
+|---|---|---|
+| 44 `llama3.2:3b` | 4 | 1 |
+| 45 `phi3.5` | 4 | 2 |
+| 33 `Gemma 4 ollama` | 5 | 2 |
+| 34 `qwen 0.8 local` | 5 | 2 |
+| 36 `gemma 4 31b` | 5 | 1 |
+| 48 `llama3.2:3b` | 7 | 2 |
+
+Procedura: dettaglio run → **«Rivaluta metriche sospette (0/1/-1)»** → conferma la selezione.
+
+### Priorità 3 — completare il progetto 7 (SOLO se serve davvero)
+Mancano 4 modelli su 9 (gemma-4-31b, nemotron, gpt-oss-120b, gemma4-uncensored).
+**Non toccare finché non è chiarita la domanda aperta n. 1**: se il progetto 7 è un doppione
+del 4 senza una variabile che lo distingua, completarlo è lavoro sprecato.
+
+### ⛔ Cosa NON rieseguire: il Cap. 8 (progetto 4, run 25–31)
+Nessun motivo tecnico per rifarle:
+- hanno **zero righe `-1`** → il fix `A3` non le tocca in alcun modo;
+- `top-K` era ed è **4** → il fix `D1`/`top_k` non cambia il retrieval;
+- hanno **zero errori** → il fix `A2` (retry) sarebbe stato un no-op;
+- `A4` e `A1` toccano solo visualizzazione ed etichette, non i punteggi.
+
+Ri-eseguirle sposterebbe i numeri **solo** per la non-determinatezza del giudice, obbligando ad
+aggiornare Cap. 1, Cap. 8, Cap. 9 e i file di contesto per zero guadagno metodologico.
+
+> **Se invece si sceglie di rifare tutto da zero con il codice finale** (scelta legittima: dà
+> garanzia di uniformità totale del tool su tutte le run), allora vanno rifatte **anche** le run
+> 25–31, e va messo in conto l'aggiornamento di *ogni* numero citato nella tesi — incluso il
+> `63.0` / `97.6` sul multi-hop citato già nell'Introduzione. Decisione dell'utente, non del
+> codice: in quel caso questa sezione va riscritta.
+
+---
+
 ### Note operative
-- **2026-07-26** — Backup del DB pre-fix salvato in scratchpad di sessione (`rag_tester.db.bak`).
-  Da rifare se si toccano schema o dati.
+- **2026-07-26** — Backup del DB pre-fix salvato in scratchpad di sessione (`rag_tester.db.bak`,
+  più `rag_tester.db.pre-topk` prima dell'allineamento `top_k`). Da rifare se si toccano
+  schema o dati.
+- **5 righe orfane** in `run_results` che puntano alla run 39 (cancellata). **Preesistenti**,
+  presenti anche nel backup, innocue: ogni query per-run fa join su `runs` e le esclude.
+  Non rimosse per non toccare dati senza necessità.
 - ~~Job `eva_c95015f2b578` (run 51) orfano in `pending`~~ → ripulito dal fix `G2`.
   Resta `eva_aae4cd5f7081` (run 38), in attesa di `B3`.
 - **Integrità dati verificata** a fine Blocco 0: `runs`, `run_results`, `evaluations`,
@@ -179,6 +322,29 @@ le run (tolleranza pari all'arrotondamento a 3 decimali dell'export).
 > ⚠️ I numeri già pubblicati nel Cap. 8 **non cambiano**: le 6 run della prima campagna hanno
 > zero `-1`. Le run qui sopra sono successive.
 
+#### Fix 11 — `D1-bis`: `top_k` allineato a 4 (commit dedicato)
+Conseguenza diretta del fix `D1`. Ora che il parametro viene davvero trasmesso, il valore
+dichiarato **deve** combaciare con la configurazione del retriever, altrimenti le nuove run
+girerebbero a una profondità diversa da tutte le precedenti.
+
+Verifica empirica prima di decidere: **2750 risposte riuscite su 31 run hanno tutte esattamente
+4 contesti**, zero eccezioni, con doppia conferma dal conteggio delle `sources` nel
+`raw_response`. Il RAG gira a top-K=4, coerentemente con la tesi (Cap. 5 Step 4, Cap. 7).
+
+- `settings.default_top_k`: 8 → **4** (in `SCHEMA_SQL` e nella riga esistente del DB);
+- fallback in `create_run`: 8 → 4;
+- il modal «New Run» legge il default dalle impostazioni invece di un letterale hardcoded —
+  proprio quel letterale aveva fatto divergere il valore dichiarato da quello reale;
+- campo vuoto → decide il backend, niente default duplicato lato client.
+
+**Etichette storiche allineate**: 31 run su 32 avevano evidenza empirica univoca (min = max = 4
+contesti) e sono state corrette a `top_k=4`. Unica esclusa la run 24 (progetto di test, nessun
+risultato riuscito → nessuna evidenza). Nessun `run_result` toccato: è solo un'etichetta che
+ora dice il vero.
+
+Verificato end-to-end: una nuova run nasce con `top_k=4` e invia `top_k=4` in entrambe le forme
+di payload.
+
 #### Fix 7 — `D1` (commit dedicato)
 `top_k` veniva letto da `runs` e **mai trasmesso**: nessuno dei due payload lo conteneva.
 Ora è incluso in entrambe le forme (`top_k` a root per l'OpenAI-compatible,
@@ -287,7 +453,12 @@ Verificato: 9 casi unitari + 5 end-to-end che controllano *cosa finisce davvero 
 
 > Le **10 righe `-1` già in DB** restano invariate: non le tocco d'ufficio. Se vuoi recuperarle,
 > usa «Rivaluta metriche sospette» dalla UI — con la nuova logica molte torneranno a essere
-> punteggi validi.
+> punteggi validi. Elenco per run nella sezione «Cosa rieseguire — Priorità 2».
+
+**Decisione utente (2026-07-26)**: il cambio di regola di valutazione fra le due campagne
+**non va documentato nella tesi**, perché le run verranno rieseguite con le regole finali.
+Non riproporre la cosa in sessioni future — la nota metodologica nel Cap. 7 è stata
+esplicitamente scartata.
 
 ---
 
