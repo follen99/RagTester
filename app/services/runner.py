@@ -49,6 +49,25 @@ def _is_retryable_error(message: str) -> bool:
     return True
 
 
+def _decisive_error(answer: str, raw_response: str) -> str:
+    """
+    L'errore che ha determinato l'esito, cioè quello del fallback custom.
+
+    Serve perché il messaggio d'errore riporta ora **entrambi** i tentativi (C3):
+    su un endpoint che espone solo `/api/chat`, il path OpenAI-compatible
+    risponde sempre 404: classificare sulla stringa completa farebbe leggere quel
+    404 come "errore client permanente" e disattiverebbe i retry proprio sui 502
+    transitori che il fix A2 deve intercettare.
+    """
+    try:
+        data = json.loads(raw_response)
+        if isinstance(data, dict) and data.get("custom_attempt"):
+            return str(data["custom_attempt"])
+    except Exception:
+        pass
+    return answer
+
+
 async def _interruptible_sleep(seconds: float, stop_event) -> None:
     """Attesa a fette, così lo Stop non deve aspettare tutto il backoff."""
     waited = 0.0
@@ -134,6 +153,14 @@ async def _query_rag(
     if stop_event and stop_event.is_set():
         raise asyncio.CancelledError("stop requested before query")
 
+    # L'errore del PRIMO tentativo va conservato: veniva inghiottito da
+    # `except Exception: pass` e l'errore riportato era sempre quello del
+    # fallback /api/chat, quindi la causa reale sul path OpenAI-compatible
+    # andava persa. Peggio: una risposta 200 con schema inatteso (KeyError su
+    # choices[0].message.content) diventava indistinguibile da un endpoint
+    # irraggiungibile. Vedi doc/patch.md sezione C3.
+    openai_error: str | None = None
+
     async with httpx.AsyncClient(timeout=timeout) as client:
         # Try OpenAI-compatible endpoint
         try:
@@ -148,10 +175,11 @@ async def _query_rag(
                 answer = data["choices"][0]["message"]["content"]
                 contexts = _extract_contexts_openai(data)
                 return answer, contexts, time.monotonic() - start, json.dumps(data, ensure_ascii=False)
+            openai_error = f"HTTP {resp.status_code} su {_OPENAI_CHAT_PATH}"
         except asyncio.CancelledError:
             raise
-        except Exception:
-            pass
+        except Exception as exc:
+            openai_error = f"{type(exc).__name__} su {_OPENAI_CHAT_PATH}: {exc}"
 
         if stop_event and stop_event.is_set():
             raise asyncio.CancelledError("stop requested after openai attempt")
@@ -175,7 +203,20 @@ async def _query_rag(
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            return f"ERROR: {exc}", [], time.monotonic() - start, json.dumps({"error": str(exc)}, ensure_ascii=False)
+            custom_error = f"{type(exc).__name__} su {_CUSTOM_CHAT_PATH}: {exc}"
+            # Entrambe le cause, non solo l'ultima: senza la prima non si
+            # distingue "endpoint irraggiungibile" da "schema di risposta
+            # inatteso sul path OpenAI-compatible".
+            message = custom_error if not openai_error else f"{openai_error} | {custom_error}"
+            return (
+                f"ERROR: {message}",
+                [],
+                time.monotonic() - start,
+                json.dumps(
+                    {"error": message, "openai_attempt": openai_error, "custom_attempt": custom_error},
+                    ensure_ascii=False,
+                ),
+            )
 
 
 async def _race_or_stop(coro, stop_event):
@@ -266,12 +307,17 @@ async def _query_rag_with_retry(
     query: str,
     top_k: int | None,
     stop_event,
-) -> tuple[str, list, float, str, int]:
+) -> tuple[str, list, float, str, int, str | None]:
     """
     Come _query_rag, ma ritenta gli errori transitori.
-    Restituisce anche il numero di tentativi effettuati.
+    Restituisce anche il numero di tentativi e l'ultimo errore visto.
+
+    L'ultimo errore viene riportato **anche quando l'item alla fine riesce**:
+    è l'unica traccia del fatto che quella risposta è costata dei retry, cioè
+    che l'endpoint stava traballando (doc/patch.md C5).
     """
     result: tuple[str, list, float, str] | None = None
+    last_error: str | None = None
 
     for attempt in range(1, _MAX_QUERY_ATTEMPTS + 1):
         result = await _query_rag(endpoint, query, stop_event=stop_event, top_k=top_k)
@@ -280,14 +326,16 @@ async def _query_rag_with_retry(
         if not answer.startswith("ERROR"):
             if attempt > 1:
                 logger.info("Query riuscita al tentativo %d/%d.", attempt, _MAX_QUERY_ATTEMPTS)
-            return (*result, attempt)
+            return (*result, attempt, last_error)
 
-        if not _is_retryable_error(answer):
+        last_error = answer[len("ERROR: "):] if answer.startswith("ERROR: ") else answer
+
+        if not _is_retryable_error(_decisive_error(answer, result[3])):
             logger.warning(
                 "Errore non ritentabile (client 4xx), nessun altro tentativo: %s",
                 answer[:200],
             )
-            return (*result, attempt)
+            return (*result, attempt, last_error)
 
         if attempt < _MAX_QUERY_ATTEMPTS:
             backoff = _RETRY_BACKOFF_SEC[min(attempt - 1, len(_RETRY_BACKOFF_SEC) - 1)]
@@ -298,7 +346,7 @@ async def _query_rag_with_retry(
             await _interruptible_sleep(backoff, stop_event)
 
     logger.error("Query fallita dopo %d tentativi: %s", _MAX_QUERY_ATTEMPTS, result[0][:200])
-    return (*result, _MAX_QUERY_ATTEMPTS)
+    return (*result, _MAX_QUERY_ATTEMPTS, last_error)
 
 
 async def run_tests_for_run(run_id: int, progress_callback=None, stop_event=None) -> None:
@@ -353,7 +401,7 @@ async def run_tests_for_run(run_id: int, progress_callback=None, stop_event=None
             return
 
         try:
-            answer, contexts, latency, raw_response, attempts = await _query_rag_with_retry(
+            answer, contexts, latency, raw_response, attempts, last_error = await _query_rag_with_retry(
                 endpoint, row["query"], top_k, stop_event
             )
         except asyncio.CancelledError:
@@ -372,14 +420,23 @@ async def run_tests_for_run(run_id: int, progress_callback=None, stop_event=None
         token_count = len(answer.split())
         status = "error" if answer.startswith("ERROR") else "success"
 
+        answered_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         with get_db() as conn:
             conn.execute(
                 """UPDATE run_results SET
                     generated_answer = ?, raw_response = ?, retrieved_contexts = ?, latency_sec = ?,
-                    status = ?, n_retrieved = ?, retrieval_scores = ?, output_token_count = ?
+                    status = ?, n_retrieved = ?, retrieval_scores = ?, output_token_count = ?,
+                    attempt_count = ?, last_error = ?, answered_at = ?
                 WHERE id = ?""",
                 (answer, raw_response, json.dumps(contexts, ensure_ascii=False), latency, status,
-                 len(contexts), json.dumps(scores), token_count, row["id"])
+                 len(contexts), json.dumps(scores), token_count,
+                 attempts, last_error, answered_at, row["id"])
+            )
+
+        if last_error and status == "success":
+            logger.info(
+                "Item %d riuscito al tentativo %d dopo un errore transitorio: %s",
+                row["id"], attempts, last_error[:150],
             )
 
         if progress_callback:

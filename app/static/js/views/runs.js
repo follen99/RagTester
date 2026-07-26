@@ -1405,6 +1405,14 @@ function _renderResultDetail(pid, rid, r, hasEvals) {
         <div class="detail-query-text">${esc(r.query || '')}</div>
       </div>
 
+      <!-- Traccia dell'esecuzione: quanti tentativi, cosa era fallito, quando -->
+      ${(r.attempt_count > 1 || r.last_error || r.answered_at) ? `
+        <div style="font-size:10px;color:var(--text-3);font-family:var(--mono);margin-bottom:10px">
+          ${r.answered_at ? `risposta: ${esc(String(r.answered_at).slice(0, 19).replace('T', ' '))}` : ''}
+          ${r.attempt_count > 1 ? ` · <span style="color:var(--yellow)">${r.attempt_count} tentativi</span>` : ''}
+          ${r.last_error ? `<div style="margin-top:4px;color:var(--yellow)">⚠ errore precedente: ${esc(String(r.last_error).slice(0, 220))}</div>` : ''}
+        </div>` : ''}
+
       <!-- Expected vs Generated -->
       <div class="detail-answers-grid">
         <div class="detail-answer-col">

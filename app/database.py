@@ -49,6 +49,17 @@ def _run_post_init_migrations(conn: sqlite3.Connection) -> None:
             "ALTER TABLE run_results ADD COLUMN raw_response TEXT"
         )
 
+    # Storico per-item (doc/patch.md C5): senza questi campi ogni riesecuzione
+    # sovrascriveva la riga e non restava traccia di quanti tentativi fossero
+    # serviti, di cosa fosse fallito prima, né di quando la risposta è arrivata.
+    for column, ddl in (
+        ("attempt_count", "INTEGER DEFAULT 0"),
+        ("last_error", "TEXT"),
+        ("answered_at", "TEXT"),
+    ):
+        if column not in cols:
+            conn.execute(f"ALTER TABLE run_results ADD COLUMN {column} {ddl}")
+
     # New migration: add hardware_info column to runs table
     run_cols = {
         row["name"]
@@ -146,7 +157,13 @@ CREATE TABLE IF NOT EXISTS run_results (
     status              TEXT NOT NULL DEFAULT 'pending',
     n_retrieved         INTEGER DEFAULT 0,
     retrieval_scores    TEXT,
-    output_token_count  INTEGER DEFAULT 0
+    output_token_count  INTEGER DEFAULT 0,
+    -- Storico dell'esecuzione: la riga viene sovrascritta a ogni riesecuzione,
+    -- quindi senza questi campi non si sa se una risposta arriva dal primo
+    -- tentativo o dal quarto, né cosa fosse fallito prima.
+    attempt_count       INTEGER DEFAULT 0,  -- tentativi HTTP spesi sull'ultimo giro
+    last_error          TEXT,               -- ultimo errore visto, anche se poi è andata
+    answered_at         TEXT                -- quando è arrivata questa risposta
 );
 
 CREATE TABLE IF NOT EXISTS evaluations (
