@@ -71,10 +71,16 @@ async def _query_rag(
     query: str,
     timeout: int = 60,
     stop_event=None,
+    top_k: int | None = None,
 ) -> tuple[str, list[str], float, str]:
     """
     Query RAG endpoint. Tries OpenAI-compatible format first, then custom.
     Returns (answer, contexts, latency_sec, raw_response_json_string).
+
+    top_k is sent to the RAG so the retrieval depth recorded on the run is the
+    one actually used. It used to be read from the run and never transmitted,
+    which made every "top_k=3 vs top_k=10" comparison meaningless — the server
+    silently kept its own default. See doc/patch.md section D1.
 
     If stop_event is set before or during the request, raises asyncio.CancelledError.
     """
@@ -86,6 +92,8 @@ async def _query_rag(
         "messages": [{"role": "user", "content": query}],
         "stream": False,
     }
+    if top_k:
+        payload_openai["top_k"] = top_k
 
     # Check stop before even starting the HTTP call
     if stop_event and stop_event.is_set():
@@ -116,6 +124,8 @@ async def _query_rag(
         # Try custom /api/chat
         try:
             payload_custom = {"message": query}
+            if top_k:
+                payload_custom["top_k"] = top_k
 
             async def _custom_req():
                 r = await client.post(f"{endpoint}{_CUSTOM_CHAT_PATH}", json=payload_custom)
@@ -268,7 +278,7 @@ async def run_tests_for_run(run_id: int, progress_callback=None, stop_event=None
 
         try:
             answer, contexts, latency, raw_response = await _query_rag(
-                endpoint, row["query"], stop_event=stop_event
+                endpoint, row["query"], stop_event=stop_event, top_k=top_k
             )
         except asyncio.CancelledError:
             logger.info("Run %d cancelled mid-request at item %d", run_id, i)
@@ -303,8 +313,50 @@ async def run_tests_for_run(run_id: int, progress_callback=None, stop_event=None
                 _set_run_status(run_id, "cancelled")
                 return
 
+    _check_top_k_honoured(run_id, top_k)
     _mark_run_complete(run_id)
     logger.info("Run %d complete", run_id)
+
+
+def _check_top_k_honoured(run_id: int, top_k: int) -> None:
+    """
+    Warn if the RAG ignored the top_k we sent.
+
+    Sending the parameter is not proof that it took effect: a server with its own
+    hardcoded depth accepts the field and quietly ignores it, and the run would
+    still be labelled "top_k=N" in every export. Comparing the retrieved counts
+    is the only evidence available, so it gets logged explicitly.
+    """
+    if not top_k:
+        return
+    with get_db() as conn:
+        row = conn.execute(
+            """SELECT COUNT(*) AS n,
+                      MIN(n_retrieved) AS lo,
+                      MAX(n_retrieved) AS hi
+                 FROM run_results
+                WHERE run_id = ? AND status = 'success' AND n_retrieved IS NOT NULL""",
+            (run_id,),
+        ).fetchone()
+
+    if not row or not row["n"]:
+        return
+
+    # Fewer contexts than requested is legitimate (the corpus may not have
+    # enough matches); a constant count that never reaches top_k is the
+    # signature of a server enforcing its own depth.
+    if row["lo"] == row["hi"] and row["hi"] < top_k:
+        logger.warning(
+            "Run %d: richiesti top_k=%d ma il RAG ha restituito sempre %d contesti "
+            "su %d domande. Il server sembra IGNORARE il parametro e usare la propria "
+            "profondità: i confronti basati su top_k per questa run non sono validi.",
+            run_id, top_k, row["hi"], row["n"],
+        )
+    else:
+        logger.info(
+            "Run %d: top_k=%d richiesto, contesti restituiti fra %d e %d.",
+            run_id, top_k, row["lo"], row["hi"],
+        )
 
 
 def _set_run_status(run_id: int, status: str) -> None:

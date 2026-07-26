@@ -20,7 +20,7 @@ Ogni fix = un commit isolato, verificato prima di passare al successivo.
 | # | ID | Descrizione | Stato |
 |---|---|---|---|
 | 6 | `A4` | Sentinella `-1` escluso anche dalle medie di UI e `/summary` | ✅ **fatto** |
-| 7 | `D1` | `top_k` va davvero inviato al RAG | ⬜ da fare |
+| 7 | `D1` | `top_k` va davvero inviato al RAG | ✅ **fatto** |
 | 8 | `A1` | Stato reale della run (no `completed` con errori/pending) | ⬜ da fare |
 | 9 | `A2` | Retry + circuit breaker nel runner | ⬜ da fare |
 | 10 | `A3` | Revisione di `_scores_suspicious` | ⬜ da fare |
@@ -173,6 +173,31 @@ le run (tolleranza pari all'arrotondamento a 3 decimali dell'export).
 
 > ⚠️ I numeri già pubblicati nel Cap. 8 **non cambiano**: le 6 run della prima campagna hanno
 > zero `-1`. Le run qui sopra sono successive.
+
+#### Fix 7 — `D1` (commit dedicato)
+`top_k` veniva letto da `runs` e **mai trasmesso**: nessuno dei due payload lo conteneva.
+Ora è incluso in entrambe le forme (`top_k` a root per l'OpenAI-compatible,
+`{"message": ..., "top_k": N}` per la custom); se non impostato il payload resta identico a
+prima, quindi nessuna regressione per endpoint esistenti.
+
+**Prova del bug nei dati attuali** — tutte le run recenti dichiarano `top_k=8`, ma il RAG ha
+restituito **sempre esattamente 4** contesti:
+
+| run | top_k dichiarato | contesti restituiti (min/max/media) |
+|---|---|---|
+| 45–53 | 8 | 4 / 4 / 4.00 |
+
+Nuovo `_check_top_k_honoured()` a fine run: inviare il parametro non dimostra che abbia avuto
+effetto (un server con profondità fissa lo accetta e lo ignora, e la run resterebbe comunque
+etichettata "top_k=N"). Confrontando i conteggi effettivi, ora il log dice esplicitamente se il
+server lo ha ignorato. Verificato su 3 casi: server che ignora → **warning**; server che onora
+→ info; conteggi variabili per corpus scarso → nessun falso allarme.
+
+> ⚠️ **Da verificare alla prossima run reale**: se compare il warning, il tuo RAG non supporta
+> `top_k` sul payload e va adeguato lato server — altrimenti i confronti su top_k restano
+> non validi anche dopo questo fix. **Le run già esistenti in DB sono tutte etichettate
+> `top_k=8` ma eseguite di fatto a profondità 4**: quel campo, negli export già prodotti, non
+> è attendibile.
 
 ---
 
