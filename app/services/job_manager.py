@@ -48,9 +48,49 @@ def signal_stop_event(job_key: str) -> None:
 _STALE_JOB_MINUTES = 15
 
 
+def force_error_jobs(where: str, params: tuple, error_msg: str) -> int:
+    """
+    Mark the matching jobs as 'error' AND actually release their worker threads.
+
+    Declaring a job dead in `async_jobs` is not enough: the worker keeps running,
+    keeps calling the LLM and keeps writing results, because the only thing that
+    stops it is `cancel_requested` + its stop_event. Every path that terminates a
+    job from the outside (user reset, boot cleanup, stale detection) must go
+    through here, or it leaves a zombie thread behind competing with the job that
+    replaces it — see doc/patch.md section G2.
+
+    `where` must reference the async_jobs table only. Returns the rows updated.
+    """
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    with get_db() as conn:
+        rows = conn.execute(
+            f"SELECT job_key FROM async_jobs WHERE {where}", params
+        ).fetchall()
+        keys = [r["job_key"] for r in rows]
+        if not keys:
+            return 0
+        placeholders = ",".join("?" for _ in keys)
+        cur = conn.execute(
+            f"""UPDATE async_jobs
+                   SET status = 'error',
+                       error_msg = ?,
+                       cancel_requested = 1,
+                       updated_at = ?
+                 WHERE job_key IN ({placeholders})""",
+            (str(error_msg)[:500], now, *keys),
+        )
+        updated = cur.rowcount
+
+    # Signalled outside the DB transaction so a blocked worker never waits on a
+    # lock we still hold. Jobs left over from a previous process are simply not
+    # in the registry — a no-op, since those threads died with that process.
+    for key in keys:
+        signal_stop_event(key)
+    return updated
+
+
 def _mark_stale_jobs(run_id: Optional[int], job_type: Optional[str]) -> None:
     """Mark running jobs as error when they have no recent heartbeat."""
-    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     params: list[object] = [f"-{_STALE_JOB_MINUTES} minutes"]
     where = (
         "status = 'running' AND "
@@ -64,15 +104,7 @@ def _mark_stale_jobs(run_id: Optional[int], job_type: Optional[str]) -> None:
         where += " AND job_type = ?"
         params.append(job_type)
 
-    with get_db() as conn:
-        conn.execute(
-            f"""UPDATE async_jobs
-               SET status = 'error',
-                   error_msg = 'stale job: no heartbeat',
-                   updated_at = ?
-               WHERE {where}""",
-            (now, *params),
-        )
+    force_error_jobs(where, tuple(params), "stale job: no heartbeat")
 
 
 def create_job(

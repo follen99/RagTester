@@ -11,7 +11,7 @@ Ogni fix = un commit isolato, verificato prima di passare al successivo.
 |---|---|---|---|
 | 1 | `H1` | `_seed_settings_from_env`: la scelta dei Settings da UI non deve essere sovrascritta da `.env` a ogni riavvio | ✅ **fatto** |
 | 2 | `G1` | `total` del job scritto alla creazione → basta il sintomo "0/?" | ✅ **fatto** |
-| 3 | `G2` | I 3 percorsi di reset devono segnalare lo `stop_event` (niente thread zombie) | ⬜ da fare |
+| 3 | `G2` | I 3 percorsi di reset devono segnalare lo `stop_event` (niente thread zombie) | ✅ **fatto** |
 | 4 | `G4` | Leak di thread in `OllamaClient._watch_stop` (`Event.wait()` senza timeout) | ⬜ da fare |
 | 5 | `G3` | `RateLimiter`: logging dell'attesa, cap sul tempo massimo, telemetria | ⬜ da fare |
 
@@ -59,6 +59,23 @@ di entrambi i servizi e l'uscita pulita se il callback annulla.
 
 > Nota: il sintomo "0/?" era *assenza di informazione*, non la causa del blocco. La causa
 > (thread zombie + rate limiter) è nei fix 3–5.
+
+#### Fix 3 — `G2` (commit dedicato)
+Nuova `job_manager.force_error_jobs(where, params, error_msg)`: marca i job come `error`,
+imposta `cancel_requested=1` **e segnala gli `stop_event`**, fuori dalla transazione DB.
+Tutti e tre i percorsi che terminano un job dall'esterno ora la usano:
+`_mark_stale_jobs`, `/health-check/reset-stale`, `/jobs/reset`.
+
+Prima marcavano solo le righe: il worker restava vivo, continuava a chiamare l'LLM e a scrivere
+risultati, competendo con il job che lo sostituiva. È il motivo per cui ogni nuovo tentativo
+peggiorava la situazione.
+
+Verificato: con un worker attivo, `POST /jobs/reset` lo ferma in **0.09s**; la riga risulta
+`error` + `cancel_requested=1`; i tre percorsi passano tutti dalla nuova funzione.
+
+> Effetto collaterale positivo: il reset ha ripulito anche il job orfano `eva_c95015f2b578`
+> (run 51) segnalato nelle note operative. Resta `eva_aae4cd5f7081` (run 38), che verrà
+> ripulito dal proprio reset o da `B3` quando la stale-detection coprirà anche `pending`.
 
 ---
 

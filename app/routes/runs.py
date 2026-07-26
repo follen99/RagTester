@@ -13,6 +13,7 @@ from ..services.exporter import export_run_json
 from ..services.job_manager import (
     create_job, update_job_progress, set_job_done, set_job_error,
     request_cancel, is_cancel_requested, set_job_cancelled, get_run_jobs,
+    force_error_jobs,
     register_stop_event as _register_stop_event,
     unregister_stop_event as _unregister_stop_event,
     signal_stop_event as _signal_stop_event,
@@ -46,16 +47,12 @@ def jobs_health_check(project_id: int):
 @bp.post("/health-check/reset-stale")
 def reset_stale_jobs(project_id: int):
     """Reset all 'running' jobs to 'error' (called from boot health popup)."""
+    # force_error_jobs also releases the workers' stop_events — marking the rows
+    # alone would leave any still-live thread running (see doc/patch.md G2).
+    updated = force_error_jobs(
+        "status = 'running'", (), "Reset automatico al riavvio app"
+    )
     with get_db() as conn:
-        cur = conn.execute(
-            """UPDATE async_jobs
-               SET status = 'error',
-                   error_msg = 'Reset automatico al riavvio app',
-                   cancel_requested = 1,
-                   updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
-               WHERE status = 'running'"""
-        )
-        updated = cur.rowcount
         # Also ensure the parent runs are not stuck in 'running'
         conn.execute(
             """UPDATE runs SET status = 'error'
@@ -384,16 +381,13 @@ def reset_run_jobs(project_id: int, run_id: int):
         if not run:
             return jsonify({"error": "Run not found"}), 404
 
-        cur = conn.execute(
-            """UPDATE async_jobs
-               SET status = 'error',
-                   error_msg = 'force reset by user',
-                   cancel_requested = 1,
-                   updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
-               WHERE run_id = ? AND status IN ('running', 'pending')""",
-            (run_id,),
-        )
-        updated = cur.rowcount
+    # Fuori dal `with`: force_error_jobs apre la propria connessione e segnala
+    # gli stop_event, così il worker si ferma davvero invece di restare zombie.
+    updated = force_error_jobs(
+        "run_id = ? AND status IN ('running', 'pending')",
+        (run_id,),
+        "force reset by user",
+    )
 
     return jsonify({"ok": True, "updated": updated})
 
