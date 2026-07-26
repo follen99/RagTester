@@ -147,15 +147,43 @@ def _coerce_score(value: object) -> int:
         return 0
 
 
-def _scores_suspicious(score: dict) -> bool:
-    values = [
-        score.get("answer_correctness"),
-        score.get("context_relevance"),
-        score.get("faithfulness"),
-        score.get("answer_relevance"),
-    ]
-    if any(v == -1 for v in values):
+_SCORE_KEYS = (
+    "answer_correctness",
+    "context_relevance",
+    "faithfulness",
+    "answer_relevance",
+)
+
+
+def _parse_contexts(item: dict) -> list:
+    contexts = item.get("retrieved_contexts") or []
+    if isinstance(contexts, str):
+        try:
+            contexts = json.loads(contexts)
+        except Exception:
+            contexts = [contexts]
+    return contexts
+
+
+def _scores_suspicious(score: dict, contexts_have_text: bool = True) -> bool:
+    """
+    Un punteggio uniforme 0 o 1 è *sospetto*, non invalido.
+
+    Serve a intercettare il caso in cui il giudice risponde su scala 0-1 invece
+    che 0-100. Ma "tutti 0" è anche un esito perfettamente legittimo (risposta
+    completamente sbagliata senza contesti utili): per questo il chiamante deve
+    chiedere un secondo giudizio, non scartare il dato — vedi doc/patch.md A3.
+
+    Quando i contesti non contengono testo, `_EVAL_PROMPT` **istruisce** il
+    giudice a mettere context_relevance=0 e faithfulness=0: includerle nel
+    controllo renderebbe sospetto proprio l'esito che abbiamo richiesto, quindi
+    in quel caso si guardano solo le due metriche valutate liberamente.
+    """
+    if any(score.get(k) == -1 for k in _SCORE_KEYS):
         return True
+
+    keys = _SCORE_KEYS if contexts_have_text else ("answer_correctness", "answer_relevance")
+    values = [score.get(k) for k in keys]
     if any(v is None for v in values):
         return False
     if len(set(values)) != 1:
@@ -164,12 +192,7 @@ def _scores_suspicious(score: dict) -> bool:
 
 
 def _evaluate_single(item: dict, settings: dict[str, str], stop_event=None) -> dict | None:
-    contexts = item.get("retrieved_contexts") or []
-    if isinstance(contexts, str):
-        try:
-            contexts = json.loads(contexts)
-        except Exception:
-            contexts = [contexts]
+    contexts = _parse_contexts(item)
     text_keys = {"text", "content", "page_content", "document", "snippet"}
     extracted_texts = _extract_context_texts(contexts, text_keys)
     if extracted_texts:
@@ -217,21 +240,14 @@ def _evaluate_single(item: dict, settings: dict[str, str], stop_event=None) -> d
                 parse_error_seen = True
                 logger.warning("Could not parse evaluation JSON (attempt %d): %r", attempt, raw[:500])
             else:
-                score = {
-                    "answer_correctness": max(0, min(100, _coerce_score(parsed.get("answer_correctness", 0)))),
-                    "context_relevance":  max(0, min(100, _coerce_score(parsed.get("context_relevance", 0)))),
-                    "faithfulness":       max(0, min(100, _coerce_score(parsed.get("faithfulness", 0)))),
-                    "answer_relevance":   max(0, min(100, _coerce_score(parsed.get("answer_relevance", 0)))),
+                # Restituisce sempre il punteggio realmente prodotto dal giudice.
+                # Decidere se fidarsi di un punteggio uniforme spetta a
+                # evaluate_run, che può chiedere un secondo giudizio: fabbricare
+                # qui un -1 buttava via anche gli 0 legittimi (doc/patch.md A3).
+                return {
+                    key: max(0, min(100, _coerce_score(parsed.get(key, 0))))
+                    for key in _SCORE_KEYS
                 }
-                if _scores_suspicious(score):
-                    logger.warning("Suspicious eval scores; marking as -1 for retry")
-                    return {
-                        "answer_correctness": -1,
-                        "context_relevance": -1,
-                        "faithfulness": -1,
-                        "answer_relevance": -1,
-                    }
-                return score
         except StopIteration:
             # OllamaClient raises StopIteration on cancel — propagate as cancellation
             return None
@@ -345,13 +361,39 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None, 
 
         consecutive_failures = 0
 
-        if score and _scores_suspicious(score):
-            logger.info("Suspicious eval scores for result_id=%d; retrying", row["id"])
+        ctx_has_text = _contexts_have_text(_parse_contexts(item))
+        if score and all(score.get(k) == -1 for k in _SCORE_KEYS):
+            # Il giudice ha già esaurito i suoi tentativi senza produrre JSON
+            # valido: un secondo giro sarebbe altre 3 chiamate sprecate contro
+            # lo stesso muro. Si registra il fallimento e si prosegue.
+            logger.warning(
+                "Giudizio non interpretabile per result_id=%d: registrato come -1 "
+                "(escluso dalle medie, rivalutabile da «Rivaluta metriche sospette»).",
+                row["id"],
+            )
+        elif score and _scores_suspicious(score, ctx_has_text):
+            logger.info(
+                "Punteggio uniforme per result_id=%d (%s): chiedo un secondo giudizio.",
+                row["id"], {k: score[k] for k in _SCORE_KEYS},
+            )
             retry_score = _evaluate_single(item, settings, stop_event=stop_event)
-            if retry_score is not None:
-                score = retry_score
+            if retry_score is None:
+                logger.warning(
+                    "Secondo giudizio non riuscito per result_id=%d; tengo il primo.", row["id"]
+                )
+            elif retry_score == score:
+                # Due giudizi indipendenti concordi: è un esito reale, non un
+                # artefatto di parsing. Prima veniva scartato come -1.
+                logger.info(
+                    "Secondo giudizio concorde per result_id=%d: punteggio accettato come valido.",
+                    row["id"],
+                )
             else:
-                logger.warning("Retry eval failed for result_id=%d; keeping original score", row["id"])
+                logger.info(
+                    "Secondo giudizio diverso per result_id=%d (%s): uso il secondo.",
+                    row["id"], {k: retry_score[k] for k in _SCORE_KEYS},
+                )
+                score = retry_score
 
         with get_db() as conn:
             conn.execute(

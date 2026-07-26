@@ -23,7 +23,7 @@ Ogni fix = un commit isolato, verificato prima di passare al successivo.
 | 7 | `D1` | `top_k` va davvero inviato al RAG | ✅ **fatto** |
 | 8 | `A1` | Stato reale della run (no `completed` con errori/pending) | ✅ **fatto** |
 | 9 | `A2` | Retry + circuit breaker nel runner | ✅ **fatto** |
-| 10 | `A3` | Revisione di `_scores_suspicious` | ⬜ da fare |
+| 10 | `A3` | Revisione di `_scores_suspicious` | ✅ **fatto** |
 
 ### Blocchi successivi (non ancora iniziati)
 - **Blocco 2 — Affidabilità job**: `B1` · `B2` · `B3` · `B4` · `B5`
@@ -42,6 +42,11 @@ Ogni fix = un commit isolato, verificato prima di passare al successivo.
   (job orfani chiusi + purge normale di `cleanup_old_jobs` a ogni avvio).
   ⚠️ Le righe storiche usate come evidenza forense in `patch.md` sono state purgate da
   `cleanup_old_jobs`: la ricostruzione resta documentata solo in `doc/patch.md`.
+
+### ⚠️ Riavvio necessario dopo il Blocco 1
+L'app non gira in `FLASK_DEBUG`, quindi **non ricarica il codice a caldo**. Il processo avviato
+alle ~20:54 esegue il codice fino al fix 5: i fix 6–10 (`A4`, `D1`, `A1`, `A2`, `A3`) entrano in
+vigore solo dopo un riavvio.
 
 ### ✅ Blocco 0 completato — come verificare
 1. Avvia l'app: `source venv/bin/activate && python run.py`
@@ -256,6 +261,33 @@ Verificato end-to-end (20 domande contro un endpoint sempre 502):
 | stato run | `completed` | `partial` |
 
 Più 4 test sulla classificazione degli errori e 3 sul recupero da guasto transitorio.
+
+#### Fix 10 — `A3` (commit dedicato)
+`_scores_suspicious` trattava qualsiasi punteggio uniforme 0 o 1 come invalido e lo convertiva
+in `-1`. Ma «tutti 0» è un esito **legittimo** (risposta sbagliata, contesti inutili): le 14
+righe tutte-zero di maggio in DB lo dimostrano. Il codice scambiava un esito valido per un
+errore di parsing e cancellava il dato.
+
+Ridisegnata la separazione delle responsabilità:
+- **`_evaluate_single`** restituisce ora *sempre* il punteggio realmente prodotto dal giudice.
+  Fabbrica un `-1` **solo** quando il JSON è illeggibile dopo tutti i tentativi — che è il vero
+  significato del sentinella;
+- **`evaluate_run`** decide se fidarsi: davanti a un punteggio uniforme chiede un **secondo
+  giudizio**. Se i due concordano è un esito reale e viene **accettato**; se differiscono vince
+  il secondo. Prima il dato veniva buttato in entrambi i casi;
+- `_scores_suspicious` è ora **consapevole del contesto**: quando i contesti non hanno testo,
+  `_EVAL_PROMPT` *impone* `context_relevance=0` e `faithfulness=0`, quindi includerle rendeva
+  sospetto proprio l'esito richiesto. In quel caso si guardano solo le due metriche libere.
+
+Effetto collaterale: un `-1` non innesca più un secondo giro inutile (**3 chiamate LLM
+risparmiate** per ogni item illeggibile), e il log non lo definisce più «accettato come valido».
+
+Verificato: 9 casi unitari + 5 end-to-end che controllano *cosa finisce davvero nel DB* e
+*quante chiamate LLM* costa ciascuno scenario.
+
+> Le **10 righe `-1` già in DB** restano invariate: non le tocco d'ufficio. Se vuoi recuperarle,
+> usa «Rivaluta metriche sospette» dalla UI — con la nuova logica molte torneranno a essere
+> punteggi validi.
 
 ---
 
