@@ -217,8 +217,17 @@ def execute_run(project_id: int, run_id: int):
             """, (run_id, project_id, run_id))
             conn.execute("UPDATE runs SET status = 'pending' WHERE id = ?", (run_id,))
 
+        # Conteggio dopo le mutazioni di `mode`: deve rispecchiare esattamente
+        # la query di run_tests_for_run, così il job dichiara subito il totale
+        # invece di mostrare "0/?" fino al primo item completato.
+        expected_total = conn.execute(
+            """SELECT COUNT(*) AS c FROM run_results
+               WHERE run_id = ? AND status = 'pending' AND is_selected = 1""",
+            (run_id,),
+        ).fetchone()["c"]
+
     # Crea job nel database
-    job_key = create_job('run_execution', project_id, run_id)
+    job_key = create_job('run_execution', project_id, run_id, total=expected_total)
 
     # stop_event lets the runner abort in-flight HTTP requests immediately
     stop_event = threading.Event()
@@ -319,7 +328,9 @@ def evaluate(project_id: int, run_id: int):
         }), 400
 
     settings = _get_settings()
-    job_key = create_job('evaluation', project_id, run_id)
+    # `eligible` è già il numero di item che evaluate_run processerà: passandolo
+    # subito, la UI mostra "0/N" invece di "0/?" fin dal primo poll.
+    job_key = create_job('evaluation', project_id, run_id, total=eligible)
 
     stop_event = threading.Event()
     _register_stop_event(job_key, stop_event)

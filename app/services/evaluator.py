@@ -284,6 +284,15 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None, 
     logger.info("Evaluating run %d: %d items with %s/%s", run_id, len(pending), provider, evaluator_model)
 
     total = len(pending)
+
+    # Tick iniziale PRIMA del primo item: pubblica il totale reale e porta il job
+    # da 'pending' a 'running'. Senza questo il job resta a total=0 per tutta la
+    # durata del primo item (e per sempre se quel item non finisce mai), e la UI
+    # non mostra nemmeno il pulsante Stop.
+    if progress_callback and progress_callback(0, total, "") is False:
+        logger.info("Evaluation for run %d cancelled before starting", run_id)
+        return
+
     consecutive_failures = 0
     for i, row in enumerate(pending):
         # Check stop before each item

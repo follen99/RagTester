@@ -10,7 +10,7 @@ Ogni fix = un commit isolato, verificato prima di passare al successivo.
 | # | ID | Descrizione | Stato |
 |---|---|---|---|
 | 1 | `H1` | `_seed_settings_from_env`: la scelta dei Settings da UI non deve essere sovrascritta da `.env` a ogni riavvio | ✅ **fatto** |
-| 2 | `G1` | `total` del job scritto alla creazione → basta il sintomo "0/?" | ⬜ da fare |
+| 2 | `G1` | `total` del job scritto alla creazione → basta il sintomo "0/?" | ✅ **fatto** |
 | 3 | `G2` | I 3 percorsi di reset devono segnalare lo `stop_event` (niente thread zombie) | ⬜ da fare |
 | 4 | `G4` | Leak di thread in `OllamaClient._watch_stop` (`Event.wait()` senza timeout) | ⬜ da fare |
 | 5 | `G3` | `RateLimiter`: logging dell'attesa, cap sul tempo massimo, telemetria | ⬜ da fare |
@@ -42,6 +42,23 @@ ancora al valore di fabbrica viene invece correttamente seedata da `.env`.
 > Residuo noto (`H1-bis`, vedi `patch.md`): se da UI si sceglie un valore *identico* al default
 > di fabbrica mentre `.env` ne indica un altro, al riavvio vince `.env`. Risolvibile con un flag
 > `settings.seeded`; non incluso qui per non cambiare la semantica documentata di `.env`.
+
+#### Fix 2 — `G1` (commit dedicato)
+Il job ora dichiara subito quanto lavoro ha, e resta sempre fermabile. Tre interventi:
+- `create_job()` accetta `total`; `execute_run` lo calcola **dopo** le mutazioni di `mode` con la
+  stessa query di `run_tests_for_run`, `evaluate` riusa il conteggio `eligible` che aveva già;
+- `evaluate_run` e `run_tests_for_run` emettono un tick `(0, total)` **prima** del primo item:
+  pubblica il totale autorevole e porta il job da `pending` a `running`. Se l'utente ha già
+  annullato, i servizi escono subito senza processare nulla;
+- `runs.js` mostra il pulsante Stop anche in stato `pending` — è esattamente la finestra in cui
+  il job si bloccava, e prima lì il pulsante non c'era.
+
+Verificato con Flask test client simulando il caso reale (primo item che non finisce mai):
+la UI mostra **`0/73`** invece di `0/?`, con Stop disponibile. Verificato anche il tick iniziale
+di entrambi i servizi e l'uscita pulita se il callback annulla.
+
+> Nota: il sintomo "0/?" era *assenza di informazione*, non la causa del blocco. La causa
+> (thread zombie + rate limiter) è nei fix 3–5.
 
 ---
 

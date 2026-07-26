@@ -75,14 +75,27 @@ def _mark_stale_jobs(run_id: Optional[int], job_type: Optional[str]) -> None:
         )
 
 
-def create_job(job_type: str, project_id: int, run_id: Optional[int] = None) -> str:
-    """Create a new job record and return its key."""
+def create_job(
+    job_type: str,
+    project_id: int,
+    run_id: Optional[int] = None,
+    total: int = 0,
+) -> str:
+    """
+    Create a new job record and return its key.
+
+    `total` is the number of items the job expects to process. Pass it whenever
+    the caller already knows it: without it the row sits at total=0 until the
+    first progress tick — which only happens *after* the first item completes —
+    so the UI shows "0/?" for the whole first item, and forever if that item
+    never finishes. The worker later overwrites it with the authoritative count.
+    """
     job_key = generate_job_key(job_type[:3])
     with get_db() as conn:
         conn.execute(
-            """INSERT INTO async_jobs (job_key, job_type, project_id, run_id, status)
-               VALUES (?, ?, ?, ?, 'pending')""",
-            (job_key, job_type, project_id, run_id)
+            """INSERT INTO async_jobs (job_key, job_type, project_id, run_id, status, total)
+               VALUES (?, ?, ?, ?, 'pending', ?)""",
+            (job_key, job_type, project_id, run_id, max(0, int(total or 0)))
         )
     return job_key
 

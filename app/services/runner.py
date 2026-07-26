@@ -251,6 +251,14 @@ async def run_tests_for_run(run_id: int, progress_callback=None, stop_event=None
     _set_run_status(run_id, "running")
 
     total = len(pending)
+
+    # Tick iniziale PRIMA del primo item — vedi evaluator.evaluate_run per il
+    # razionale: pubblica il totale reale e porta il job da 'pending' a 'running'.
+    if progress_callback and progress_callback(0, total, "", "pending") is False:
+        logger.info("Run %d cancelled before starting", run_id)
+        _set_run_status(run_id, "cancelled")
+        return
+
     for i, row in enumerate(pending):
         # Check stop before each request
         if stop_event and stop_event.is_set():
