@@ -10,6 +10,7 @@ import logging
 import os
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -24,6 +25,11 @@ logger = logging.getLogger(__name__)
 _OLLAMA_MAX_CTX: int = int(os.getenv("OLLAMA_MAX_CTX", "32768"))
 _OLLAMA_HEADROOM_PCT: float = float(os.getenv("OLLAMA_HEADROOM_PCT", "0.25"))
 _CHARS_PER_TOKEN: int = 4  # rough approximation
+
+# Hard ceiling on how long a single call may sit in the rate limiter before
+# giving up with a clear error. Without it an exhausted per-day quota parks the
+# worker for hours in total silence — see doc/patch.md section G3.
+_MAX_RATE_WAIT_SEC: float = float(os.getenv("LLM_MAX_WAIT_SEC", "300"))
 
 
 def _char_budget() -> int:
@@ -122,12 +128,37 @@ def _fit_prompt(prompt: str) -> tuple[str, int]:
     return final_prompt, _OLLAMA_MAX_CTX
 
 
+class RateLimitTimeout(RuntimeError):
+    """Raised when a rate-limit wait would exceed LLM_MAX_WAIT_SEC."""
+
+
+def _seconds_to_utc_midnight() -> float:
+    """Seconds until the next UTC midnight, when a per-day quota really resets."""
+    now = datetime.now(timezone.utc)
+    tomorrow = (now + timedelta(days=1)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    return max(1.0, (tomorrow - now).total_seconds())
+
+
 class RateLimiter:
+    """
+    Token/request budget shared by every LLM call in the process.
+
+    Two properties matter for debuggability (see doc/patch.md section G3):
+      * the per-day window is anchored to the UTC calendar day, not to process
+        start — otherwise an exhausted RPD quota parks the worker for up to 24h
+        counted from an arbitrary moment;
+      * every wait is logged and bounded. A wait longer than `max_wait_seconds`
+        raises RateLimitTimeout, so the job fails with an actionable message
+        instead of hanging silently (which is exactly what happened: a job stuck
+        at "0/?" for 45+ minutes with an empty log).
+    """
+
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        now = time.monotonic()
-        self._minute_start = now
-        self._day_start = now
+        self._minute_start = time.monotonic()
+        self._day_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         self._minute_requests = 0
         self._day_requests = 0
         self._minute_tokens = 0
@@ -137,9 +168,20 @@ class RateLimiter:
             self._minute_start = now
             self._minute_requests = 0
             self._minute_tokens = 0
-        if now - self._day_start >= 86400:
-            self._day_start = now
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if today != self._day_key:
+            self._day_key = today
             self._day_requests = 0
+
+    def snapshot(self) -> dict:
+        """Current counters — for logging and diagnostics."""
+        with self._lock:
+            return {
+                "minute_requests": self._minute_requests,
+                "minute_tokens": self._minute_tokens,
+                "day_requests": self._day_requests,
+                "day_key": self._day_key,
+            }
 
     def consume(
         self,
@@ -148,35 +190,87 @@ class RateLimiter:
         rpd_limit: int,
         tokens: int,
         stop_event: threading.Event | None = None,
+        max_wait_seconds: float | None = None,
     ) -> None:
         if tpm_limit <= 0 and rpm_limit <= 0 and rpd_limit <= 0:
             return
+
+        # A single prompt larger than the whole per-minute token budget can never
+        # fit: `_minute_tokens + tokens > tpm_limit` stays true even after a
+        # reset, so waiting would loop forever. Drop the TPM check for this call
+        # and let the provider answer — a real error beats an infinite wait.
+        if tpm_limit > 0 and tokens > tpm_limit:
+            logger.error(
+                "Prompt stimato in %d token: supera da solo il limite TPM (%d). "
+                "Controllo TPM ignorato per questa chiamata, altrimenti attenderebbe "
+                "all'infinito. Riduci il prompt o alza llm_tpm.",
+                tokens, tpm_limit,
+            )
+            tpm_limit = 0
+
+        if max_wait_seconds is None:
+            max_wait_seconds = _MAX_RATE_WAIT_SEC
+
+        started = time.monotonic()
+        waiting_since: float | None = None
+        last_log = 0.0
 
         while True:
             if stop_event and stop_event.is_set():
                 raise StopIteration("cancelled during rate limit wait")
 
             wait_seconds = 0.0
+            reason = ""
             now = time.monotonic()
             with self._lock:
                 self._reset_if_needed(now)
 
                 if tpm_limit > 0 and self._minute_tokens + tokens > tpm_limit:
                     wait_seconds = max(wait_seconds, (self._minute_start + 60) - now)
+                    reason = f"TPM {self._minute_tokens}+{tokens}/{tpm_limit}"
                 if rpm_limit > 0 and self._minute_requests + 1 > rpm_limit:
                     wait_seconds = max(wait_seconds, (self._minute_start + 60) - now)
+                    reason = f"RPM {self._minute_requests}/{rpm_limit}"
                 if rpd_limit > 0 and self._day_requests + 1 > rpd_limit:
-                    wait_seconds = max(wait_seconds, (self._day_start + 86400) - now)
+                    wait_seconds = max(wait_seconds, _seconds_to_utc_midnight())
+                    reason = f"RPD {self._day_requests}/{rpd_limit} (reset a mezzanotte UTC)"
 
                 if wait_seconds <= 0:
                     self._minute_requests += 1
                     self._day_requests += 1
                     self._minute_tokens += tokens
+                    if waiting_since is not None:
+                        logger.info(
+                            "Rate limit sbloccato dopo %.1fs di attesa.",
+                            now - waiting_since,
+                        )
                     return
 
-            # Sleep in short slices (rather than the full wait, which can be
-            # up to a day for an RPD limit) so a stop_event or a limit reset
-            # is noticed promptly instead of only after the whole wait elapses.
+            elapsed = now - started
+            if elapsed + wait_seconds > max_wait_seconds:
+                raise RateLimitTimeout(
+                    f"Attesa del rate limiter troppo lunga: {reason} richiederebbe "
+                    f"~{wait_seconds:.0f}s (limite {max_wait_seconds:.0f}s, "
+                    f"gia attesi {elapsed:.0f}s). Alza i limiti in Impostazioni, "
+                    f"cambia provider, oppure aumenta LLM_MAX_WAIT_SEC nel .env."
+                )
+
+            if waiting_since is None:
+                waiting_since = now
+                logger.warning(
+                    "In attesa del rate limiter: %s — stimati %.0fs (max %.0fs).",
+                    reason, wait_seconds, max_wait_seconds,
+                )
+                last_log = now
+            elif now - last_log >= 15:
+                logger.info(
+                    "Ancora in attesa del rate limiter: %s — %.0fs trascorsi.",
+                    reason, now - waiting_since,
+                )
+                last_log = now
+
+            # Sleep in short slices so a stop_event or a limit reset is noticed
+            # promptly instead of only after the whole wait elapses.
             time.sleep(min(wait_seconds, 0.5))
 
     def add_output_tokens(self, tokens: int) -> None:
@@ -189,6 +283,11 @@ class RateLimiter:
 
 
 _rate_limiter = RateLimiter()
+
+
+def rate_limiter_snapshot() -> dict:
+    """Current shared-budget counters (diagnostics/logging)."""
+    return _rate_limiter.snapshot()
 
 
 def _estimate_tokens(text: str) -> int:

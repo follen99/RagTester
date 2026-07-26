@@ -11,7 +11,12 @@ import re
 import time
 
 from ..database import get_db
-from .llm_client import get_llm_client, generate_with_limits
+from .llm_client import (
+    get_llm_client,
+    generate_with_limits,
+    rate_limiter_snapshot,
+    RateLimitTimeout,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -230,6 +235,11 @@ def _evaluate_single(item: dict, settings: dict[str, str], stop_event=None) -> d
         except StopIteration:
             # OllamaClient raises StopIteration on cancel — propagate as cancellation
             return None
+        except RateLimitTimeout:
+            # Non ritentabile: il budget è saturo, riprovare sbatterebbe contro lo
+            # stesso muro moltiplicando l'attesa (3 tentativi × 3 item × max_wait).
+            # Propaga subito, così il job fallisce con un messaggio azionabile.
+            raise
         except Exception as exc:
             last_error = exc
             logger.warning("Evaluation attempt %d failed: %s", attempt, exc)
@@ -282,6 +292,13 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None, 
     )
 
     logger.info("Evaluating run %d: %d items with %s/%s", run_id, len(pending), provider, evaluator_model)
+    # Stato del budget in apertura: se il job poi si ferma, il terminale mostra
+    # subito quanto margine c'era invece di lasciare l'utente al buio.
+    logger.info(
+        "Rate limiter: %s | limiti tpm=%s rpm=%s rpd=%s",
+        rate_limiter_snapshot(),
+        settings.get("llm_tpm", "0"), settings.get("llm_rpm", "0"), settings.get("llm_rpd", "0"),
+    )
 
     total = len(pending)
 

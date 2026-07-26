@@ -13,7 +13,7 @@ Ogni fix = un commit isolato, verificato prima di passare al successivo.
 | 2 | `G1` | `total` del job scritto alla creazione → basta il sintomo "0/?" | ✅ **fatto** |
 | 3 | `G2` | I 3 percorsi di reset devono segnalare lo `stop_event` (niente thread zombie) | ✅ **fatto** |
 | 4 | `G4` | Leak di thread in `OllamaClient._watch_stop` (`Event.wait()` senza timeout) | ✅ **fatto** |
-| 5 | `G3` | `RateLimiter`: logging dell'attesa, cap sul tempo massimo, telemetria | ⬜ da fare |
+| 5 | `G3` | `RateLimiter`: logging dell'attesa, cap sul tempo massimo, telemetria | ✅ **fatto** |
 
 ### Blocchi successivi (non ancora iniziati)
 - **Blocco 1 — Correttezza dati**: `A1` stato reale run · `A2` retry+circuit breaker runner ·
@@ -96,6 +96,28 @@ Verificato: **30 chiamate → 0 thread residui** (prima: +30). Cancellazione pre
 > chiamata LLM in corso, contrariamente a quanto affermano i commenti nel codice: si può
 > attendere fino a 120s. È un difetto **preesistente**, non introdotto qui. `runner.py` ha già
 > il pattern corretto (`_race_or_stop` + `task.cancel()`); va portato in `OllamaClient`.
+
+#### Fix 5 — `G3` (commit dedicato)
+Era l'**unico percorso dell'intero flusso Evaluate capace di bloccare in silenzio per ore**, ed
+è la causa più probabile del blocco osservato. Quattro correzioni in `RateLimiter`:
+
+1. **Attesa limitata** — nuova `RateLimitTimeout` + `LLM_MAX_WAIT_SEC` (env, default 300s):
+   se l'attesa necessaria supera il tetto, la chiamata fallisce con un messaggio che dice
+   *cosa* è saturo e *cosa fare*, invece di appendersi.
+2. **Finestra giornaliera ancorata alla mezzanotte UTC**, non a `time.monotonic()` dell'avvio
+   processo: l'attesa RPD ora corrisponde al reset reale della quota (3.3h) e non a 24h
+   contate da un istante arbitrario.
+3. **Loop infinito su prompt sovradimensionato**: se un singolo prompt supera da solo il budget
+   TPM, `_minute_tokens + tokens > tpm_limit` resta vero anche dopo il reset → attesa eterna.
+   Ora viene rilevato, loggato come ERROR e il controllo TPM viene saltato per quella chiamata.
+4. **Logging completo**: warning all'ingresso in attesa (con causa e stima), progress ogni 15s,
+   info allo sblocco. `evaluate_run` logga anche lo stato del budget in apertura.
+
+`RateLimitTimeout` è **non ritentabile** in `_evaluate_single`: riprovare 3 volte × 3 item
+avrebbe moltiplicato l'attesa fino a 45 minuti prima di arrendersi.
+
+Verificato su 5 scenari unitari + end-to-end con budget saturo:
+il job passa a `error` in **0.28s** con `total=73` e messaggio azionabile.
 
 ---
 
