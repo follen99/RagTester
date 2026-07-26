@@ -249,16 +249,26 @@ class OllamaClient:
         }
 
         client = httpx.Client(timeout=httpx.Timeout(timeout, connect=10.0))
+        call_finished = threading.Event()
         _stop_watcher: threading.Thread | None = None
 
         def _watch_stop():
-            """Background thread: closes the httpx client when stop_event fires."""
-            if stop_event:
-                stop_event.wait()
-                try:
-                    client.close()
-                except Exception:
-                    pass
+            """
+            Closes the httpx client if stop_event fires while the call is in flight.
+
+            Waits on BOTH stop_event and call_finished: on a call that completes
+            normally stop_event never fires, so waiting on it alone left this
+            thread parked on Event.wait() forever — one leaked thread (and one
+            retained httpx client) per LLM call, for the whole process lifetime.
+            See doc/patch.md section G4.
+            """
+            while not call_finished.is_set():
+                if stop_event.wait(timeout=0.1):
+                    try:
+                        client.close()
+                    except Exception:
+                        pass
+                    return
 
         try:
             if stop_event:
@@ -298,11 +308,15 @@ class OllamaClient:
                 raise StopIteration(f"cancelled (underlying: {exc})")
             raise
         finally:
+            # Release the watcher FIRST, then close: the watcher wakes within
+            # 100ms and joins, so no thread survives this call.
+            call_finished.set()
             try:
                 client.close()
             except Exception:
                 pass
-            # _stop_watcher is daemon — no need to join; it exits with the process.
+            if _stop_watcher is not None:
+                _stop_watcher.join(timeout=1.0)
 
     def list_models(self) -> list[str]:
         try:

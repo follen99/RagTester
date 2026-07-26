@@ -12,7 +12,7 @@ Ogni fix = un commit isolato, verificato prima di passare al successivo.
 | 1 | `H1` | `_seed_settings_from_env`: la scelta dei Settings da UI non deve essere sovrascritta da `.env` a ogni riavvio | ✅ **fatto** |
 | 2 | `G1` | `total` del job scritto alla creazione → basta il sintomo "0/?" | ✅ **fatto** |
 | 3 | `G2` | I 3 percorsi di reset devono segnalare lo `stop_event` (niente thread zombie) | ✅ **fatto** |
-| 4 | `G4` | Leak di thread in `OllamaClient._watch_stop` (`Event.wait()` senza timeout) | ⬜ da fare |
+| 4 | `G4` | Leak di thread in `OllamaClient._watch_stop` (`Event.wait()` senza timeout) | ✅ **fatto** |
 | 5 | `G3` | `RateLimiter`: logging dell'attesa, cap sul tempo massimo, telemetria | ⬜ da fare |
 
 ### Blocchi successivi (non ancora iniziati)
@@ -21,6 +21,8 @@ Ogni fix = un commit isolato, verificato prima di passare al successivo.
 - **Blocco 2 — Affidabilità job**: `B1` · `B2` · `B3` · `B4` · `B5`
 - **Blocco 3 — Tracciabilità**: `C1` · `C2` · `C3` · `C4` · `C5`
 - **Blocco 4 — UI e performance**: `E1`–`E5` · `F` indici · `G5` · `H2`
+- **Nuovo da audit in corso**: `G7` lo Stop non interrompe la chiamata LLM in volo
+  (portare il pattern `_race_or_stop` del runner dentro `OllamaClient`) — va con `E5`
 
 ### Note operative
 - **2026-07-26** — Backup del DB pre-fix salvato in scratchpad di sessione (`rag_tester.db.bak`).
@@ -76,6 +78,24 @@ Verificato: con un worker attivo, `POST /jobs/reset` lo ferma in **0.09s**; la r
 > Effetto collaterale positivo: il reset ha ripulito anche il job orfano `eva_c95015f2b578`
 > (run 51) segnalato nelle note operative. Resta `eva_aae4cd5f7081` (run 38), che verrà
 > ripulito dal proprio reset o da `B3` quando la stale-detection coprirà anche `pending`.
+
+#### Fix 4 — `G4` (commit dedicato)
+`OllamaClient._watch_stop` attendeva su `stop_event.wait()` **senza timeout**: in una chiamata
+andata a buon fine lo stop non scatta mai, quindi il thread restava parcheggiato per sempre —
+un thread perso (più un client httpx trattenuto) per ogni chiamata LLM. Riscontro: 220 thread
+nel processo, 214 in `futex_do_wait`.
+
+Ora il watcher attende su **entrambi** gli eventi (`stop_event` con timeout 100ms in un ciclo su
+`call_finished`), e il `finally` rilascia il watcher e fa `join(timeout=1.0)`.
+
+Verificato: **30 chiamate → 0 thread residui** (prima: +30). Cancellazione pre-chiamata intatta.
+
+> ⚠️ **Scoperta collaterale — nuovo item `G7` in `patch.md`**: confrontando pre/post fix con un
+> server lento ho misurato che `client.close()` **non interrompe** una richiesta HTTP già in
+> volo (30.13s pre-fix vs 30.20s post-fix: identico). Lo Stop quindi non abortisce davvero una
+> chiamata LLM in corso, contrariamente a quanto affermano i commenti nel codice: si può
+> attendere fino a 120s. È un difetto **preesistente**, non introdotto qui. `runner.py` ha già
+> il pattern corretto (`_race_or_stop` + `task.cancel()`); va portato in `OllamaClient`.
 
 ---
 

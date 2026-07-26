@@ -400,6 +400,36 @@ Manca completamente una telemetria di attesa: nessun log su "in attesa del rate 
 nessun campo `waiting_reason` in `async_jobs`, nessun heartbeat che distingua
 "bloccato" da "lento".
 
+### G7. Lo Stop non interrompe davvero una chiamata LLM in volo *(emerso durante il fix G4)*
+`llm_client.py:252-265`, `runs.py:269`, `runs.py:361`
+
+`OllamaClient._watch_stop` chiama `client.close()` quando scatta lo `stop_event`, e i commenti
+nel codice affermano che questo *"closes the httpx client immediately"* e *"unblock any
+in-flight HTTP call"*. **Non è vero.** `httpx.Client.close()` chiude il connection pool ma **non
+sblocca una lettura già in corso su un altro thread**: il worker resta fermo finché il server non
+risponde o finché non scade il timeout httpx (120s).
+
+Misurato con un server lento (risposta a 30s) e Stop premuto dopo 1s:
+
+| Versione | Esito |
+|---|---|
+| Codice originale | `StopIteration` dopo **30.13s** |
+| Con il fix G4 | `StopIteration` dopo **30.20s** |
+
+Il comportamento è quindi **preesistente al fix G4** (che è neutro sulla cancellazione), ma è un
+difetto reale: il messaggio UI *"Stop inviato — attendi completamento operazione corrente…"*
+può significare fino a 120 secondi di attesa, e `cancelJob` intanto ha già spento il poller
+(**E5**), lasciando la UI cieca.
+
+Da notare che `runner.py` **ha già il pattern corretto**: `_race_or_stop` (`runner.py:136-164`)
+usa un task asyncio e `task.cancel()`, che interrompe davvero la lettura del socket. È il client
+LLM, basato su thread, a non avere un equivalente.
+
+**Fix proposto** (non incluso nel Blocco 0): allineare `OllamaClient` al pattern del runner —
+client asincrono + cancellazione del task, oppure richiesta in streaming con controllo dello
+`stop_event` tra i chunk. Per `GeminiClient` il limite è nell'SDK e resta non risolvibile
+lato nostro: lì l'unica leva è il deadline già presente.
+
 ### G6. Interazione tossica con la stale-detection (B2)
 Il job delle 19:36 è stato ucciso da `_mark_stale_jobs` dopo 15 minuti senza tick. Ma se il
 worker è in attesa sul rate limiter (G3), **15 minuti di attesa sono uno scenario previsto**,
