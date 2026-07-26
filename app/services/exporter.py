@@ -11,6 +11,7 @@ import platform
 import subprocess
 import re
 import csv
+import statistics
 from io import StringIO
 from datetime import datetime, timezone
 from ..database import get_db
@@ -192,12 +193,13 @@ def export_run_metrics(run_id: int, include_per_query: bool = True) -> dict:
             FROM run_results WHERE run_id = ?
         """, (run_id,)).fetchone())
 
+        # Il sentinella -1 (valutazione fallita) è escluso dalle medie via CASE WHEN.
         eval_agg = dict(conn.execute("""
             SELECT
-                AVG(answer_correctness) as avg_answer_correctness,
-                AVG(context_relevance) as avg_context_relevance,
-                AVG(faithfulness) as avg_faithfulness,
-                AVG(answer_relevance) as avg_answer_relevance,
+                AVG(CASE WHEN answer_correctness >= 0 THEN answer_correctness END) as avg_answer_correctness,
+                AVG(CASE WHEN context_relevance  >= 0 THEN context_relevance  END) as avg_context_relevance,
+                AVG(CASE WHEN faithfulness       >= 0 THEN faithfulness       END) as avg_faithfulness,
+                AVG(CASE WHEN answer_relevance   >= 0 THEN answer_relevance   END) as avg_answer_relevance,
                 COUNT(e.id) as eval_count
             FROM evaluations e
             JOIN run_results rr ON rr.id = e.result_id
@@ -247,10 +249,10 @@ def export_run_metrics(run_id: int, include_per_query: bool = True) -> dict:
                     "latency_sec": r["latency_sec"],
                     "output_token_count": r["output_token_count"],
                     "status": r["status"],
-                    "answer_correctness": r["answer_correctness"],
-                    "context_relevance": r["context_relevance"],
-                    "faithfulness": r["faithfulness"],
-                    "answer_relevance": r["answer_relevance"],
+                    "answer_correctness": _clean_score(r["answer_correctness"]),
+                    "context_relevance": _clean_score(r["context_relevance"]),
+                    "faithfulness": _clean_score(r["faithfulness"]),
+                    "answer_relevance": _clean_score(r["answer_relevance"]),
                 }
                 for r in rows
             ]
@@ -314,12 +316,13 @@ def export_aggregate_metrics_csv(run_ids: list[int]) -> str:
             """, (run_id,)).fetchone())
 
             # Evaluation averages
+            # Il sentinella -1 (valutazione fallita) è escluso dalle medie via CASE WHEN.
             ev_agg = dict(conn.execute("""
                 SELECT
-                    AVG(e.answer_correctness) as avg_correctness,
-                    AVG(e.context_relevance) as avg_context_rel,
-                    AVG(e.faithfulness) as avg_faithfulness,
-                    AVG(e.answer_relevance) as avg_answer_rel
+                    AVG(CASE WHEN e.answer_correctness >= 0 THEN e.answer_correctness END) as avg_correctness,
+                    AVG(CASE WHEN e.context_relevance  >= 0 THEN e.context_relevance  END) as avg_context_rel,
+                    AVG(CASE WHEN e.faithfulness       >= 0 THEN e.faithfulness       END) as avg_faithfulness,
+                    AVG(CASE WHEN e.answer_relevance   >= 0 THEN e.answer_relevance   END) as avg_answer_rel
                 FROM evaluations e
                 JOIN run_results rr ON rr.id = e.result_id
                 WHERE rr.run_id = ?
@@ -452,20 +455,26 @@ def export_per_question_csv(run_ids: list[int]) -> str:
                             avg_ret_score = round(sum(scores) / len(scores), 2)
                     except:
                         pass
+                # Il sentinella -1 (valutazione fallita) diventa None: cella vuota nel CSV
+                # ed escluso dal calcolo della quality.
+                correctness = _clean_score(row["answer_correctness"])
+                context_rel = _clean_score(row["context_relevance"])
+                faithfulness = _clean_score(row["faithfulness"])
+                answer_rel = _clean_score(row["answer_relevance"])
                 cache[q] = {
                     "latency": row["latency_sec"],
                     "output_tokens": row["output_token_count"],
                     "n_retrieved": row["n_retrieved"],
                     "retrieval_score": avg_ret_score,
-                    "correctness": row["answer_correctness"],
-                    "context_rel": row["context_relevance"],
-                    "faithfulness": row["faithfulness"],
-                    "answer_rel": row["answer_relevance"],
+                    "correctness": correctness,
+                    "context_rel": context_rel,
+                    "faithfulness": faithfulness,
+                    "answer_rel": answer_rel,
                     "tokens_per_sec": tps,
                 }
                 # quality = average of the four eval metrics
-                ev_vals = [v for v in [row["answer_correctness"], row["context_relevance"],
-                                       row["faithfulness"], row["answer_relevance"]] if v is not None]
+                ev_vals = [v for v in [correctness, context_rel, faithfulness, answer_rel]
+                           if v is not None]
                 cache[q]["quality"] = round(sum(ev_vals) / len(ev_vals), 2) if ev_vals else None
             run_results_cache[run_id] = cache
 
@@ -511,3 +520,257 @@ def export_per_question_csv(run_ids: list[int]) -> str:
             writer.writerow(row)
 
         return output.getvalue()
+
+
+# ─────────────────────────────────────────────────
+# AI digest (Markdown) — metriche pre-aggregate, zero testo di domande/risposte.
+# Pensato per essere incollato in una chat: ogni riga è già una conclusione.
+# ─────────────────────────────────────────────────
+
+def _clean_score(v):
+    """Il -1 è il sentinella 'valutazione fallita' (evaluator.py): va trattato come
+    valore mancante, non come punteggio su scala 0–100. Ritorna None se assente o < 0."""
+    if v is None or v < 0:
+        return None
+    return v
+
+
+def _fmt(v, decimals: int = 1) -> str:
+    """Formatta un numero per la tabella markdown, '—' se assente."""
+    if v is None:
+        return "—"
+    if decimals == 0:
+        return str(int(round(v)))
+    return f"{round(v, decimals):.{decimals}f}"
+
+
+def _row_quality(r: dict) -> float | None:
+    """Media delle 4 metriche di qualità presenti in una riga run_results+eval."""
+    vals = [r[k] for k in ("answer_correctness", "context_relevance",
+                           "faithfulness", "answer_relevance") if r[k] is not None]
+    return sum(vals) / len(vals) if vals else None
+
+
+def _load_run_digest_rows(conn, run_id: int) -> list[dict]:
+    """Righe grezze (una per domanda) di una run, con metriche di qualità e performance."""
+    rows = conn.execute("""
+        SELECT rr.category, rr.status, rr.latency_sec, rr.output_token_count,
+               rr.n_retrieved, rr.retrieval_scores,
+               e.answer_correctness, e.context_relevance,
+               e.faithfulness, e.answer_relevance
+        FROM run_results rr
+        LEFT JOIN evaluations e ON e.result_id = rr.id
+        WHERE rr.run_id = ?
+        ORDER BY rr.id
+    """, (run_id,)).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        # Normalizza il sentinella -1 a None così tutte le aggregazioni a valle
+        # (media/categoria/distribuzione) lo escludono come valore mancante.
+        for k in ("answer_correctness", "context_relevance", "faithfulness", "answer_relevance"):
+            d[k] = _clean_score(d[k])
+        out.append(d)
+    return out
+
+
+def _aggregate_run(rows: list[dict]) -> dict:
+    """Calcola le 10 metriche aggregate a partire dalle righe di una run."""
+    total = len(rows)
+    success = [r for r in rows if r["status"] == "success"]
+
+    def _avg(key):
+        vals = [r[key] for r in rows if r[key] is not None]
+        return sum(vals) / len(vals) if vals else None
+
+    correctness = _avg("answer_correctness")
+    context_rel = _avg("context_relevance")
+    faithfulness = _avg("faithfulness")
+    answer_rel = _avg("answer_relevance")
+    qual_vals = [v for v in (correctness, context_rel, faithfulness, answer_rel) if v is not None]
+    avg_quality = sum(qual_vals) / len(qual_vals) if qual_vals else None
+
+    # tokens/s complessivo = somma token / somma latenza (solo success)
+    sum_tokens = sum((r["output_token_count"] or 0) for r in success)
+    sum_latency = sum((r["latency_sec"] or 0) for r in success)
+    avg_tps = sum_tokens / sum_latency if sum_latency > 0 else None
+
+    # retrieval score = media di tutti gli score piatti
+    ret_vals = []
+    for r in rows:
+        if r["retrieval_scores"]:
+            try:
+                scores = json.loads(r["retrieval_scores"])
+                if isinstance(scores, list):
+                    ret_vals.extend(scores)
+            except Exception:
+                pass
+
+    return {
+        "total": total,
+        "success_rate": (len(success) / total * 100) if total else None,
+        "correctness": correctness,
+        "context_rel": context_rel,
+        "faithfulness": faithfulness,
+        "answer_rel": answer_rel,
+        "avg_quality": avg_quality,
+        "avg_latency": _avg("latency_sec"),
+        "avg_tps": avg_tps,
+        "avg_tokens": _avg("output_token_count"),
+        "avg_ret_score": (sum(ret_vals) / len(ret_vals)) if ret_vals else None,
+        "avg_n_retrieved": _avg("n_retrieved"),
+    }
+
+
+def export_ai_digest_md(run_ids: list[int]) -> str:
+    """
+    Digest Markdown, sole metriche numeriche (nessun testo di domande/risposte),
+    ottimizzato per valutazioni quantitative tramite AI. Tre livelli:
+      1. Tabella aggregata (una riga per run, 10 metriche).
+      2. Breakdown per categoria (qualità per categoria × run).
+      3. Distribuzione inter-domanda (media/mediana/std/min/max per metrica).
+    """
+    QUALITY_KEYS = [
+        ("answer_correctness", "Correctness"),
+        ("context_relevance", "Context Rel."),
+        ("faithfulness", "Faithfulness"),
+        ("answer_relevance", "Answer Rel."),
+    ]
+
+    with get_db() as conn:
+        runs = []
+        for rid in run_ids:
+            run_row = conn.execute("SELECT * FROM runs WHERE id = ?", (rid,)).fetchone()
+            if not run_row:
+                continue
+            run = dict(run_row)
+            rows = _load_run_digest_rows(conn, rid)
+            # Conta le valutazioni con almeno un punteggio sentinella -1 (escluse dai calcoli).
+            invalid = conn.execute("""
+                SELECT COUNT(*) FROM evaluations e
+                JOIN run_results rr ON rr.id = e.result_id
+                WHERE rr.run_id = ?
+                  AND (e.answer_correctness < 0 OR e.context_relevance < 0
+                       OR e.faithfulness < 0 OR e.answer_relevance < 0)
+            """, (rid,)).fetchone()[0]
+            runs.append({
+                "id": rid,
+                "label": run.get("name") or f"run {rid}",
+                "model": run.get("rag_model") or "—",
+                "embedding": run.get("embedding_model") or "—",
+                "top_k": run.get("top_k", 8),
+                "rows": rows,
+                "agg": _aggregate_run(rows),
+                "invalid_evals": invalid,
+            })
+
+    if not runs:
+        return "# Nessuna run valida trovata\n"
+
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    out: list[str] = []
+    out.append("# RAG-Tester — Digest per analisi AI")
+    out.append("")
+    total_invalid = sum(r["invalid_evals"] for r in runs)
+    out.append(f"_Generato: {now} · {len(runs)} run · metriche 0–100 (qualità), "
+               "solo aggregati numerici (nessun testo di domande/risposte)._")
+    out.append("")
+    if total_invalid:
+        out.append(f"> ⚠️ {total_invalid} valutazioni invalide (sentinella -1, giudice fallito) "
+                   "escluse da tutti i calcoli come valori mancanti. Dettaglio per run nella colonna "
+                   "«Eval invalide».")
+        out.append("")
+    out.append("Legenda run:")
+    out.append("")
+    out.append("| # | Run | Modello | Embedding | top_k | # domande | Eval invalide |")
+    out.append("|---|-----|---------|-----------|-------|-----------|---------------|")
+    for i, r in enumerate(runs, 1):
+        out.append(f"| R{i} | {r['label']} | {r['model']} | {r['embedding']} "
+                   f"| {r['top_k']} | {r['agg']['total']} | {r['invalid_evals']} |")
+    out.append("")
+
+    # ── Livello 1: aggregato ──────────────────────────────────
+    out.append("## 1. Metriche aggregate (una riga per run)")
+    out.append("")
+    out.append("| Run | Correctness | Context Rel. | Faithfulness | Answer Rel. | "
+               "Avg Quality | Success % | Avg Latency (s) ↓ | Avg Tok/s ↑ | "
+               "Avg Tokens | Avg Ret.Score | Avg N Retrieved |")
+    out.append("|-----|------------|-------------|-------------|------------|"
+               "------------|-----------|-------------------|-------------|"
+               "-----------|---------------|-----------------|")
+    for i, r in enumerate(runs, 1):
+        a = r["agg"]
+        out.append(
+            f"| R{i} | {_fmt(a['correctness'])} | {_fmt(a['context_rel'])} "
+            f"| {_fmt(a['faithfulness'])} | {_fmt(a['answer_rel'])} "
+            f"| {_fmt(a['avg_quality'])} | {_fmt(a['success_rate'])} "
+            f"| {_fmt(a['avg_latency'], 2)} | {_fmt(a['avg_tps'], 1)} "
+            f"| {_fmt(a['avg_tokens'], 0)} | {_fmt(a['avg_ret_score'], 3)} "
+            f"| {_fmt(a['avg_n_retrieved'], 1)} |"
+        )
+    out.append("")
+
+    # ── Livello 2: per categoria ──────────────────────────────
+    # Categorie ordinate: quelle presenti, in ordine di prima apparizione.
+    categories: list[str] = []
+    for r in runs:
+        for row in r["rows"]:
+            cat = row["category"] or "uncategorized"
+            if cat not in categories:
+                categories.append(cat)
+
+    out.append("## 2. Qualità per categoria (media delle metriche di qualità)")
+    out.append("")
+    for cat in categories:
+        out.append(f"### Categoria: `{cat}`")
+        out.append("")
+        out.append("| Run | Correctness | Context Rel. | Faithfulness | Answer Rel. "
+                   "| Avg Quality | # domande |")
+        out.append("|-----|------------|-------------|-------------|------------"
+                   "|------------|-----------|")
+        for i, r in enumerate(runs, 1):
+            cat_rows = [row for row in r["rows"] if (row["category"] or "uncategorized") == cat]
+            n = len(cat_rows)
+            if n == 0:
+                out.append(f"| R{i} | — | — | — | — | — | 0 |")
+                continue
+
+            def _cavg(key):
+                vals = [row[key] for row in cat_rows if row[key] is not None]
+                return sum(vals) / len(vals) if vals else None
+
+            c = _cavg("answer_correctness")
+            cr = _cavg("context_relevance")
+            f = _cavg("faithfulness")
+            ar = _cavg("answer_relevance")
+            qv = [v for v in (c, cr, f, ar) if v is not None]
+            q = sum(qv) / len(qv) if qv else None
+            out.append(f"| R{i} | {_fmt(c)} | {_fmt(cr)} | {_fmt(f)} | {_fmt(ar)} "
+                       f"| {_fmt(q)} | {n} |")
+        out.append("")
+
+    # ── Livello 3: distribuzione inter-domanda ────────────────
+    out.append("## 3. Distribuzione inter-domanda (per metrica di qualità)")
+    out.append("")
+    out.append("_Statistiche calcolate sulle singole domande valutate di ogni run — "
+               "utili per giudicare robustezza/varianza oltre alla sola media "
+               "(unica varianza disponibile: single-run per configurazione)._")
+    out.append("")
+    for i, r in enumerate(runs, 1):
+        out.append(f"### R{i} — {r['label']} ({r['model']})")
+        out.append("")
+        out.append("| Metrica | Media | Mediana | Std | Min | Max | N |")
+        out.append("|---------|-------|---------|-----|-----|-----|---|")
+        for key, label in QUALITY_KEYS:
+            vals = [row[key] for row in r["rows"] if row[key] is not None]
+            if not vals:
+                out.append(f"| {label} | — | — | — | — | — | 0 |")
+                continue
+            mean = statistics.mean(vals)
+            median = statistics.median(vals)
+            std = statistics.pstdev(vals) if len(vals) > 1 else 0.0
+            out.append(f"| {label} | {_fmt(mean)} | {_fmt(median)} | {_fmt(std)} "
+                       f"| {_fmt(min(vals))} | {_fmt(max(vals))} | {len(vals)} |")
+        out.append("")
+
+    return "\n".join(out)

@@ -7,22 +7,18 @@ async function renderCompareTab(pid) {
       <div class="compare-sidebar">
         <h3>Seleziona Run da Confrontare</h3>
         <p class="compare-hint">Solo run con valutazione completata. Min. 2.</p>
+        <button class="btn btn-secondary btn-sm" id="compare-selectall-btn"
+                onclick="toggleSelectAllRuns()" style="display:none">
+          Seleziona tutte
+        </button>
         <div id="compare-run-list" class="compare-run-list">
           <div class="spinner"></div>
         </div>
+        <h4 class="compare-group-title">Report visuale</h4>
         <button class="btn btn-primary" id="compare-generate-btn"
                 onclick="generateCompareReport(${pid})" disabled>
           Genera Report
         </button>
-        <button class="btn btn-secondary" id="compare-export-btn"
-                onclick="exportCompareData(${pid})">
-          Export Data
-        </button>
-
-        <button class="btn btn-secondary" onclick="exportCompareMetrics(${pid})">
-          Export Metrics (JSON/CSV)
-        </button>
-
         <button class="btn btn-secondary" id="compare-pdf-btn"
                 onclick="downloadComparePdf()" disabled>
           Scarica PDF
@@ -31,6 +27,23 @@ async function renderCompareTab(pid) {
                 onclick="downloadCompareHtml()" disabled>
           Scarica HTML
         </button>
+
+        <h4 class="compare-group-title">Export dati</h4>
+        <button class="btn btn-secondary" onclick="exportAiDigest(${pid})">
+          Digest AI (.md)
+        </button>
+        <p class="compare-hint">Metriche pre-aggregate per analisi quantitativa con AI.</p>
+
+        <button class="btn btn-secondary" onclick="exportAggregateCsv(${pid})">
+          Metriche (.csv)
+        </button>
+        <p class="compare-hint">Una riga per run, 10 metriche. Per foglio di calcolo / pandas.</p>
+
+        <button class="btn btn-secondary" id="compare-export-btn"
+                onclick="exportCompareData(${pid})">
+          Dati grezzi (.json)
+        </button>
+        <p class="compare-hint">Dump completo (risposte + contesti). Per script esterni.</p>
       </div>
       <div class="compare-report-area" id="compare-report-area">
         <div class="compare-placeholder">
@@ -46,11 +59,15 @@ async function refreshComparableRuns(pid) {
   const res = await fetch(`/api/projects/${pid}/compare/runs`);
   const runs = await res.json();
   const list = document.getElementById('compare-run-list');
+  const selectAllBtn = document.getElementById('compare-selectall-btn');
 
   if (!runs.length) {
     list.innerHTML = '<p class="empty-state">Nessuna run con valutazione completata.</p>';
+    if (selectAllBtn) selectAllBtn.style.display = 'none';
     return;
   }
+
+  if (selectAllBtn) selectAllBtn.style.display = '';
 
   list.innerHTML = runs.map(r => `
     <label class="compare-run-item">
@@ -66,10 +83,25 @@ async function refreshComparableRuns(pid) {
 }
 
 function updateCompareButton() {
+  const boxes = document.querySelectorAll('.compare-run-checkbox');
   const checked = document.querySelectorAll('.compare-run-checkbox:checked').length;
   const btn = document.getElementById('compare-generate-btn');
   btn.disabled = checked < 2;
   btn.textContent = checked >= 2 ? `Genera Report (${checked} run)` : 'Genera Report';
+
+  const selectAllBtn = document.getElementById('compare-selectall-btn');
+  if (selectAllBtn) {
+    const allSelected = boxes.length > 0 && checked === boxes.length;
+    selectAllBtn.textContent = allSelected ? 'Deseleziona tutte' : 'Seleziona tutte';
+  }
+}
+
+function toggleSelectAllRuns() {
+  const boxes = document.querySelectorAll('.compare-run-checkbox');
+  const allSelected = boxes.length > 0 &&
+    document.querySelectorAll('.compare-run-checkbox:checked').length === boxes.length;
+  boxes.forEach(cb => { cb.checked = !allSelected; });
+  updateCompareButton();
 }
 
 async function generateCompareReport(pid) {
@@ -182,7 +214,8 @@ async function exportCompareData(pid) {
   }
 }
 
-async function exportCompareMetrics(pid) {
+// Scarica una risposta testuale (md/csv) da un endpoint POST compare.
+async function _downloadCompareFile(pid, path, filename, mime, okMsg) {
   const checkedBoxes = document.querySelectorAll('.compare-run-checkbox:checked');
   const run_ids = Array.from(checkedBoxes).map(cb => parseInt(cb.value));
   if (run_ids.length === 0) {
@@ -190,12 +223,10 @@ async function exportCompareMetrics(pid) {
     return;
   }
 
-  // Scegli formato: json o csv
-  const fmt = confirm("Vuoi esportare in CSV? (OK = CSV, Cancel = JSON)") ? 'csv' : 'json';
-  const res = await fetch(`/api/projects/${pid}/compare/export-metrics`, {
+  const res = await fetch(`/api/projects/${pid}/compare/${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ run_ids, format: fmt })
+    body: JSON.stringify({ run_ids })
   });
 
   if (!res.ok) {
@@ -203,16 +234,30 @@ async function exportCompareMetrics(pid) {
     return;
   }
 
-  const blob = await res.blob();
+  const blob = new Blob([await res.text()], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = fmt === 'csv' ? `compare_metrics_${Date.now()}.csv` : `compare_metrics_${Date.now()}.json`;
+  a.download = filename;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
-  toast('Export completato', 'success');
+  toast(okMsg, 'success');
+}
+
+function exportAiDigest(pid) {
+  return _downloadCompareFile(
+    pid, 'export-ai-digest', `rag_ai_digest_${Date.now()}.md`,
+    'text/markdown', 'Digest AI esportato'
+  );
+}
+
+function exportAggregateCsv(pid) {
+  return _downloadCompareFile(
+    pid, 'export-aggregate-csv', `rag_aggregate_metrics_${Date.now()}.csv`,
+    'text/csv', 'Metriche CSV esportate'
+  );
 }
 
 function downloadComparePdf() {

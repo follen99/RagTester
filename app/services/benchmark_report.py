@@ -97,6 +97,12 @@ def enrich_run(run: dict) -> dict:
 
         ev = r.get("evaluation") or {}
         quality_keys = ["answer_correctness", "context_relevance", "faithfulness", "answer_relevance"]
+        # Il sentinella -1 (valutazione fallita) è un valore mancante, non un punteggio:
+        # lo azzeriamo a None in place così aggregati, dati per-domanda e ri-aggregazione
+        # lato JS lo escludono in modo coerente con gli altri export.
+        for k in quality_keys:
+            if ev.get(k) is not None and ev[k] < 0:
+                ev[k] = None
         vals = [ev.get(k) for k in quality_keys if ev.get(k) is not None]
         r["avg_quality"] = round(sum(vals) / len(vals), 2) if vals else None
 

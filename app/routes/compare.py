@@ -101,6 +101,42 @@ def export_metrics(pid):
         return jsonify(metrics)
 
 
+@bp.route('/export-ai-digest', methods=['POST'])
+def export_ai_digest(pid):
+    """
+    Body: { "run_ids": [1,2,3] }
+    Digest Markdown con sole metriche aggregate (nessun testo di domande/risposte),
+    pensato per valutazioni quantitative tramite AI.
+    """
+    data = request.get_json()
+    run_ids = data.get('run_ids', [])
+    if not run_ids:
+        return jsonify({'error': 'Seleziona almeno una run'}), 400
+
+    from app.services.exporter import export_ai_digest_md
+    md = export_ai_digest_md(run_ids)
+    return Response(md, mimetype='text/markdown',
+                    headers={'Content-Disposition': f'attachment; filename=rag_ai_digest_{pid}.md'})
+
+
+@bp.route('/export-aggregate-csv', methods=['POST'])
+def export_aggregate_csv(pid):
+    """
+    Body: { "run_ids": [1,2,3] }
+    CSV con una riga per run e le 10 metriche complete (incl. tok/s, avg quality,
+    ret.score, n retrieved). Comodo per foglio di calcolo / pandas.
+    """
+    data = request.get_json()
+    run_ids = data.get('run_ids', [])
+    if not run_ids:
+        return jsonify({'error': 'Seleziona almeno una run'}), 400
+
+    from app.services.exporter import export_aggregate_metrics_csv
+    csv_data = export_aggregate_metrics_csv(run_ids)
+    return Response(csv_data, mimetype='text/csv',
+                    headers={'Content-Disposition': f'attachment; filename=rag_aggregate_metrics_{pid}.csv'})
+
+
 @bp.route('/export-single-metrics/<int:run_id>', methods=['GET'])
 def export_single_run_metrics(pid, run_id):
     """Esporta metriche lean di una singola run (JSON)."""
