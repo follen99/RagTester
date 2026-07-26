@@ -319,7 +319,7 @@ def _evaluate_single(item: dict, settings: dict[str, str], stop_event=None) -> d
     return None
 
 
-def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None, stop_event=None) -> None:
+def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None, stop_event=None) -> dict:
     """
     Evaluate all un-evaluated successful results for a run.
     Inserts rows into `evaluations` table.
@@ -335,9 +335,17 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None, 
             (run_id,),
         ).fetchall()
 
+    # Consuntivo restituito al chiamante: senza questo `result_data` conteneva
+    # solo {"run_id": N} e non si sapeva quanti item fossero stati valutati,
+    # saltati o rivalutati (doc/patch.md C1).
+    stats = {
+        "total": len(pending), "evaluated": 0, "skipped": 0,
+        "failed_judgements": 0, "second_opinions": 0, "cancelled": False,
+    }
+
     if not pending:
         logger.info("No pending evaluations for run %d", run_id)
-        return
+        return stats
 
     provider = settings.get("llm_provider", "ollama")
     evaluator_model = (
@@ -362,14 +370,16 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None, 
     # non mostra nemmeno il pulsante Stop.
     if progress_callback and progress_callback(0, total, "") is False:
         logger.info("Evaluation for run %d cancelled before starting", run_id)
-        return
+        stats["cancelled"] = True
+        return stats
 
     consecutive_failures = 0
     for i, row in enumerate(pending):
         # Check stop before each item
         if stop_event and stop_event.is_set():
             logger.info("Evaluation for run %d cancelled before item %d", run_id, i)
-            return
+            stats["cancelled"] = True
+            return stats
 
         item = dict(row)
         judgement = _evaluate_single(item, settings, stop_event=stop_event)
@@ -378,7 +388,8 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None, 
         if judgement is None:
             if stop_event and stop_event.is_set():
                 logger.info("Evaluation for run %d cancelled during item %d", run_id, i)
-                return
+                stats["cancelled"] = True
+                return stats
 
             consecutive_failures += 1
             logger.warning(
@@ -395,6 +406,15 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None, 
                 )
                 logger.error(msg)
                 raise RuntimeError(msg)
+            # Il progresso avanza anche sui fallimenti: il `continue` stava
+            # PRIMA del callback, quindi un job che finiva con qualche item
+            # fallito restava a "8/10" pur essendo 'done', senza che da nessuna
+            # parte risultasse il perché (doc/patch.md C4).
+            stats["skipped"] += 1
+            if progress_callback and progress_callback(i + 1, total, row["query"]) is False:
+                logger.info("Evaluation for run %d cancelled by progress_callback", run_id)
+                stats["cancelled"] = True
+                return stats
             continue
 
         consecutive_failures = 0
@@ -409,7 +429,9 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None, 
                 "(escluso dalle medie, rivalutabile da «Rivaluta metriche sospette»).",
                 row["id"],
             )
+            stats["failed_judgements"] += 1
         elif _scores_suspicious(judgement.scores, ctx_has_text):
+            stats["second_opinions"] += 1
             logger.info(
                 "Punteggio uniforme per result_id=%d (%s): chiedo un secondo giudizio.",
                 row["id"], judgement.scores,
@@ -465,18 +487,27 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None, 
                     _PROMPT_HASH,
                 ),
             )
+        stats["evaluated"] += 1
 
         if progress_callback:
             should_continue = progress_callback(i + 1, total, row["query"])
             if should_continue is False:
                 logger.info("Evaluation for run %d cancelled by progress_callback", run_id)
-                return
+                stats["cancelled"] = True
+                return stats
 
         # Interruptible delay for cloud rate-limiting
         if provider == "google":
             for _ in range(10):  # 10 × 0.1s = 1s total, interruptible
                 if stop_event and stop_event.is_set():
-                    return
+                    stats["cancelled"] = True
+                    return stats
                 time.sleep(0.1)
 
-    logger.info("Evaluation complete for run %d", run_id)
+    logger.info(
+        "Valutazione run %d completata: %d valutati, %d saltati, "
+        "%d giudizi non interpretabili, %d secondi giudizi richiesti.",
+        run_id, stats["evaluated"], stats["skipped"],
+        stats["failed_judgements"], stats["second_opinions"],
+    )
+    return stats

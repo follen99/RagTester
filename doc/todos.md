@@ -72,8 +72,17 @@ Ogni fix = un commit isolato, verificato prima di passare al successivo.
 | 15 | `B2` | Stale-detection basata su heartbeat, non sui tick di progresso | ✅ **fatto** |
 | 16 | `B3` | Stale-detection copre anche i job `pending` orfani | ✅ **fatto** |
 
+### Blocco 3 — Tracciabilità ✅ completato
+
+| # | ID | Descrizione | Stato |
+|---|---|---|---|
+| 17 | `C2` | Risposta grezza del giudice + tentativi + temperatura + hash del prompt | ✅ **fatto** |
+| 18 | `C3` | Errore reale del RAG, non solo quello del fallback | ✅ **fatto** |
+| 19 | `C5` | Storico per-item (`attempt_count`, `last_error`, `answered_at`) | ✅ **fatto** |
+| 20 | `C1` | `async_jobs` registra cosa doveva fare e cosa ha fatto | ✅ **fatto** |
+| 21 | `C4` | Il progresso avanza anche sugli item falliti | ✅ **fatto** |
+
 ### Blocchi successivi (non ancora iniziati)
-- **Blocco 3 — Tracciabilità**: `C1` · `C2` · `C3` · `C4` · `C5`
 - **Blocco 4 — UI e performance**: `E1`–`E5` · `F` indici · `G5` · `H2`
 - **Nuovo da audit in corso**: `G7` lo Stop non interrompe la chiamata LLM in volo
   (portare il pattern `_race_or_stop` del runner dentro `OllamaClient`) — va con `E5`
@@ -212,6 +221,10 @@ aggiornare Cap. 1, Cap. 8, Cap. 9 e i file di contesto per zero guadagno metodol
 - **5 righe orfane** in `run_results` che puntano alla run 39 (cancellata). **Preesistenti**,
   presenti anche nel backup, innocue: ogni query per-run fa join su `runs` e le esclude.
   Non rimosse per non toccare dati senza necessità.
+- ⚠️ **Trappola da ricordare**: la CLI `sqlite3` **non attiva `PRAGMA foreign_keys`**, quindi un
+  `DELETE FROM runs` fatto da lì **non fa cascade** e lascia orfani in `run_results` /
+  `evaluations`. Usare sempre `get_db()` (che lo attiva) per cancellare dati. È così che sono
+  nate le 5 righe orfane della run 39, ed è successo di nuovo durante il Blocco 3 (poi ripulito).
 - ~~Job `eva_c95015f2b578` (run 51) orfano in `pending`~~ → ripulito dal fix `G2`.
   Resta `eva_aae4cd5f7081` (run 38), in attesa di `B3`.
 - **Integrità dati verificata** a fine Blocco 0: `runs`, `run_results`, `evaluations`,
@@ -534,6 +547,53 @@ primo tick restava `pending` **per sempre**, invisibile all'health-check e non r
 `cleanup_old_jobs`. Ora copre anche `pending`, e il guard di `B1` chiama la stale-detection
 prima di rifiutare, così un orfano non può bloccare la run.
 Verificato: con un orfano dal 23/07 la nuova richiesta passa (**202**) e l'orfano viene chiuso.
+
+#### Fix 17 — `C2`: ogni giudizio porta con sé la propria prova
+Quattro colonne su `evaluations` (migrazione additiva; righe esistenti a `NULL`, per loro
+l'informazione non è recuperabile): `raw_response`, `attempts`, `judge_temperature`,
+`prompt_hash`.
+
+`prompt_hash` merita una nota: il protocollo vieta di modificare `_EVAL_PROMPT` fra le run.
+Registrarne l'impronta rende il vincolo **verificabile** invece che solo dichiarato — due run
+con hash diversi non sono confrontabili, e ora si vede. Hash corrente: `f753d91c2da1`.
+
+Introdotto il dataclass `Judgement`, che tiene i punteggi separati dai metadati di processo:
+il confronto fra primo e secondo giudizio (`A3`) deve guardare **i punteggi**, non il testo
+grezzo o il numero di tentativi, che differiscono sempre. Quando i due giudizi concordano
+vengono conservate **entrambe** le risposte: la concordanza è la giustificazione del punteggio.
+
+#### Fix 18 — `C3` + `C5`: causa reale dell'errore e storico per-item
+**`C3`** — il tentativo OpenAI-compatible era in `except Exception: pass`, quindi l'errore
+memorizzato era **sempre** quello del fallback `/api/chat`. Ora il messaggio riporta entrambe le
+cause e `raw_response` contiene i due tentativi separati.
+
+> ⚠️ **Regressione intercettata durante la verifica** — vale la pena ricordarla: includendo
+> l'errore OpenAI nel messaggio, `_is_retryable_error` vedeva il `404` del path inesistente e
+> classificava tutto come «errore client permanente», **disattivando i retry proprio sui 502
+> transitori** che il fix `A2` deve intercettare. Sul RAG dell'utente — che espone solo
+> `/api/chat` e risponde 404 sul path OpenAI — `A2` sarebbe stato **completamente
+> neutralizzato**. Nuova `_decisive_error()`: la classificazione guarda l'errore del fallback
+> custom, che è quello che determina davvero l'esito.
+
+**`C5`** — tre colonne su `run_results`: `attempt_count`, `last_error`, `answered_at`.
+`last_error` viene registrato **anche quando l'item alla fine riesce**: è l'unica prova che
+quella risposta è costata dei retry, cioè che l'endpoint stava traballando.
+
+#### Fix 19 — `C1` + `C4`: consuntivo del job e progresso onesto
+**`C1`** — nuova colonna `async_jobs.params` (JSON) con **cosa il job doveva fare**: `mode`,
+endpoint e `top_k` per l'esecuzione; `mode`, modello giudice, provider, temperatura e
+`prompt_hash` per la valutazione. E `result_data` non contiene più solo `{"run_id": N}` ma il
+**consuntivo reale**: `total`, `evaluated`, `skipped`, `failed_judgements`, `second_opinions`,
+`cancelled`. Una run ripresa quattro volte con modalità diverse ora è ricostruibile.
+
+**`C4`** — il `continue` sui fallimenti stava **prima** del `progress_callback`, quindi un job
+che finiva con qualche item fallito restava a «8/10» pur essendo `done`, senza che da nessuna
+parte risultasse il perché. Ora il progresso avanza sempre, e gli item saltati finiscono nel
+consuntivo.
+
+Verificato end-to-end su 5 item (1 normale, 1 uniforme confermato, 1 illeggibile, 2 normali):
+progressione `(0,5,pending) → … → (5,5,done)` e
+`result_data = {total:5, evaluated:5, skipped:0, failed_judgements:1, second_opinions:1}`.
 
 **Decisione utente (2026-07-26)**: il cambio di regola di valutazione fra le due campagne
 **non va documentato nella tesi**, perché le run verranno rieseguite con le regole finali.

@@ -206,6 +206,7 @@ def create_job_if_none_active(
     project_id: int,
     run_id: int,
     total: int = 0,
+    params: Optional[dict] = None,
 ) -> Optional[str]:
     """
     Create a job only if no job of the same type is already active on this run.
@@ -225,16 +226,21 @@ def create_job_if_none_active(
     _mark_stale_jobs(run_id, job_type)  # non far bloccare la run da job morti
 
     job_key = generate_job_key(job_type[:3])
+    # `params` registra COSA il job è stato incaricato di fare (la mode scelta,
+    # il modello giudice, i limiti attivi). Senza, una run ripresa quattro volte
+    # con modalità diverse è indistinguibile da una eseguita in un colpo solo
+    # — vedi doc/patch.md C1.
+    params_json = json.dumps(params or {}, ensure_ascii=False)
     with get_db() as conn:
         cur = conn.execute(
-            """INSERT INTO async_jobs (job_key, job_type, project_id, run_id, status, total)
-               SELECT ?, ?, ?, ?, 'pending', ?
+            """INSERT INTO async_jobs (job_key, job_type, project_id, run_id, status, total, params)
+               SELECT ?, ?, ?, ?, 'pending', ?, ?
                 WHERE NOT EXISTS (
                       SELECT 1 FROM async_jobs
                        WHERE run_id = ? AND job_type = ?
                          AND status IN ('running', 'pending')
                 )""",
-            (job_key, job_type, project_id, run_id, max(0, int(total or 0)),
+            (job_key, job_type, project_id, run_id, max(0, int(total or 0)), params_json,
              run_id, job_type),
         )
         created = cur.rowcount > 0

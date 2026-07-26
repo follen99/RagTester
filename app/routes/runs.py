@@ -9,7 +9,7 @@ from flask import Blueprint, jsonify, request
 
 from ..database import get_db
 from ..services.runner import run_tests_for_run, reconcile_run_status
-from ..services.evaluator import evaluate_run
+from ..services.evaluator import evaluate_run, _PROMPT_HASH as _EVAL_PROMPT_HASH
 from ..services.exporter import export_run_json
 from ..services.job_manager import (
     create_job_if_none_active, update_job_progress, set_job_done, set_job_error,
@@ -233,11 +233,18 @@ def execute_run(project_id: int, run_id: int):
             (run_id,),
         ).fetchone()["c"]
 
+        run_cfg = conn.execute(
+            "SELECT endpoint, top_k FROM runs WHERE id = ?", (run_id,)
+        ).fetchone()
+        run_endpoint = run_cfg["endpoint"] if run_cfg else None
+        run_top_k = run_cfg["top_k"] if run_cfg else None
+
     # Guard atomico: crea il job solo se non ce n'è già uno attivo su questa run.
     # Sostituisce il controllo read-then-write, che ignorava lo stato 'pending' ed
     # era comunque soggetto a race fra due richieste simultanee (doc/patch.md B1).
     job_key = create_job_if_none_active(
-        'run_execution', project_id, run_id, total=expected_total
+        'run_execution', project_id, run_id, total=expected_total,
+        params={"mode": mode, "endpoint": run_endpoint, "top_k": run_top_k},
     )
     if job_key is None:
         return jsonify({"error": "Run already in progress"}), 409
@@ -347,7 +354,18 @@ def evaluate(project_id: int, run_id: int):
     # `eligible` è già il numero di item che evaluate_run processerà: passandolo
     # subito, la UI mostra "0/N" invece di "0/?" fin dal primo poll.
     # Guard atomico: vedi execute_run e doc/patch.md B1.
-    job_key = create_job_if_none_active('evaluation', project_id, run_id, total=eligible)
+    job_key = create_job_if_none_active(
+        'evaluation', project_id, run_id, total=eligible,
+        params={
+            "mode": mode,
+            "evaluator_model": settings.get("evaluator_model") or settings.get(
+                "google_model" if settings.get("llm_provider") == "google" else "ollama_model"
+            ),
+            "provider": settings.get("llm_provider"),
+            "eval_temperature": settings.get("eval_temperature"),
+            "prompt_hash": _EVAL_PROMPT_HASH,
+        },
+    )
     if job_key is None:
         return jsonify({"error": "Evaluation already in progress"}), 409
 
@@ -364,13 +382,16 @@ def evaluate(project_id: int, run_id: int):
     def _run():
         try:
             with job_heartbeat(job_key):
-                evaluate_run(
+                stats = evaluate_run(
                     run_id, settings, progress_callback=_progress, stop_event=stop_event
                 )
             if is_cancel_requested(job_key):
                 set_job_cancelled(job_key)
             else:
-                set_job_done(job_key, {"run_id": run_id})
+                # Consuntivo, non solo {"run_id": N}: dopo una ripresa deve
+                # restare scritto cosa il job ha effettivamente fatto
+                # (doc/patch.md C1).
+                set_job_done(job_key, {"run_id": run_id, **(stats or {})})
         except Exception as exc:
             set_job_error(job_key, str(exc))
         finally:

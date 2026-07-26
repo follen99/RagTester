@@ -68,6 +68,16 @@ def _run_post_init_migrations(conn: sqlite3.Connection) -> None:
     if "hardware_info" not in run_cols:
         conn.execute("ALTER TABLE runs ADD COLUMN hardware_info TEXT")
 
+    # Cosa il job è stato incaricato di fare (doc/patch.md C1): senza, una run
+    # ripresa più volte con modalità diverse è indistinguibile da una eseguita
+    # in un colpo solo.
+    job_cols = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(async_jobs)").fetchall()
+    }
+    if "params" not in job_cols:
+        conn.execute("ALTER TABLE async_jobs ADD COLUMN params TEXT")
+
     # Tracciabilità del giudizio (doc/patch.md C2): senza questi campi un
     # punteggio anomalo non è verificabile a posteriori. Le righe già esistenti
     # restano a NULL — è corretto, per loro l'informazione non è recuperabile.
@@ -238,6 +248,8 @@ CREATE TABLE IF NOT EXISTS async_jobs (
     result_data TEXT,                    -- JSON with results (added count, etc)
     error_msg   TEXT,
     cancel_requested INTEGER DEFAULT 0,
+    params      TEXT,                    -- JSON: cosa il job e' stato incaricato di fare
+                                         -- (mode, modello giudice, limiti attivi...)
     created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
