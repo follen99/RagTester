@@ -15,9 +15,17 @@ Ogni fix = un commit isolato, verificato prima di passare al successivo.
 | 4 | `G4` | Leak di thread in `OllamaClient._watch_stop` (`Event.wait()` senza timeout) | ✅ **fatto** |
 | 5 | `G3` | `RateLimiter`: logging dell'attesa, cap sul tempo massimo, telemetria | ✅ **fatto** |
 
+### Blocco 1 — Correttezza dei dati (in corso)
+
+| # | ID | Descrizione | Stato |
+|---|---|---|---|
+| 6 | `A4` | Sentinella `-1` escluso anche dalle medie di UI e `/summary` | ✅ **fatto** |
+| 7 | `D1` | `top_k` va davvero inviato al RAG | ⬜ da fare |
+| 8 | `A1` | Stato reale della run (no `completed` con errori/pending) | ⬜ da fare |
+| 9 | `A2` | Retry + circuit breaker nel runner | ⬜ da fare |
+| 10 | `A3` | Revisione di `_scores_suspicious` | ⬜ da fare |
+
 ### Blocchi successivi (non ancora iniziati)
-- **Blocco 1 — Correttezza dati**: `A1` stato reale run · `A2` retry+circuit breaker runner ·
-  `A3` revisione `_scores_suspicious` · `A4` `-1` nei 3 punti mancanti · `D1` invio di `top_k`
 - **Blocco 2 — Affidabilità job**: `B1` · `B2` · `B3` · `B4` · `B5`
 - **Blocco 3 — Tracciabilità**: `C1` · `C2` · `C3` · `C4` · `C5`
 - **Blocco 4 — UI e performance**: `E1`–`E5` · `F` indici · `G5` · `H2`
@@ -136,6 +144,35 @@ avrebbe moltiplicato l'attesa fino a 45 minuti prima di arrendersi.
 
 Verificato su 5 scenari unitari + end-to-end con budget saturo:
 il job passa a `error` in **0.28s** con `total=73` e messaggio azionabile.
+
+#### Fix 6 — `A4` (commit dedicato)
+Il fix `-1` del 2026-07-24 dichiarava il sentinella escluso "OVUNQUE", ma tre punti erano
+rimasti fuori — tutti e tre lato **visualizzazione**, per questo la UI mostrava numeri diversi
+dagli export: `list_runs`, `get_run_summary`, e il ricalcolo lato client
+(`_computeSummaryFromResults` + `_refreshRunListRowFromResults`).
+
+Scarti reali sanati (6 run interessate):
+
+| run | prima (sbagliata) | ora | scarto |
+|---|---|---|---|
+| 33 | 74.98 | 76.53 | +1.55 |
+| 34 | 67.73 | 69.13 | +1.40 |
+| 36 | 95.49 | 96.46 | +0.97 |
+| 44 | 71.59 | 72.32 | +0.73 |
+| 45 | 86.03 | 87.81 | +1.78 |
+| 48 | 74.72 | 77.29 | **+2.57** |
+
+Scelta semantica: **"Evaluated" continua a contare anche le valutazioni fallite** (sono state
+tentate, non sono pending), mentre le medie le escludono. Per non lasciare la differenza
+inspiegata, il riquadro metriche ora mostra un avviso *"N valutazioni non riuscite (−1):
+escluse dalle medie"* con rimando a «Rivaluta metriche sospette». Nuovo campo
+`invalid_eval_count` in `/summary`, coerente con la colonna «Eval invalide» del Digest AI.
+
+Verificato: UI, `/summary` ed export coincidono ora su **tutte e 4 le metriche** per tutte e 6
+le run (tolleranza pari all'arrotondamento a 3 decimali dell'export).
+
+> ⚠️ I numeri già pubblicati nel Cap. 8 **non cambiano**: le 6 run della prima campagna hanno
+> zero `-1`. Le run qui sopra sono successive.
 
 ---
 

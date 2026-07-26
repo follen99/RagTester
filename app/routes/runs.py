@@ -80,7 +80,11 @@ def list_runs(project_id: int):
                       SUM(CASE WHEN rr.status='error' THEN 1 ELSE 0 END) as error_count,
                       SUM(CASE WHEN rr.status='pending' THEN 1 ELSE 0 END) as pending_count,
                       COUNT(e.id) as evaluated_count,
-                      AVG(CASE WHEN rr.status='success' THEN e.answer_correctness END) as avg_correctness
+                      -- `>= 0` esclude il sentinella -1 (valutazione fallita): non è un
+                      -- punteggio 0-100 ma un dato mancante, e includerlo falsa la media.
+                      -- Stesso criterio degli export (exporter._clean_score).
+                      AVG(CASE WHEN rr.status='success' AND e.answer_correctness >= 0
+                               THEN e.answer_correctness END) as avg_correctness
                FROM runs r
                LEFT JOIN run_results rr ON rr.run_id = r.id
                LEFT JOIN evaluations e ON e.result_id = rr.id
@@ -845,13 +849,18 @@ def get_run_summary(project_id: int, run_id: int):
         ).fetchone()
         
         evals = conn.execute(
-            """SELECT 
+            """SELECT
                 COUNT(*) as evaluated_count,
-                AVG(answer_correctness) as avg_correctness,
-                AVG(context_relevance) as avg_relevance,
-                AVG(faithfulness) as avg_faithfulness,
-                AVG(answer_relevance) as avg_answer_relevance,
-                AVG(latency_sec) as avg_latency
+                -- `>= 0` esclude il sentinella -1 (valutazione fallita), coerentemente
+                -- con gli export: è un dato mancante, non un punteggio 0-100.
+                AVG(CASE WHEN answer_correctness >= 0 THEN answer_correctness END) as avg_correctness,
+                AVG(CASE WHEN context_relevance  >= 0 THEN context_relevance  END) as avg_relevance,
+                AVG(CASE WHEN faithfulness       >= 0 THEN faithfulness       END) as avg_faithfulness,
+                AVG(CASE WHEN answer_relevance   >= 0 THEN answer_relevance   END) as avg_answer_relevance,
+                AVG(latency_sec) as avg_latency,
+                SUM(CASE WHEN answer_correctness < 0 OR context_relevance < 0
+                           OR faithfulness < 0 OR answer_relevance < 0
+                         THEN 1 ELSE 0 END) as invalid_eval_count
                FROM evaluations e
                JOIN run_results rr ON e.result_id = rr.id
                WHERE rr.run_id = ? AND rr.status = 'success'""",

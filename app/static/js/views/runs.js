@@ -221,8 +221,10 @@ function _refreshRunListRowFromResults(rid, results) {
   if (!Array.isArray(results)) return;
   const totalCount = results.length;
   const successCount = results.filter(r => r.status === "success").length;
+  // "Evaluated" conta le righe che hanno una valutazione (incluse le fallite -1:
+  // sono state tentate, non sono pending). La media invece esclude i -1.
   const evaluatedCount = results.filter(r => r.answer_correctness != null).length;
-  const avgCorrectness = _mean(results.map(r => r.answer_correctness).filter(v => v != null));
+  const avgCorrectness = _mean(results.map(r => r.answer_correctness).filter(v => v != null && v >= 0));
 
   const itemsEl = document.querySelector(`[data-run-items="${rid}"]`);
   if (itemsEl) itemsEl.textContent = `${successCount}/${totalCount}`;
@@ -955,7 +957,13 @@ function _renderSummaryMetrics(s) {
         <div class="metric-label">Evaluated</div>
         <div class="metric-value">${s.evaluated_count || 0}<span class="metric-unit">/${s.total_count || 0}</span></div>
       </div>
-    </div>`;
+    </div>
+    ${s.invalid_eval_count > 0 ? `
+      <div class="text-muted" style="font-size:11px;margin:-12px 0 20px">
+        ⚠ ${s.invalid_eval_count} valutazion${s.invalid_eval_count === 1 ? "e" : "i"} non riuscit${s.invalid_eval_count === 1 ? "a" : "e"}
+        (punteggio −1): esclus${s.invalid_eval_count === 1 ? "a" : "e"} dalle medie.
+        Usa «Rivaluta metriche sospette» per riprovarl${s.invalid_eval_count === 1 ? "a" : "e"}.
+      </div>` : ""}`;
 }
 
 function _mean(values) {
@@ -978,11 +986,21 @@ function _computeSummaryFromResults(results) {
     };
   }
 
+  // _score() scarta anche il sentinella -1 (valutazione fallita): è un dato
+  // mancante, non un punteggio 0-100. Senza questo la media mostrata a schermo
+  // non coincide con quella esportata (vedi exporter._clean_score).
+  const _score = v => (v != null && v >= 0);
+  // "Evaluated" conta le righe con una valutazione, incluse le fallite: sono
+  // state tentate, non sono pending. Le invalide si mostrano a parte.
   const evaluated = results.filter(r => r.answer_correctness != null);
-  const correctnessVals = results.map(r => r.answer_correctness).filter(v => v != null);
-  const relevanceVals = results.map(r => r.context_relevance).filter(v => v != null);
-  const faithfulnessVals = results.map(r => r.faithfulness).filter(v => v != null);
-  const answerRelVals = results.map(r => r.answer_relevance).filter(v => v != null);
+  const invalidCount = results.filter(
+    r => [r.answer_correctness, r.context_relevance, r.faithfulness, r.answer_relevance]
+      .some(v => v != null && v < 0)
+  ).length;
+  const correctnessVals = results.map(r => r.answer_correctness).filter(_score);
+  const relevanceVals = results.map(r => r.context_relevance).filter(_score);
+  const faithfulnessVals = results.map(r => r.faithfulness).filter(_score);
+  const answerRelVals = results.map(r => r.answer_relevance).filter(_score);
   const latencyVals = results.map(r => r.latency_sec).filter(v => v != null);
 
   return {
@@ -992,6 +1010,7 @@ function _computeSummaryFromResults(results) {
     avg_answer_relevance: _mean(answerRelVals),
     avg_latency: _mean(latencyVals),
     evaluated_count: evaluated.length,
+    invalid_eval_count: invalidCount,
     total_count: results.length,
   };
 }
