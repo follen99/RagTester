@@ -124,7 +124,7 @@ def create_run(project_id: int):
         endpoint = data.get("endpoint") or project["endpoint"]
         rag_model = data.get("rag_model") or settings.get("ollama_model", "")
         embedding_model = data.get("embedding_model") or settings.get("ollama_embed_model", "")
-        top_k = int(data.get("top_k") or settings.get("default_top_k", 8))
+        top_k = int(data.get("top_k") or settings.get("default_top_k", 4))
         version_id = data.get("version_id")
 
         # Load golden items (for validation or default population)

@@ -159,7 +159,11 @@ INSERT OR IGNORE INTO settings (key, value) VALUES
     ('google_model',        'gemini-2.0-flash'),
     ('question_gen_model',  ''),
     ('evaluator_model',     ''),
-    ('default_top_k',       '8'),
+    -- Allineato al top-K di RAG-Maker (Cap. 5, Step 4: "top-K chunk, default 4").
+    -- Finché il parametro non veniva trasmesso questo valore era inerte; ora che
+    -- viene inviato al RAG deve combaciare con la configurazione del retriever,
+    -- altrimenti cambia la profondità di retrieval fra una campagna e l'altra.
+    ('default_top_k',       '4'),
     ('eval_temperature',    '0.2'),
     ('eval_top_p',          '0.95'),
     ('llm_tpm',             '0'),

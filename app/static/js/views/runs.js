@@ -236,7 +236,17 @@ function _refreshRunListRowFromResults(rid, results) {
   if (avgEl) avgEl.textContent = evaluatedCount > 0 && avgCorrectness != null ? Math.round(avgCorrectness) : "—";
 }
 
-function openNewRunModal(pid) {
+async function openNewRunModal(pid) {
+  // Il default arriva dalle Impostazioni, non da un letterale: un valore
+  // hardcoded qui è esattamente ciò che ha fatto divergere il top_k dichiarato
+  // (8) da quello realmente usato dal retriever (4).
+  let defaultTopK = 4;
+  try {
+    const settings = await API.getSettings();
+    const fromSettings = parseInt(settings.default_top_k, 10);
+    if (Number.isFinite(fromSettings) && fromSettings >= 1) defaultTopK = fromSettings;
+  } catch (_) { /* fallback al default */ }
+
   openModal(`
     <div class="modal-title">New Test Run</div>
     <div class="form-group">
@@ -257,7 +267,7 @@ function openNewRunModal(pid) {
     </div>
     <div class="form-group">
       <label>TOP-K</label>
-      <input id="nr-top-k" type="number" class="form-control" value="8" min="1" max="50" />
+      <input id="nr-top-k" type="number" class="form-control" value="${defaultTopK}" min="1" max="50" />
     </div>
     <div class="btn-row">
       <button class="btn-primary" onclick="submitNewRun(${pid})">Create</button>
@@ -531,7 +541,9 @@ async function submitNewRun(pid) {
       endpoint: document.getElementById("nr-endpoint").value.trim() || undefined,
       rag_model: document.getElementById("nr-rag-model").value.trim() || undefined,
       embedding_model: document.getElementById("nr-emb-model").value.trim() || undefined,
-      top_k: parseInt(document.getElementById("nr-top-k").value || "8"),
+      // Campo vuoto → lascia decidere al backend (settings.default_top_k),
+      // invece di reintrodurre qui un default divergente.
+      top_k: parseInt(document.getElementById("nr-top-k").value, 10) || undefined,
       question_ids: [],
     });
     const newRunId = res.id;
