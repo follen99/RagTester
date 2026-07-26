@@ -369,5 +369,42 @@ def _set_run_status(run_id: int, status: str) -> None:
         )
 
 
+def resolve_run_completion_status(conn, run_id: int) -> str:
+    """
+    Derive the honest end status of a run from its results.
+
+    'completed' used to be set unconditionally, so a run was labelled complete
+    even with items still pending (because they were deselected) or with half
+    its questions in error — see doc/patch.md section A1. The status is a pure
+    function of run_results, so it can always be recomputed.
+
+      partial               → some questions were never asked
+      completed_with_errors → all asked, but some failed
+      completed             → all asked and answered
+    """
+    row = conn.execute(
+        """SELECT COUNT(*) AS total,
+                  SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
+                  SUM(CASE WHEN status = 'error'   THEN 1 ELSE 0 END) AS errors
+             FROM run_results WHERE run_id = ?""",
+        (run_id,),
+    ).fetchone()
+
+    if not row or not row["total"]:
+        return "completed"
+    if row["pending"]:
+        return "partial"
+    if row["errors"]:
+        return "completed_with_errors"
+    return "completed"
+
+
 def _mark_run_complete(run_id: int) -> None:
-    _set_run_status(run_id, "completed")
+    with get_db() as conn:
+        status = resolve_run_completion_status(conn, run_id)
+    if status != "completed":
+        logger.warning(
+            "Run %d chiusa come '%s': non tutte le domande risultano risposte con successo.",
+            run_id, status,
+        )
+    _set_run_status(run_id, status)

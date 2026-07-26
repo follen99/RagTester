@@ -21,7 +21,7 @@ Ogni fix = un commit isolato, verificato prima di passare al successivo.
 |---|---|---|---|
 | 6 | `A4` | Sentinella `-1` escluso anche dalle medie di UI e `/summary` | ✅ **fatto** |
 | 7 | `D1` | `top_k` va davvero inviato al RAG | ✅ **fatto** |
-| 8 | `A1` | Stato reale della run (no `completed` con errori/pending) | ⬜ da fare |
+| 8 | `A1` | Stato reale della run (no `completed` con errori/pending) | ✅ **fatto** |
 | 9 | `A2` | Retry + circuit breaker nel runner | ⬜ da fare |
 | 10 | `A3` | Revisione di `_scores_suspicious` | ⬜ da fare |
 
@@ -198,6 +198,39 @@ server lo ha ignorato. Verificato su 3 casi: server che ignora → **warning**; 
 > non validi anche dopo questo fix. **Le run già esistenti in DB sono tutte etichettate
 > `top_k=8` ma eseguite di fatto a profondità 4**: quel campo, negli export già prodotti, non
 > è attendibile.
+
+#### Fix 8 — `A1` (commit dedicato)
+`_mark_run_complete()` scriveva `completed` incondizionatamente. Ora lo stato è **derivato** da
+`run_results` tramite `resolve_run_completion_status()`:
+
+| condizione | stato |
+|---|---|
+| qualche item `pending` (anche **deselezionato**) | `partial` |
+| tutti posti, ma qualcuno in `error` | `completed_with_errors` |
+| tutti posti e riusciti | `completed` |
+
+Chiude anche il primo ToDo storico ("mostrare uno stato diverso da completed se non tutte le
+domande sono state poste al RAG").
+
+Contorno necessario, senza il quale il fix avrebbe peggiorato le cose:
+- `runs.js` — il pulsante **Evaluate** era vincolato a `status === "completed"`: le run che ora
+  diventano `partial`/`completed_with_errors` sarebbero rimaste **non valutabili**. Ora accetta
+  tutti e tre gli stati chiusi (risolve anche metà di `E2`);
+- `ui.js` — etichette leggibili («con errori», «parziale») con tooltip, invece della stringa
+  grezza del DB;
+- `main.css` — badge gialli via `--yellow-dim`/`--yellow` (nessun hex hardcoded, da guidelines),
+  più `.status-cancelled` che mancava del tutto.
+
+Verificato su 5 casi, incluso quello che aveva prodotto il bug di run 24 (pending deselezionati).
+
+**Backfill storico eseguito** (approvato dall'utente): lo stato è un valore derivato, ricalcolarlo
+non perde informazione e nessun `run_result` è stato toccato.
+- run 24: `completed` → `partial` (3 domande mai poste)
+- run 46: `completed` → `completed_with_errors` (47 errori su 100)
+
+Run esaminate 32, corrette 2, residue etichettate male: **0**.
+
+> ⚠️ Eventuali export già prodotti riportano ancora `"status": "completed"` per queste due run.
 
 ---
 

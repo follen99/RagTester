@@ -284,6 +284,11 @@ a { color: var(--accent); text-decoration: none; }
 .status-pending { background: var(--bg-3); color: var(--text-3); }
 .status-running { background: var(--accent-dim); color: var(--accent); }
 .status-completed { background: var(--green-dim); color: var(--green); }
+/* Run chiusa ma non del tutto riuscita: giallo = "guarda i dettagli prima di
+   usare questi numeri", distinto sia dal verde di completed sia dal rosso di error. */
+.status-completed_with_errors { background: var(--yellow-dim); color: var(--yellow); }
+.status-partial { background: var(--yellow-dim); color: var(--yellow); }
+.status-cancelled { background: var(--bg-3); color: var(--text-3); }
 
 /* ── Metrics grid ────────────────────────────────────────────────────────────── */
 .metrics-grid {

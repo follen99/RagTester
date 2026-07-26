@@ -807,7 +807,10 @@ async function openRunDetail(pid, rid, options = {}) {
   const evalState = _getSelectedEvalState(results);
   const hasEvals = results.some(r => r.answer_correctness != null);
   const isRunning = run.status === "running";
-  const isComplete = run.status === "completed";
+  // Una run chiusa è valutabile anche se non tutto è andato a buon fine: gli item
+  // in 'success' ci sono comunque. Restringere a "completed" lasciava senza
+  // pulsante Evaluate proprio le run parziali o con errori.
+  const isComplete = ["completed", "completed_with_errors", "partial"].includes(run.status);
 
   const askBtnText = selectedResults.some(r => r.status !== "pending") ? "Re-Ask" : "Ask";
   const evalBtnText = evalState.evaluatedAnswered.length > 0 ? "Re-Evaluate" : "Evaluate";

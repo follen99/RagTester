@@ -43,8 +43,18 @@ function scorePill(val) {
   return `<span class="score-pill ${cls}">${n}</span>`;
 }
 
+// Etichette leggibili per gli stati "onesti" di fine run: la stringa grezza
+// (es. "completed_with_errors") è pensata per il DB, non per l'interfaccia.
+const _STATUS_LABELS = {
+  completed_with_errors: { text: "con errori", title: "Tutte le domande sono state poste, ma alcune sono fallite" },
+  partial: { text: "parziale", title: "Non tutte le domande sono state poste al RAG" },
+};
+
 function statusBadge(status) {
-  return `<span class="status-badge status-${status}">${status}</span>`;
+  const meta = _STATUS_LABELS[status];
+  const label = meta ? meta.text : status;
+  const title = meta ? ` title="${esc(meta.title)}"` : "";
+  return `<span class="status-badge status-${esc(status)}"${title}>${esc(label)}</span>`;
 }
 
 // ── Download JSON ─────────────────────────────────────────────────────────────
