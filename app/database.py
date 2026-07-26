@@ -57,6 +57,22 @@ def _run_post_init_migrations(conn: sqlite3.Connection) -> None:
     if "hardware_info" not in run_cols:
         conn.execute("ALTER TABLE runs ADD COLUMN hardware_info TEXT")
 
+    # Tracciabilità del giudizio (doc/patch.md C2): senza questi campi un
+    # punteggio anomalo non è verificabile a posteriori. Le righe già esistenti
+    # restano a NULL — è corretto, per loro l'informazione non è recuperabile.
+    eval_cols = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(evaluations)").fetchall()
+    }
+    for column, ddl in (
+        ("raw_response", "TEXT"),
+        ("attempts", "INTEGER DEFAULT 1"),
+        ("judge_temperature", "REAL"),
+        ("prompt_hash", "TEXT"),
+    ):
+        if column not in eval_cols:
+            conn.execute(f"ALTER TABLE evaluations ADD COLUMN {column} {ddl}")
+
 
 # ---------------------------------------------------------------------------
 # Schema
@@ -141,6 +157,13 @@ CREATE TABLE IF NOT EXISTS evaluations (
     context_relevance   INTEGER,
     faithfulness        INTEGER,
     answer_relevance    INTEGER,
+    -- Traccia di come è stato prodotto il giudizio: senza questi campi un
+    -- punteggio anomalo (o un -1) non è verificabile in alcun modo.
+    raw_response        TEXT,               -- output grezzo del giudice, così com'è
+    attempts            INTEGER DEFAULT 1,  -- chiamate LLM spese per questo item
+    judge_temperature   REAL,               -- temperatura effettivamente usata
+    prompt_hash         TEXT,               -- impronta di _EVAL_PROMPT: prova che
+                                            -- il prompt non è cambiato fra le run
     evaluated_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
 

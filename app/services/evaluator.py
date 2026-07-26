@@ -5,10 +5,12 @@ Works with both Ollama and Google Gemini.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
 import time
+from dataclasses import dataclass
 
 from ..database import get_db
 from .llm_client import (
@@ -154,6 +156,32 @@ _SCORE_KEYS = (
     "answer_relevance",
 )
 
+# Impronta del prompt di valutazione, salvata su ogni riga di `evaluations`.
+# Il protocollo sperimentale vieta di modificare _EVAL_PROMPT fra una run e
+# l'altra (vedi doc/todos.md, vincoli non negoziabili): registrarne l'hash rende
+# la cosa **verificabile** invece che solo dichiarata.
+_PROMPT_HASH = hashlib.sha256(_EVAL_PROMPT.encode("utf-8")).hexdigest()[:12]
+
+
+@dataclass
+class Judgement:
+    """
+    Esito di una valutazione, con la traccia di come è stato prodotto.
+
+    `scores` è tenuto separato dai metadati di proceso apposta: il confronto fra
+    primo e secondo giudizio (`A3`) deve guardare i punteggi, non il testo grezzo
+    o il numero di tentativi, che differiscono sempre.
+    """
+    scores: dict[str, int]
+    raw: str | None = None
+    attempts: int = 1
+    temperature: float | None = None
+
+    @property
+    def failed(self) -> bool:
+        """True se il giudice non ha prodotto un JSON interpretabile."""
+        return all(self.scores.get(k) == -1 for k in _SCORE_KEYS)
+
 
 def _parse_contexts(item: dict) -> list:
     contexts = item.get("retrieved_contexts") or []
@@ -228,26 +256,33 @@ def _evaluate_single(item: dict, settings: dict[str, str], stop_event=None) -> d
 
     last_error: Exception | None = None
     parse_error_seen = False
+    last_raw: str | None = None
     for attempt in range(1, 4):
         if stop_event and stop_event.is_set():
             return None
 
         try:
             raw = generate_with_limits(client, settings, prompt, temperature, stop_event=stop_event)
-            logger.info("Ollama raw response (attempt %d): %r", attempt, raw[:500])
+            last_raw = raw
+            logger.info("Risposta grezza del giudice (tentativo %d): %r", attempt, raw[:500])
             parsed = _extract_json(raw)
             if not parsed:
                 parse_error_seen = True
-                logger.warning("Could not parse evaluation JSON (attempt %d): %r", attempt, raw[:500])
+                logger.warning("JSON di valutazione non interpretabile (tentativo %d): %r", attempt, raw[:500])
             else:
                 # Restituisce sempre il punteggio realmente prodotto dal giudice.
                 # Decidere se fidarsi di un punteggio uniforme spetta a
                 # evaluate_run, che può chiedere un secondo giudizio: fabbricare
                 # qui un -1 buttava via anche gli 0 legittimi (doc/patch.md A3).
-                return {
-                    key: max(0, min(100, _coerce_score(parsed.get(key, 0))))
-                    for key in _SCORE_KEYS
-                }
+                return Judgement(
+                    scores={
+                        key: max(0, min(100, _coerce_score(parsed.get(key, 0))))
+                        for key in _SCORE_KEYS
+                    },
+                    raw=raw,
+                    attempts=attempt,
+                    temperature=temperature,
+                )
         except StopIteration:
             # OllamaClient raises StopIteration on cancel — propagate as cancellation
             return None
@@ -268,16 +303,19 @@ def _evaluate_single(item: dict, settings: dict[str, str], stop_event=None) -> d
                 time.sleep(0.5)
 
     if parse_error_seen:
-        logger.warning("Evaluation parse failed after retries; returning -1 scores")
-        return {
-            "answer_correctness": -1,
-            "context_relevance": -1,
-            "faithfulness": -1,
-            "answer_relevance": -1,
-        }
+        logger.warning("Parsing fallito dopo i tentativi; registro punteggi -1")
+        # `raw` viene conservato proprio qui: è il caso in cui serve davvero,
+        # perché permette di vedere *cosa* ha risposto il giudice invece di
+        # avere solo un -1 muto.
+        return Judgement(
+            scores={key: -1 for key in _SCORE_KEYS},
+            raw=last_raw,
+            attempts=3,
+            temperature=temperature,
+        )
 
     if last_error is not None:
-        logger.error("Evaluation error after retries: %s", last_error)
+        logger.error("Errore di valutazione dopo i tentativi: %s", last_error)
     return None
 
 
@@ -334,10 +372,10 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None, 
             return
 
         item = dict(row)
-        score = _evaluate_single(item, settings, stop_event=stop_event)
+        judgement = _evaluate_single(item, settings, stop_event=stop_event)
 
         # _evaluate_single returns None on cancel too — check stop_event to distinguish
-        if score is None:
+        if judgement is None:
             if stop_event and stop_event.is_set():
                 logger.info("Evaluation for run %d cancelled during item %d", run_id, i)
                 return
@@ -362,7 +400,7 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None, 
         consecutive_failures = 0
 
         ctx_has_text = _contexts_have_text(_parse_contexts(item))
-        if score and all(score.get(k) == -1 for k in _SCORE_KEYS):
+        if judgement.failed:
             # Il giudice ha già esaurito i suoi tentativi senza produrre JSON
             # valido: un secondo giro sarebbe altre 3 chiamate sprecate contro
             # lo stesso muro. Si registra il fallimento e si prosegue.
@@ -371,42 +409,60 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None, 
                 "(escluso dalle medie, rivalutabile da «Rivaluta metriche sospette»).",
                 row["id"],
             )
-        elif score and _scores_suspicious(score, ctx_has_text):
+        elif _scores_suspicious(judgement.scores, ctx_has_text):
             logger.info(
                 "Punteggio uniforme per result_id=%d (%s): chiedo un secondo giudizio.",
-                row["id"], {k: score[k] for k in _SCORE_KEYS},
+                row["id"], judgement.scores,
             )
-            retry_score = _evaluate_single(item, settings, stop_event=stop_event)
-            if retry_score is None:
+            retry = _evaluate_single(item, settings, stop_event=stop_event)
+            if retry is None:
                 logger.warning(
                     "Secondo giudizio non riuscito per result_id=%d; tengo il primo.", row["id"]
                 )
-            elif retry_score == score:
+            elif retry.scores == judgement.scores:
                 # Due giudizi indipendenti concordi: è un esito reale, non un
                 # artefatto di parsing. Prima veniva scartato come -1.
                 logger.info(
                     "Secondo giudizio concorde per result_id=%d: punteggio accettato come valido.",
                     row["id"],
                 )
+                # Conserva entrambe le risposte grezze: la concordanza è la
+                # giustificazione del punteggio, quindi va potuta verificare.
+                judgement = Judgement(
+                    scores=judgement.scores,
+                    raw=json.dumps(
+                        {"giudizio_1": judgement.raw, "giudizio_2": retry.raw},
+                        ensure_ascii=False,
+                    ),
+                    attempts=judgement.attempts + retry.attempts,
+                    temperature=judgement.temperature,
+                )
             else:
                 logger.info(
                     "Secondo giudizio diverso per result_id=%d (%s): uso il secondo.",
-                    row["id"], {k: retry_score[k] for k in _SCORE_KEYS},
+                    row["id"], retry.scores,
                 )
-                score = retry_score
+                retry.attempts += judgement.attempts
+                judgement = retry
 
         with get_db() as conn:
             conn.execute(
                 """INSERT OR REPLACE INTO evaluations
-                   (result_id, evaluator_model, answer_correctness, context_relevance, faithfulness, answer_relevance)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
+                   (result_id, evaluator_model,
+                    answer_correctness, context_relevance, faithfulness, answer_relevance,
+                    raw_response, attempts, judge_temperature, prompt_hash)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     row["id"],
                     evaluator_model,
-                    score["answer_correctness"],
-                    score["context_relevance"],
-                    score["faithfulness"],
-                    score["answer_relevance"],
+                    judgement.scores["answer_correctness"],
+                    judgement.scores["context_relevance"],
+                    judgement.scores["faithfulness"],
+                    judgement.scores["answer_relevance"],
+                    judgement.raw,
+                    judgement.attempts,
+                    judgement.temperature,
+                    _PROMPT_HASH,
                 ),
             )
 

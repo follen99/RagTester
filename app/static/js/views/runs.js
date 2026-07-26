@@ -1479,8 +1479,15 @@ function _renderResultDetail(pid, rid, r, hasEvals) {
             ${renderBar("Ans Relevance", r.answer_relevance)}
           </div>
           <div style="margin-top:8px; font-size:10px; color:var(--text-3); font-family:var(--mono);">
-            Evaluated by: ${esc(r.evaluator_model || "—")}
+            Giudice: ${esc(r.evaluator_model || "—")}${r.judge_temperature != null ? ` · temp ${r.judge_temperature}` : ""}${r.judge_attempts ? ` · ${r.judge_attempts} tentativ${r.judge_attempts === 1 ? "o" : "i"}` : ""}${r.judge_prompt_hash ? ` · prompt ${esc(r.judge_prompt_hash)}` : ""}
           </div>
+          ${r.judge_raw_response ? `
+            <details style="margin-top:8px">
+              <summary style="cursor:pointer;font-size:11px;color:var(--text-3)">
+                Risposta grezza del giudice
+              </summary>
+              <pre class="answer-pre" style="margin-top:6px">${esc(r.judge_raw_response)}</pre>
+            </details>` : ""}
         </div>
       ` : ""}
 

@@ -477,7 +477,10 @@ def get_run(project_id: int, run_id: int):
             return jsonify({"error": "Not found"}), 404
         results = conn.execute(
             """SELECT rr.*, e.answer_correctness, e.context_relevance,
-                      e.faithfulness, e.answer_relevance, e.evaluator_model
+                      e.faithfulness, e.answer_relevance, e.evaluator_model,
+                      e.raw_response AS judge_raw_response, e.attempts AS judge_attempts,
+                      e.judge_temperature, e.prompt_hash AS judge_prompt_hash,
+                      e.evaluated_at
                FROM run_results rr
                LEFT JOIN evaluations e ON e.result_id = rr.id
                WHERE rr.run_id = ? ORDER BY rr.id""",
