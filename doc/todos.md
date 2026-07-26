@@ -78,11 +78,27 @@ Ogni fix = un commit isolato, verificato prima di passare al successivo.
 
 ### I tre progetti "ufficiali" (gli altri sono test da ignorare)
 
-| Progetto | ID | Corpus | Note |
-|---|---|---|---|
-| `follen99-rag_maker` | **4** | **Corpus 1** — portfolio statico (domande su DeepBase) | **È la campagna del Cap. 8**: run 25–31 riproducono esattamente i numeri pubblicati |
-| `localhost-oracle` | **5** | **Corpus 2** — TestSite Pro (domande su API/token) | Golden dataset diverso: 0 domande in comune con 4 e 7 |
-| `follen99 oracle` | **7** | **Corpus 1** — stesse identiche 100 domande del progetto 4 | Secondo giro sullo stesso corpus, **incompleto** |
+**La discriminante è la base di conoscenza** (confermato dall'utente, 2026-07-26):
+`*-oracle` = KB **completa** del sito; l'altro = **solo il contenuto scrappato** dalla pipeline
+RAG-Maker.
+
+| Progetto | ID | Corpus | KB | Note |
+|---|---|---|---|---|
+| `follen99-rag_maker` | **4** | **Corpus 1** — portfolio statico (domande su DeepBase) | **scraped** | **È la campagna del Cap. 8**: run 25–31 riproducono esattamente i numeri pubblicati |
+| `follen99 oracle` | **7** | **Corpus 1** — stesse identiche 100 domande del progetto 4 | **completa** | Braccio "oracle" del confronto con il progetto 4. **Incompleto** |
+| `localhost-oracle` | **5** | **Corpus 2** — TestSite Pro (domande su API/token) | **completa** | Golden dataset diverso: 0 domande in comune con 4 e 7. **Nessun braccio scraped esistente** |
+
+> ⚠️ **Il progetto 7 NON è un doppione**: 4 e 7 formano un confronto **scraped vs KB completa a
+> parità di corpus, dataset e modelli** — cioè una misura dell'effetto della *qualità del
+> retrieval* sulla qualità delle risposte, a modello generativo costante. È l'analisi descritta
+> in `sperimentazione.md` §"piano a due fasi (scraped → completa)", lì prevista per TestSite Pro
+> e in pratica realizzata sul corpus 1. **Completarlo ha valore scientifico**, non è lavoro
+> duplicato.
+>
+> Nota: `sperimentazione.md` diceva «non rifare il sito statico, scraping già al 96.3%, nessuna
+> differenza misurabile attesa». Nei fatti il braccio oracle sul corpus 1 è stato eseguito lo
+> stesso — quel passaggio del piano è **superato dai fatti**. Su corpus 2, viceversa, esiste
+> solo il braccio oracle: il confronto scraped/completa **non è disponibile lì**.
 
 Progetti `test` (1), `follen99` (2), `cagliari faq` (3): dataset da 37/80 domande con le
 categorie builtin — **non fanno parte della sperimentazione**, ignorare.
@@ -105,14 +121,14 @@ Coincidono esattamente con i valori pubblicati. **Zero righe `-1`, zero errori.*
 | llama3.2:3b *(Fase 2)* | ✅ 81.0 | ✅ 86.9 | 🟡 solo **61/100** valutati |
 | llama3.2:1b *(Fase 2)* | ✅ 55.9 | ✅ 60.3 | 🔴 solo **3/100** valutati, e i 3 punteggi sono identici (`0/100/0/0`) → media 25.0 contro 55.9/60.3 altrove: **giudizio da buttare** |
 
-### ❓ Domande aperte — servono all'utente, non deducibili dai dati
-1. **Cosa distingue il progetto 7 dal 4?** Stesso corpus, stesse 100 domande. Il nome suggerisce
-   una KB "oracle" (manuale/completa) contro la KB scrappata del progetto 4 — coerente col piano
-   a due fasi descritto in `sperimentazione.md` §"scraped → completa" — ma **non è dimostrabile
-   dal DB**. Finché non è chiarito, non si può sapere se il progetto 7 vada completato o buttato.
-2. **Il progetto 5 è TestSite Pro con KB scrappata o completa?**
-3. **La run «Gemma 4 ollama» (prog. 5) è `gemma4-uncensored`?** Il nome non lo dice e il
-   punteggio (87.2) è lontano dal 78.6 dello stesso modello sul corpus 1.
+### ❓ Domande aperte
+1. ~~Cosa distingue il progetto 7 dal 4?~~ **Risolto (2026-07-26)**: la KB — vedi tabella sopra.
+2. ~~Il progetto 5 usa KB scrappata o completa?~~ **Risolto**: completa (`oracle`).
+3. **La run «Gemma 4 ollama» (prog. 5) è `gemma4-uncensored`?** ⬜ ancora aperta. Il nome non lo
+   dice e il punteggio (87.2) è lontano dal 78.6 dello stesso modello sul corpus 1 — ma con KB
+   diversa uno scarto è atteso, quindi non è un indizio dirimente.
+4. **Serve un braccio "scraped" per il corpus 2 (TestSite Pro)?** ⬜ nuova. Oggi esiste solo la
+   KB completa: il confronto scraped-vs-completa è possibile solo sul corpus 1.
 
 ---
 
@@ -148,10 +164,19 @@ interessati, non rifare le run.
 
 Procedura: dettaglio run → **«Rivaluta metriche sospette (0/1/-1)»** → conferma la selezione.
 
-### Priorità 3 — completare il progetto 7 (SOLO se serve davvero)
-Mancano 4 modelli su 9 (gemma-4-31b, nemotron, gpt-oss-120b, gemma4-uncensored).
-**Non toccare finché non è chiarita la domanda aperta n. 1**: se il progetto 7 è un doppione
-del 4 senza una variabile che lo distingua, completarlo è lavoro sprecato.
+### Priorità 3 — completare il progetto 7 (**ha valore scientifico**)
+Mancano 4 modelli su 9: **gemma-4-31b, nemotron, gpt-oss-120b, gemma4-uncensored**.
+
+Chiarito che 4 e 7 differiscono per la KB (scraped vs completa), completare il progetto 7
+produce un confronto **a 9 modelli × 2 condizioni di retrieval** sullo stesso corpus e stesso
+golden dataset — cioè isola l'effetto della qualità del retrieval a modello costante. È
+un'analisi non prevista nel Cap. 8 originale e va oltre il semplice "estendere la tabella".
+
+Ordine consigliato: prima i 3 cloud (gemma-4-31b, nemotron, gpt-oss-120b) perché completano il
+cluster superiore già presente nel progetto 4; poi `gemma4-uncensored`, che nel Cap. 8 è il caso
+di controllo sulle alterazioni post-training e il cui comportamento su KB completa è
+particolarmente interessante (la sua debolezza su *negation*, 52.5, potrebbe dipendere dal
+retrieval oltre che dal modello).
 
 ### ⛔ Cosa NON rieseguire: il Cap. 8 (progetto 4, run 25–31)
 Nessun motivo tecnico per rifarle:
