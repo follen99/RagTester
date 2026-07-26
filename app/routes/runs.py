@@ -12,9 +12,9 @@ from ..services.runner import run_tests_for_run, reconcile_run_status
 from ..services.evaluator import evaluate_run
 from ..services.exporter import export_run_json
 from ..services.job_manager import (
-    create_job, update_job_progress, set_job_done, set_job_error,
+    create_job_if_none_active, update_job_progress, set_job_done, set_job_error,
     request_cancel, is_cancel_requested, set_job_cancelled, get_run_jobs,
-    force_error_jobs,
+    force_error_jobs, job_heartbeat,
     register_stop_event as _register_stop_event,
     unregister_stop_event as _unregister_stop_event,
     signal_stop_event as _signal_stop_event,
@@ -187,11 +187,6 @@ def create_run(project_id: int):
 
 @bp.post("/<int:run_id>/execute")
 def execute_run(project_id: int, run_id: int):
-    # Controlla se c'è già un job running per questa run
-    existing = get_run_jobs(run_id, 'run_execution')
-    if any(j["status"] == 'running' for j in existing):
-        return jsonify({"error": "Run already in progress"}), 409
-
     data = request.json or {}
     mode = data.get("mode", "resume") # 'resume', 'append', 'overwrite', o 'selected'
 
@@ -238,8 +233,14 @@ def execute_run(project_id: int, run_id: int):
             (run_id,),
         ).fetchone()["c"]
 
-    # Crea job nel database
-    job_key = create_job('run_execution', project_id, run_id, total=expected_total)
+    # Guard atomico: crea il job solo se non ce n'è già uno attivo su questa run.
+    # Sostituisce il controllo read-then-write, che ignorava lo stato 'pending' ed
+    # era comunque soggetto a race fra due richieste simultanee (doc/patch.md B1).
+    job_key = create_job_if_none_active(
+        'run_execution', project_id, run_id, total=expected_total
+    )
+    if job_key is None:
+        return jsonify({"error": "Run already in progress"}), 409
 
     # stop_event lets the runner abort in-flight HTTP requests immediately
     stop_event = threading.Event()
@@ -253,13 +254,14 @@ def execute_run(project_id: int, run_id: int):
         return not cancelled
 
     def _run():
+        # L'heartbeat tiene il job "vivo" finché il thread esiste: la
+        # stale-detection misura così la liveness del worker, non la velocità
+        # con cui completa un item (doc/patch.md B2).
         try:
-            import inspect
-            runner_sig = inspect.signature(run_tests_for_run)
-            kwargs = {"progress_callback": _progress}
-            if "stop_event" in runner_sig.parameters:
-                kwargs["stop_event"] = stop_event
-            asyncio.run(run_tests_for_run(run_id, **kwargs))
+            with job_heartbeat(job_key):
+                asyncio.run(run_tests_for_run(
+                    run_id, progress_callback=_progress, stop_event=stop_event
+                ))
             if is_cancel_requested(job_key):
                 set_job_cancelled(job_key)
                 with get_db() as conn:
@@ -300,11 +302,6 @@ def cancel_run(project_id: int, run_id: int):
 
 @bp.post("/<int:run_id>/evaluate")
 def evaluate(project_id: int, run_id: int):
-    # Controlla job esistente
-    existing = get_run_jobs(run_id, 'evaluation')
-    if any(j["status"] == 'running' for j in existing):
-        return jsonify({"error": "Evaluation already in progress"}), 409
-
     data = request.json or {}
     mode = data.get("mode", "resume")
 
@@ -349,7 +346,10 @@ def evaluate(project_id: int, run_id: int):
     settings = _get_settings()
     # `eligible` è già il numero di item che evaluate_run processerà: passandolo
     # subito, la UI mostra "0/N" invece di "0/?" fin dal primo poll.
-    job_key = create_job('evaluation', project_id, run_id, total=eligible)
+    # Guard atomico: vedi execute_run e doc/patch.md B1.
+    job_key = create_job_if_none_active('evaluation', project_id, run_id, total=eligible)
+    if job_key is None:
+        return jsonify({"error": "Evaluation already in progress"}), 409
 
     stop_event = threading.Event()
     _register_stop_event(job_key, stop_event)
@@ -363,12 +363,10 @@ def evaluate(project_id: int, run_id: int):
 
     def _run():
         try:
-            import inspect
-            eval_sig = inspect.signature(evaluate_run)
-            kwargs = {"progress_callback": _progress}
-            if "stop_event" in eval_sig.parameters:
-                kwargs["stop_event"] = stop_event
-            evaluate_run(run_id, settings, **kwargs)
+            with job_heartbeat(job_key):
+                evaluate_run(
+                    run_id, settings, progress_callback=_progress, stop_event=stop_event
+                )
             if is_cancel_requested(job_key):
                 set_job_cancelled(job_key)
             else:

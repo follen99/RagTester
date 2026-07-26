@@ -14,6 +14,7 @@ from ..services.job_manager import (
     create_job, update_job_progress, set_job_done, set_job_error,
     request_cancel, is_cancel_requested, set_job_cancelled,
     register_stop_event, unregister_stop_event, signal_stop_event,
+    start_job_heartbeat,
 )
 
 bp = Blueprint("dataset", __name__, url_prefix="/api/projects/<int:project_id>/dataset")
@@ -221,6 +222,9 @@ def generate_questions(project_id: int):
 
     def _run():
         total_added = 0
+        # Heartbeat: la generazione su un documento lungo può superare la soglia
+        # di staleness senza che il job sia morto (doc/patch.md B2).
+        stop_heartbeat = start_job_heartbeat(job_key)
         try:
             for idx, doc in enumerate(docs):
                 # Controlla cancellazione
@@ -259,6 +263,7 @@ def generate_questions(project_id: int):
         except Exception as exc:
             set_job_error(job_key, str(exc))
         finally:
+            stop_heartbeat()
             unregister_stop_event(job_key)
 
     threading.Thread(target=_run, daemon=True).start()

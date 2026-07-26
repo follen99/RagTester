@@ -62,8 +62,17 @@ Ogni fix = un commit isolato, verificato prima di passare al successivo.
 | 10 | `A3` | Revisione di `_scores_suspicious` | ✅ **fatto** |
 | 11 | `D1-bis` | `top_k` allineato a **4** (default, fallback, UI, etichette storiche) | ✅ **fatto** |
 
+### Blocco 2 — Affidabilità dei job ✅ completato
+
+| # | ID | Descrizione | Stato |
+|---|---|---|---|
+| 12 | `B5` | Ordinamento job deterministico (`ORDER BY id`, non `created_at`) | ✅ **fatto** |
+| 13 | `B4` | `runs.status` riallineato se il worker muore | ✅ **fatto** |
+| 14 | `B1` | Guard atomico anti-doppia-esecuzione (include `pending`) | ✅ **fatto** |
+| 15 | `B2` | Stale-detection basata su heartbeat, non sui tick di progresso | ✅ **fatto** |
+| 16 | `B3` | Stale-detection copre anche i job `pending` orfani | ✅ **fatto** |
+
 ### Blocchi successivi (non ancora iniziati)
-- **Blocco 2 — Affidabilità job**: `B1` · `B2` · `B3` · `B4` · `B5`
 - **Blocco 3 — Tracciabilità**: `C1` · `C2` · `C3` · `C4` · `C5`
 - **Blocco 4 — UI e performance**: `E1`–`E5` · `F` indici · `G5` · `H2`
 - **Nuovo da audit in corso**: `G7` lo Stop non interrompe la chiamata LLM in volo
@@ -479,6 +488,52 @@ Verificato: 9 casi unitari + 5 end-to-end che controllano *cosa finisce davvero 
 > Le **10 righe `-1` già in DB** restano invariate: non le tocco d'ufficio. Se vuoi recuperarle,
 > usa «Rivaluta metriche sospette» dalla UI — con la nuova logica molte torneranno a essere
 > punteggi validi. Elenco per run nella sezione «Cosa rieseguire — Priorità 2».
+
+#### Fix 12–13 — `B5` + `B4` (un commit)
+**`B5`** — `get_run_jobs` ordinava per `created_at`, che ha granularità **al secondo**: due job
+creati nello stesso secondo avevano ordine indefinito. I chiamanti si fidano che `jobs[0]` sia
+il più recente (`run_progress` lo mostra, le route di cancel agiscono sul primo
+running/pending), quindi l'ordine ambiguo mostrava o annullava **il job sbagliato**.
+Ora `ORDER BY id`. Verificato: 5 job creati nello stesso secondo → 1 solo timestamp distinto,
+ma l'ordine restituito è corretto.
+
+**`B4`** — se il worker moriva con un'eccezione, la route chiamava `set_job_error` ma non
+toccava `runs`: la run restava **`running` per sempre**, la UI nascondeva il pulsante Ask e il
+poller ripartiva a ogni apertura, senza alcun percorso automatico di sblocco.
+Nuova `runner.reconcile_run_status()`: riallinea usando il resolver di `A1`, e agisce **solo**
+su run ancora `running` — uno stato deliberato come `cancelled` non va toccato. Il *perché* del
+fallimento resta nell'`error_msg` del job; lo stato della run descrive **i dati**.
+Usata nel gestore di eccezione di `execute_run` e nel reset di boot, che prima marcava
+genericamente `error` senza guardare quante domande fossero riuscite.
+
+#### Fix 14–16 — `B1` + `B2` + `B3` (un commit, sono accoppiati)
+Vanno insieme per forza: includere `pending` nel guard **senza** sistemare la stale-detection
+avrebbe bloccato per sempre le run con job orfani (es. `eva_aae4cd5f7081` su run 38, fermo in
+`pending` dal 23/07).
+
+**`B1`** — il guard era `any(status == 'running')`, sbagliato due volte: ignorava la finestra
+`pending` (dal POST fino al primo item completato — fino a 60s) lasciando partire un **secondo
+worker sulla stessa run**, ed essendo una lettura separata dalla scrittura era comunque soggetto
+a race fra richieste simultanee.
+Nuova `create_job_if_none_active()`: `INSERT ... SELECT ... WHERE NOT EXISTS` in **una sola
+istruzione**, quindi SQLite serializza e ne passa esattamente uno.
+Verificato: 2ª richiesta nella finestra `pending` → **409** (prima partivano 2 worker);
+**5 richieste simultanee → 1×202 + 4×409**, un solo worker avviato.
+
+**`B2`** — la staleness era dedotta dall'ultimo tick di *progresso*, quindi un job il cui singolo
+item durava legittimamente più della soglia (attesa rate limiter, modello lento) veniva ucciso
+da sano. È già successo: `eva_a472fd09d4c7` marcato «stale job» con `cancel_requested=0`.
+Nuovi `touch_job()` / `start_job_heartbeat()` / `job_heartbeat()`: un thread batte ogni 30s
+finché il worker vive, quindi la staleness misura **la liveness del worker, non la sua
+velocità**. `touch_job` aggiorna solo job `pending`/`running`, così un battito tardivo non può
+resuscitare un job già chiuso o annullato.
+Applicato a esecuzione, valutazione **e** generazione domande.
+
+**`B3`** — `_mark_stale_jobs` guardava solo `running`: un job il cui thread moriva prima del
+primo tick restava `pending` **per sempre**, invisibile all'health-check e non rimosso da
+`cleanup_old_jobs`. Ora copre anche `pending`, e il guard di `B1` chiama la stale-detection
+prima di rifiutare, così un orfano non può bloccare la run.
+Verificato: con un orfano dal 23/07 la nuova richiesta passa (**202**) e l'orfano viene chiuso.
 
 **Decisione utente (2026-07-26)**: il cambio di regola di valutazione fra le due campagne
 **non va documentato nella tesi**, perché le run verranno rieseguite con le regole finali.

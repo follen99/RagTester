@@ -5,12 +5,16 @@ Replaces in-memory dicts _gen_jobs and _run_progress.
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Optional
 
 from ..database import get_db
+
+logger = logging.getLogger(__name__)
 
 
 def generate_job_key(prefix: str) -> str:
@@ -89,11 +93,76 @@ def force_error_jobs(where: str, params: tuple, error_msg: str) -> int:
     return updated
 
 
+def touch_job(job_key: str) -> None:
+    """
+    Heartbeat: proves the worker thread is still alive.
+
+    Staleness used to be inferred from the last *progress* tick, so a job whose
+    single item legitimately took longer than the threshold (a rate-limit wait, a
+    slow model) got killed while perfectly healthy. A heartbeat driven by the
+    thread itself measures liveness rather than throughput — see doc/patch.md B2.
+
+    Only touches jobs still pending/running, so a late beat can never resurrect
+    one that was already cancelled or completed.
+    """
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    with get_db() as conn:
+        conn.execute(
+            """UPDATE async_jobs SET updated_at = ?
+                WHERE job_key = ? AND status IN ('pending', 'running')""",
+            (now, job_key),
+        )
+
+
+def start_job_heartbeat(job_key: str, interval_seconds: float = 30.0):
+    """
+    Start beating for `job_key`; returns a callable that stops it.
+
+    Use this form when the worker already has a try/finally to hook into;
+    `job_heartbeat` below is the context-manager equivalent.
+    """
+    finished = threading.Event()
+
+    def _beat():
+        while not finished.wait(interval_seconds):
+            try:
+                touch_job(job_key)
+            except Exception:
+                logger.warning("Heartbeat fallito per il job %s", job_key, exc_info=True)
+
+    thread = threading.Thread(target=_beat, daemon=True)
+    thread.start()
+
+    def _stop() -> None:
+        finished.set()
+        thread.join(timeout=2.0)
+
+    return _stop
+
+
+@contextmanager
+def job_heartbeat(job_key: str, interval_seconds: float = 30.0):
+    """Keep `job_key` marked alive for as long as the wrapped block runs."""
+    stop = start_job_heartbeat(job_key, interval_seconds)
+    try:
+        yield
+    finally:
+        stop()
+
+
 def _mark_stale_jobs(run_id: Optional[int], job_type: Optional[str]) -> None:
-    """Mark running jobs as error when they have no recent heartbeat."""
+    """
+    Mark jobs as error when their worker stopped proving it is alive.
+
+    Covers 'pending' as well as 'running': a job whose thread died before the
+    first tick stayed 'pending' forever — invisible to the boot health-check,
+    never cleaned by cleanup_old_jobs, and (since the guard now refuses to start
+    a second job while one is active) able to block a run permanently.
+    See doc/patch.md B3.
+    """
     params: list[object] = [f"-{_STALE_JOB_MINUTES} minutes"]
     where = (
-        "status = 'running' AND "
+        "status IN ('running', 'pending') AND "
         "datetime(replace(replace(updated_at, 'T', ' '), 'Z', '')) < datetime('now', ?)"
     )
 
@@ -130,6 +199,46 @@ def create_job(
             (job_key, job_type, project_id, run_id, max(0, int(total or 0)))
         )
     return job_key
+
+
+def create_job_if_none_active(
+    job_type: str,
+    project_id: int,
+    run_id: int,
+    total: int = 0,
+) -> Optional[str]:
+    """
+    Create a job only if no job of the same type is already active on this run.
+    Returns the new job_key, or None if one is already active.
+
+    Replaces the read-then-write guard in the routes, which was wrong twice over:
+    it only looked at 'running', so a job still in 'pending' (the whole window
+    between POST and the first item completing) let a second worker start on the
+    same run — duplicate RAG calls, skewed latencies, concurrent writes to the
+    same run_results; and being a separate read it was racy anyway, so two
+    simultaneous requests could both pass it.
+
+    The INSERT ... SELECT ... WHERE NOT EXISTS makes the check and the write a
+    single statement: SQLite serialises writers, so exactly one can win.
+    See doc/patch.md section B1.
+    """
+    _mark_stale_jobs(run_id, job_type)  # non far bloccare la run da job morti
+
+    job_key = generate_job_key(job_type[:3])
+    with get_db() as conn:
+        cur = conn.execute(
+            """INSERT INTO async_jobs (job_key, job_type, project_id, run_id, status, total)
+               SELECT ?, ?, ?, ?, 'pending', ?
+                WHERE NOT EXISTS (
+                      SELECT 1 FROM async_jobs
+                       WHERE run_id = ? AND job_type = ?
+                         AND status IN ('running', 'pending')
+                )""",
+            (job_key, job_type, project_id, run_id, max(0, int(total or 0)),
+             run_id, job_type),
+        )
+        created = cur.rowcount > 0
+    return job_key if created else None
 
 
 def get_job(job_key: str) -> Optional[dict]:
