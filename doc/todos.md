@@ -1,5 +1,12 @@
 # ToDos
 
+> **Nuova sessione?** Ordine di lettura: ① la sezione «🔴 LEGGI PRIMA» qui sotto →
+> ② «🚀 RIPARTIRE DA QUI» (a metà file) per sapere da dove riprendere → ③ `doc/patch.md`
+> per il dettaglio tecnico dell'item su cui stai lavorando.
+>
+> **Stato al 2026-07-27**: branch `fixes`, working tree pulito, **21 fix completati**
+> (Blocchi 0–3). **Prossimo passo: Blocco 4.**
+
 ---
 
 # 🔴 LEGGI PRIMA — vincoli non negoziabili
@@ -82,10 +89,103 @@ Ogni fix = un commit isolato, verificato prima di passare al successivo.
 | 20 | `C1` | `async_jobs` registra cosa doveva fare e cosa ha fatto | ✅ **fatto** |
 | 21 | `C4` | Il progresso avanza anche sugli item falliti | ✅ **fatto** |
 
-### Blocchi successivi (non ancora iniziati)
-- **Blocco 4 — UI e performance**: `E1`–`E5` · `F` indici · `G5` · `H2`
-- **Nuovo da audit in corso**: `G7` lo Stop non interrompe la chiamata LLM in volo
-  (portare il pattern `_race_or_stop` del runner dentro `OllamaClient`) — va con `E5`
+---
+
+# 🚀 RIPARTIRE DA QUI — handoff per la prossima sessione
+
+> Aggiornato: 2026-07-27. Lo stato è: **Blocchi 0, 1, 2, 3 completati (21 fix, 21 commit)**
+> sul branch `fixes`, working tree pulito. **Il prossimo passo è il Blocco 4.**
+
+## Contesto minimo per capire cosa stai facendo
+1. Leggi la sezione **«LEGGI PRIMA — vincoli non negoziabili»** in cima a questo file. Non è
+   burocrazia: RAG-Tester è lo strumento di misura di una campagna di tesi, e una correzione di
+   bug corretta può invalidare i dati in silenzio (è già successo due volte, vedi `D1` e la
+   regressione dentro `C3`).
+2. `doc/patch.md` è l'audit completo: ogni item ha un ID (`A1`, `B2`, `E4`…) con file:riga,
+   sintomo e causa. **È il riferimento per capire *cosa* va fatto.**
+3. Questo file traccia *cosa è già stato fatto* e con quali verifiche.
+
+## Metodo di lavoro da mantenere
+- **Un fix per volta, un commit per fix** (o per gruppo di fix accoppiati, come `B1+B2+B3`).
+- **Verificare prima di committare**, con uno script che dimostri il comportamento — non basta
+  che il codice "sembri giusto". Diversi bug reali sono emersi solo dai test.
+- **Dopo ogni fix**: aggiornare questo file (tabella di stato + paragrafo di dettaglio) e
+  committare.
+- **Controllare l'integrità dei dati** a fine blocco contro il backup (vedi sotto).
+- Messaggi di commit in italiano, con `Rif: doc/patch.md sezione XX`.
+
+## Ambiente
+```bash
+cd /home/follen/Documents/github/RagTester
+./venv/bin/python …          # python 3.10, dipendenze già installate
+python run.py                # avvia l'app su :5000 (NON ricarica a caldo: serve riavvio)
+```
+- **Backup del DB pre-audit**: `data/rag_tester.db.bak-pre-audit-2026-07-26` (78 MB, gitignorato).
+  Serve per verificare che nessun fix abbia toccato i dati reali:
+  ```bash
+  for t in runs run_results evaluations golden_items projects; do
+    echo "$t: $(sqlite3 data/rag_tester.db.bak-pre-audit-2026-07-26 "SELECT COUNT(*) FROM $t") -> $(sqlite3 data/rag_tester.db "SELECT COUNT(*) FROM $t")"
+  done
+  ```
+  Attesi: `runs 32`, `run_results 2805`, `golden_items 497`, `projects 6`,
+  `evaluations 2488 -> 2491` (+3 sono valutazioni reali dell'utente su run 50, non residui).
+- **Controllo di non-regressione sui numeri della tesi** (devono restare identici):
+  ```sql
+  SELECT r.id, ROUND(AVG((e.answer_correctness+e.context_relevance+e.faithfulness+e.answer_relevance)/4.0),1)
+  FROM runs r JOIN run_results rr ON rr.run_id=r.id JOIN evaluations e ON e.result_id=rr.id
+  WHERE r.id IN (25,26,27,29,30,31) GROUP BY r.id;
+  -- atteso: 78.6 · 71.3 · 94.9 · 94.1 · 94.5 · 97.8
+  ```
+- ⚠️ **Per cancellare dati usa sempre `get_db()`**, mai la CLI `sqlite3`: quest'ultima non
+  attiva `PRAGMA foreign_keys` e lascia righe orfane.
+- Se crei run temporanee per i test, **eliminale a fine test** e verifica i conteggi.
+
+---
+
+## ▶️ BLOCCO 4 — UI e performance (il prossimo da fare)
+
+Obiettivo: chiudere i problemi di **visibilità e reattività** dell'interfaccia. Nessuno di questi
+tocca i punteggi, quindi il rischio metodologico è basso — ma `E1`/`E2` risolvono la frustrazione
+concreta segnalata dall'utente («l'evaluate non si vede più dopo un reload»).
+
+| ID | Cosa fare | File |
+|---|---|---|
+| `E1` | `openRunDetail` deve **riagganciare un job di evaluation attivo**: oggi riavvia solo il poller della *run* (`if (isRunning …) _startRunPolling`). Serve interrogare `/progress` e, se `eval.status` è `running`/`pending`, chiamare `_startEvalPolling`. Senza questo, ricaricare la pagina durante un Evaluate lo rende invisibile per sempre | `runs.js` (~riga 858) |
+| `E2` | **Metà già fatta** nel fix `A1` (`isComplete` accetta `completed`/`completed_with_errors`/`partial`). Resta: rendere valutabili anche le run `cancelled` e `error`, che hanno comunque item `success` | `runs.js` |
+| `E3` | Lo stato dell'evaluation è **invisibile nella lista run**: `refreshRunsList` mostra solo `runs.status` (stato dell'*esecuzione*). Aggiungere un indicatore quando esiste un job `evaluation` attivo | `runs.js`, `routes/runs.py` (`list_runs`) |
+| `E4` | `poll()` non ricontrolla `stopped` **dopo** l'`await`: un tick già in volo completa comunque e può chiamare `openRunDetail`/`refreshRunsList`, sovrascrivendo ciò che l'utente ha appena fatto. Fonte dello "scatto" dell'interfaccia | `ui.js:69-73` |
+| `E5` | `cancelJob` fa `setTimeout(1500)` e assume che l'annullamento sia concluso; con una chiamata LLM in volo può volerci molto di più. Va basato sullo stato reale del job, non su un timer | `runs.js` (~riga 785) |
+| `F-indici` | **Nessun indice su `run_results(run_id)`**: `EXPLAIN QUERY PLAN` dà `SCAN` su 2805 righe, eseguito da `/progress` **ogni 1.5s** più `get_run` e `list_runs`. È la causa diretta della lentezza. Aggiungere `idx_run_results_run` e `idx_run_results_run_status` in `SCHEMA_SQL` | `database.py` |
+| `F-varie` | `busy_timeout` esplicito su SQLite; `_race_or_stop` ha `loop = asyncio.get_event_loop()` mai usato e deprecato; `_get_hardware_info` assegna `cpu_model` due volte (la prima con una *frequenza*) | `database.py`, `runner.py` |
+| `F-guidelines` | `runs.js` usa `fetch()` diretto in 8 punti — **violazione esplicita** di `doc/guidelines.md` («No raw `fetch()` in view files»), nonostante `API.executeRun`/`API.evaluateRun` esistano già in `api.js` | `runs.js`, `api.js` |
+| `G5` | Telemetria d'attesa: il logging c'è già (fix `G3`), manca un campo tipo `waiting_reason` in `async_jobs` per mostrare in UI *perché* un job è fermo | `job_manager.py`, `runs.js` |
+| `G7` | **Lo Stop non interrompe una chiamata LLM in volo**: `client.close()` non sblocca una lettura già in corso (misurato: 30.13s pre-fix vs 30.20s post-fix). Portare in `OllamaClient` il pattern che `runner.py` ha già e che *funziona*: `_race_or_stop` + `task.cancel()` su client asincrono | `llm_client.py` |
+
+**Ordine consigliato**: `F-indici` per primo (una riga, effetto immediato e misurabile sulla
+lentezza), poi `E4` + `E1` + `E3` (visibilità), poi `E5` + `G7` insieme (sono lo stesso problema
+visto da due lati), infine `F-varie`, `F-guidelines`, `E2`, `G5`.
+
+## Dopo il Blocco 4 — resta scoperto
+Item presenti in `doc/patch.md` e **mai assegnati a un blocco**:
+- **`D2`** — `output_token_count` è un **conteggio di parole** (`len(answer.split())`), non di
+  token, e alimenta la metrica «Avg Tok/s» del Digest AI. La risposta OpenAI-compatible espone
+  `usage.completion_tokens` in `raw_response` ed è ignorata. ⚠️ **Ha impatto metodologico**:
+  è una metrica che finisce nella tesi — discutere con l'utente prima di cambiarla, perché
+  cambierebbe numeri già prodotti.
+- **`D3`** — `_coerce_score`: `1.0` (float) → 100, `1` (int) → 1. Stesso significato, esiti
+  opposti.
+- **`D4`** — `status = "error" if answer.startswith("ERROR")`: una risposta legittima che inizia
+  con "ERROR" viene marcata errore; una risposta vuota viene marcata `success`.
+- **`H1-bis`** — semantica esplicita `.env` vs UI tramite flag `settings.seeded` (vedi Fix 1).
+- **`B2`-nota** — la soglia di staleness è 15 minuti: ora è *corretta* perché basata su
+  heartbeat, ma andrebbe rivista se cambia il modello di esecuzione.
+
+## Cosa NON fare
+- Non rieseguire le run del Cap. 8 (25–31) — vedi «Cosa rieseguire» sopra.
+- Non modificare prompt/modello/temperatura del giudice, golden dataset, definizione delle
+  metriche, `top_k=4`.
+- Non riproporre all'utente di documentare nella tesi il cambio di regola di valutazione:
+  decisione già presa (rieseguirà tutto con le regole finali).
 
 ---
 
