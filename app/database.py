@@ -18,6 +18,10 @@ def get_db():
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
+    # Esplicito invece di affidarsi al default di sqlite3.connect: runner,
+    # evaluator e poller scrivono in concorrenza, e un lock contesso deve
+    # attendere invece di far fallire l'intero job con "database is locked".
+    conn.execute("PRAGMA busy_timeout=15000")
     try:
         yield conn
         conn.commit()
@@ -253,6 +257,16 @@ CREATE TABLE IF NOT EXISTS async_jobs (
     created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
+
+-- run_results non aveva alcun indice: ogni query per-run faceva SCAN dell'intera
+-- tabella (2805 righe), e /progress la esegue OGNI 1.5s durante una run, oltre a
+-- get_run e list_runs. È la causa diretta della lentezza dell'interfaccia.
+CREATE INDEX IF NOT EXISTS idx_run_results_run ON run_results(run_id);
+-- Copre il filtro del runner (status='pending' AND is_selected=1) senza toccare
+-- la tabella: le colonne servono tutte all'indice.
+CREATE INDEX IF NOT EXISTS idx_run_results_run_status
+    ON run_results(run_id, status, is_selected);
+CREATE INDEX IF NOT EXISTS idx_runs_project ON runs(project_id);
 
 CREATE INDEX IF NOT EXISTS idx_async_jobs_key ON async_jobs(job_key);
 CREATE INDEX IF NOT EXISTS idx_async_jobs_project ON async_jobs(project_id);
