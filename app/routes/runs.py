@@ -91,6 +91,17 @@ def list_runs(project_id: int):
                       SUM(CASE WHEN rr.status='error' THEN 1 ELSE 0 END) as error_count,
                       SUM(CASE WHEN rr.status='pending' THEN 1 ELSE 0 END) as pending_count,
                       COUNT(e.id) as evaluated_count,
+                      -- Job attivi: senza questo la lista mostrava solo lo stato
+                      -- dell'ESECUZIONE, e una valutazione in corso era invisibile
+                      -- (doc/patch.md E3).
+                      (SELECT j.status FROM async_jobs j
+                        WHERE j.run_id = r.id AND j.job_type = 'evaluation'
+                          AND j.status IN ('running','pending')
+                        ORDER BY j.id DESC LIMIT 1) as eval_job_status,
+                      (SELECT j.status FROM async_jobs j
+                        WHERE j.run_id = r.id AND j.job_type = 'run_execution'
+                          AND j.status IN ('running','pending')
+                        ORDER BY j.id DESC LIMIT 1) as run_job_status,
                       -- `>= 0` esclude il sentinella -1 (valutazione fallita): non è un
                       -- punteggio 0-100 ma un dato mancante, e includerlo falsa la media.
                       -- Stesso criterio degli export (exporter._clean_score).

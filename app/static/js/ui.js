@@ -78,11 +78,24 @@ function poll(fn, intervalMs = 1500) {
   let stopped = false;
   const tick = async () => {
     if (stopped) return;
-    const done = await fn();
+    let done;
+    try {
+      done = await fn();
+    } catch (err) {
+      // Un'eccezione non deve uccidere silenziosamente il poller: si logga e
+      // si riprova al tick successivo.
+      console.warn("[poll] errore nel tick:", err);
+      done = false;
+    }
+    // Ricontrollo DOPO l'await: se nel frattempo è stato chiamato .stop(), il
+    // tick in volo non deve né riprogrammarsi né far proseguire il chiamante.
+    // Senza questo un tick già partito completava comunque e sovrascriveva
+    // quello che l'utente aveva appena fatto (doc/patch.md E4).
+    if (stopped) return;
     if (!done) setTimeout(tick, intervalMs);
   };
   tick();
-  return { stop: () => { stopped = true; } };
+  return { stop: () => { stopped = true; }, get stopped() { return stopped; } };
 }
 
 // ── RAG Endpoint Testing ──────────────────────────────────────────────────────

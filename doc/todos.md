@@ -4,8 +4,9 @@
 > ② «🚀 RIPARTIRE DA QUI» (a metà file) per sapere da dove riprendere → ③ `doc/patch.md`
 > per il dettaglio tecnico dell'item su cui stai lavorando.
 >
-> **Stato al 2026-07-27**: branch `fixes`, working tree pulito, **21 fix completati**
-> (Blocchi 0–3). **Prossimo passo: Blocco 4.**
+> **Stato al 2026-07-27**: branch `fixes`, working tree pulito, **23 fix completati**
+> (Blocchi 0–3 + parte del 4). **Prossimo passo: completare il Blocco 4** — vedi la tabella
+> aggiornata in «🚀 RIPARTIRE DA QUI», gli item già fatti sono marcati ✅.
 
 ---
 
@@ -150,20 +151,24 @@ concreta segnalata dall'utente («l'evaluate non si vede più dopo un reload»).
 
 | ID | Cosa fare | File |
 |---|---|---|
-| `E1` | `openRunDetail` deve **riagganciare un job di evaluation attivo**: oggi riavvia solo il poller della *run* (`if (isRunning …) _startRunPolling`). Serve interrogare `/progress` e, se `eval.status` è `running`/`pending`, chiamare `_startEvalPolling`. Senza questo, ricaricare la pagina durante un Evaluate lo rende invisibile per sempre | `runs.js` (~riga 858) |
+| ✅ `E1` | **FATTO** — `openRunDetail` legge anche `/progress` e riaggancia i poller dei job attivi (run *e* eval) | `runs.js` |
 | `E2` | **Metà già fatta** nel fix `A1` (`isComplete` accetta `completed`/`completed_with_errors`/`partial`). Resta: rendere valutabili anche le run `cancelled` e `error`, che hanno comunque item `success` | `runs.js` |
-| `E3` | Lo stato dell'evaluation è **invisibile nella lista run**: `refreshRunsList` mostra solo `runs.status` (stato dell'*esecuzione*). Aggiungere un indicatore quando esiste un job `evaluation` attivo | `runs.js`, `routes/runs.py` (`list_runs`) |
-| `E4` | `poll()` non ricontrolla `stopped` **dopo** l'`await`: un tick già in volo completa comunque e può chiamare `openRunDetail`/`refreshRunsList`, sovrascrivendo ciò che l'utente ha appena fatto. Fonte dello "scatto" dell'interfaccia | `ui.js:69-73` |
+| ✅ `E3` | **FATTO** — `list_runs` espone `eval_job_status`/`run_job_status`, la lista mostra i badge «▶ ask» / «▶ eval» | `runs.js`, `routes/runs.py` |
+| ✅ `E4` | **FATTO** — `poll()` ricontrolla `stopped` dopo l'`await` e non muore più su eccezione | `ui.js` |
 | `E5` | `cancelJob` fa `setTimeout(1500)` e assume che l'annullamento sia concluso; con una chiamata LLM in volo può volerci molto di più. Va basato sullo stato reale del job, non su un timer | `runs.js` (~riga 785) |
-| `F-indici` | **Nessun indice su `run_results(run_id)`**: `EXPLAIN QUERY PLAN` dà `SCAN` su 2805 righe, eseguito da `/progress` **ogni 1.5s** più `get_run` e `list_runs`. È la causa diretta della lentezza. Aggiungere `idx_run_results_run` e `idx_run_results_run_status` in `SCHEMA_SQL` | `database.py` |
-| `F-varie` | `busy_timeout` esplicito su SQLite; `_race_or_stop` ha `loop = asyncio.get_event_loop()` mai usato e deprecato; `_get_hardware_info` assegna `cpu_model` due volte (la prima con una *frequenza*) | `database.py`, `runner.py` |
+| ✅ `F-indici` | **FATTO** — 3 indici. Misurato: `/progress` **3.0x**, query pending del runner **401x**, `list_runs` **103x**. Aggiunto anche `busy_timeout=15000` | `database.py` |
+| `F-varie` | ~~`busy_timeout`~~ (fatto); resta: `_race_or_stop` ha `loop = asyncio.get_event_loop()` mai usato e deprecato; `_get_hardware_info` assegna `cpu_model` due volte (la prima con una *frequenza*) | `database.py`, `runner.py` |
 | `F-guidelines` | `runs.js` usa `fetch()` diretto in 8 punti — **violazione esplicita** di `doc/guidelines.md` («No raw `fetch()` in view files»), nonostante `API.executeRun`/`API.evaluateRun` esistano già in `api.js` | `runs.js`, `api.js` |
 | `G5` | Telemetria d'attesa: il logging c'è già (fix `G3`), manca un campo tipo `waiting_reason` in `async_jobs` per mostrare in UI *perché* un job è fermo | `job_manager.py`, `runs.js` |
 | `G7` | **Lo Stop non interrompe una chiamata LLM in volo**: `client.close()` non sblocca una lettura già in corso (misurato: 30.13s pre-fix vs 30.20s post-fix). Portare in `OllamaClient` il pattern che `runner.py` ha già e che *funziona*: `_race_or_stop` + `task.cancel()` su client asincrono | `llm_client.py` |
 
-**Ordine consigliato**: `F-indici` per primo (una riga, effetto immediato e misurabile sulla
-lentezza), poi `E4` + `E1` + `E3` (visibilità), poi `E5` + `G7` insieme (sono lo stesso problema
-visto da due lati), infine `F-varie`, `F-guidelines`, `E2`, `G5`.
+**Rimangono da fare**, in ordine consigliato: `E5` + `G7` insieme (sono lo stesso problema visto
+da due lati: lo Stop non interrompe davvero, e la UI finge che sia concluso dopo 1.5s), poi
+`F-varie`, `F-guidelines`, `E2`, `G5`.
+
+> Nota su `E5`+`G7`: `G7` è la causa (una `client.close()` non sblocca una lettura HTTP già in
+> corso — misurato 30.13s pre-fix vs 30.20s post-fix), `E5` è il sintomo lato UI. Il pattern
+> corretto esiste già e funziona: `_race_or_stop` + `task.cancel()` in `runner.py`.
 
 ## Dopo il Blocco 4 — resta scoperto
 Item presenti in `doc/patch.md` e **mai assegnati a un blocco**:

@@ -202,7 +202,11 @@ async function refreshRunsList(pid) {
           <td class="text-mono"><span data-run-items="${r.id}">${r.success_count || 0}/${r.total_items || 0}</span></td>
           <td class="text-mono"><span data-run-evaluated="${r.id}">${r.evaluated_count || 0}/${r.success_count || 0}</span></td>
           <td class="text-mono"><span data-run-avg="${r.id}">${avgScore}</span></td>
-          <td>${statusBadge(r.status)}</td>
+          <td>
+            ${statusBadge(r.status)}
+            ${r.run_job_status ? `<span class="status-badge status-running" title="Esecuzione in corso">▶ ask</span>` : ""}
+            ${r.eval_job_status ? `<span class="status-badge status-running" title="Valutazione in corso">▶ eval</span>` : ""}
+          </td>
           <td class="text-muted">${r.created_at.slice(0, 10)}</td>
           <td>
             <div class="btn-row">
@@ -808,10 +812,15 @@ async function cancelJob(rid, type) {
 // ── Run detail ────────────────────────────────────────────────────────────────
 
 async function openRunDetail(pid, rid, options = {}) {
-  const [runData, summary] = await Promise.all([
+  // Si legge anche /progress: serve a sapere se c'è un job ATTIVO da
+  // riagganciare. Senza, ricaricando la pagina durante un Evaluate il job
+  // continuava lato server ma la UI non lo mostrava mai più (doc/patch.md E1).
+  const [runData, summary, progress] = await Promise.all([
     API.getRun(pid, rid),
     API.getRunSummary(pid, rid).catch(() => ({})),
+    API.getRunProgress(pid, rid).catch(() => ({})),
   ]);
+  const _active = s => s === "running" || s === "pending";
   const { run, results } = runData;
   const wrap = document.getElementById("run-detail-wrap");
 
@@ -870,9 +879,12 @@ async function openRunDetail(pid, rid, options = {}) {
 
   _renderResultsSectionInto(pid, rid);
 
-  // Only auto-start the poller if explicitly requested (not when called from
-  // within an already-running poller tick, which passes skipPollerStart=true)
-  if (isRunning && !options.skipPollerStart) _startRunPolling(pid, rid);
+  // Riaggancia i poller dei job effettivamente attivi. skipPollerStart evita di
+  // rilanciarli quando questa funzione è chiamata da dentro un tick del poller.
+  if (!options.skipPollerStart) {
+    if (isRunning || _active(progress.run?.status)) _startRunPolling(pid, rid);
+    if (_active(progress.eval?.status)) _startEvalPolling(pid, rid);
+  }
 }
 
 function _renderResultsSectionInto(pid, rid) {
