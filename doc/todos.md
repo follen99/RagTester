@@ -94,8 +94,12 @@ Ogni fix = un commit isolato, verificato prima di passare al successivo.
 
 # 🚀 RIPARTIRE DA QUI — handoff per la prossima sessione
 
-> Aggiornato: 2026-07-27. Lo stato è: **Blocchi 0, 1, 2, 3 completati (21 fix, 21 commit)**
-> sul branch `fixes`, working tree pulito. **Il prossimo passo è il Blocco 4.**
+> Aggiornato: 2026-07-27. Stato: **Blocchi 0–3 completati + Blocco 4 iniziato — 23 fix**
+> sul branch `fixes`, working tree pulito.
+>
+> **Del Blocco 4 sono già fatti** `F-indici` (+`busy_timeout`), `E1`, `E3`, `E4` — marcati ✅
+> nella tabella qui sotto. **Riprendi da `E5`+`G7`**, che sono lo stesso problema visto da due
+> lati e vanno affrontati insieme.
 
 ## Contesto minimo per capire cosa stai facendo
 1. Leggi la sezione **«LEGGI PRIMA — vincoli non negoziabili»** in cima a questo file. Non è
