@@ -647,6 +647,21 @@ select.form-control { cursor: pointer; }
 .status-icon.pending { background: var(--bg-3); color: var(--text-3); }
 .status-icon.error { background: var(--red-dim); color: var(--red); }
 .status-icon.running { background: var(--accent-dim); color: var(--accent); animation: pulse 1.5s infinite; }
+.status-icon.processing-ask { background: var(--accent-dim); color: var(--accent); animation: spin 1s linear infinite; }
+.status-icon.processing-eval { background: var(--yellow-dim); color: var(--yellow); animation: spin 1s linear infinite; }
+
+/* Riga in elaborazione: solo la riga corrente (una per tipo) anima, quindi il
+   costo di repaint è trascurabile — niente da ottimizzare con transform/opacity. */
+tr.row-processing-ask td { animation: rowProcessingAsk 1.4s ease-in-out infinite; }
+tr.row-processing-eval td { animation: rowProcessingEval 1.4s ease-in-out infinite; }
+@keyframes rowProcessingAsk {
+  0%, 100% { background-color: var(--accent-dim); }
+  50% { background-color: transparent; }
+}
+@keyframes rowProcessingEval {
+  0%, 100% { background-color: var(--yellow-dim); }
+  50% { background-color: transparent; }
+}
 
 .eval-bars-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--border); }
 .bar-row { display: flex; align-items: center; gap: 10px; font-size: 11px; font-family: var(--mono); }

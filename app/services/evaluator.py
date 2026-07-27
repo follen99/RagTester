@@ -381,6 +381,14 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None, 
             stats["cancelled"] = True
             return stats
 
+        # Annuncia l'item PRIMA di valutarlo: il tick post-item arriva solo a
+        # giudizio ricevuto, quindi senza questo il frontend evidenziava sempre
+        # la domanda appena valutata invece di quella in corso.
+        if progress_callback and progress_callback(i, total, row["query"]) is False:
+            logger.info("Evaluation for run %d cancelled before item %d", run_id, i)
+            stats["cancelled"] = True
+            return stats
+
         item = dict(row)
         judgement = _evaluate_single(item, settings, stop_event=stop_event)
 

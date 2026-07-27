@@ -399,6 +399,14 @@ async def run_tests_for_run(run_id: int, progress_callback=None, stop_event=None
             _set_run_status(run_id, "cancelled")
             return
 
+        # Annuncia l'item PRIMA di sottometterlo al RAG: il tick post-item arriva
+        # solo a risposta ricevuta, quindi senza questo il frontend evidenziava
+        # sempre la domanda appena finita invece di quella in corso.
+        if progress_callback and progress_callback(i, total, row["query"], "processing") is False:
+            logger.info("Run %d cancelled before item %d", run_id, i)
+            _set_run_status(run_id, "cancelled")
+            return
+
         try:
             answer, contexts, latency, raw_response, attempts, last_error = await _query_rag_with_retry(
                 endpoint, row["query"], top_k, stop_event

@@ -21,9 +21,23 @@ function _getRunViewState(rid) {
       sort: "default",
       results: [],
       hasEvals: false,
+      // Domanda attualmente in elaborazione (troncata a 100 char, come fa il
+      // backend in `_progress()`), separata per tipo così Ask ed Evaluate
+      // possono mostrare ciascuno la propria icona anche se, in teoria,
+      // corressero in parallelo sulla stessa run.
+      currentAskQuery: null,
+      currentEvalQuery: null,
     });
   }
   return _runViewState.get(rid);
+}
+
+// Icona animata che indica la domanda correntemente in elaborazione. Colore
+// diverso per Ask (accent/blu) ed Evaluate (yellow), vedi .processing-ask /
+// .processing-eval in main.css.
+function _processingIcon(type) {
+  const label = type === "ask" ? "In elaborazione (Ask)" : "In elaborazione (Evaluate)";
+  return `<span class="status-icon processing-${type}" style="flex-shrink:0" title="${label}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"></line><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"></line><line x1="2" y1="12" x2="6" y2="12"></line><line x1="18" y1="12" x2="22" y2="12"></line><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"></line><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"></line></svg></span>`;
 }
 
 function _isSelectedResult(r) {
@@ -683,13 +697,15 @@ function _startRunPolling(pid, rid) {
       console.log("[runPoller] tick — run.status:", rp.status, "done:", rp.done, "/", rp.total, "results:", prog.results?.length);
       _updateProgressUI(rid, rp, "run");
 
+      const state = _getRunViewState(rid);
+      state.currentAskQuery = rp.status === "running" ? (rp.current_query || null) : null;
+
       if (Array.isArray(prog.results)) {
-        const state = _getRunViewState(rid);
         state.results = prog.results;
         state.hasEvals = prog.results.some(r => r.answer_correctness != null);
         _refreshRunListRowFromResults(rid, prog.results);
-        try { _renderResultsSectionInto(pid, rid); } catch (_) { }
       }
+      try { _renderResultsSectionInto(pid, rid); } catch (_) { }
 
       if (rp.status === "done" || rp.status === "error" || rp.status === "cancelled") {
         _runPollHandle = null;
@@ -717,14 +733,16 @@ function _startEvalPolling(pid, rid) {
       const ep = prog.eval || {};
       _updateProgressUI(rid, ep, "eval");
 
+      const state = _getRunViewState(rid);
+      state.currentEvalQuery = ep.status === "running" ? (ep.current_query || null) : null;
+
       if (Array.isArray(prog.results)) {
-        const state = _getRunViewState(rid);
         state.results = prog.results;
         state.hasEvals = prog.results.some(r => r.answer_correctness != null);
         _refreshRunListRowFromResults(rid, prog.results);
-        try { _renderResultsSectionInto(pid, rid); } catch (_) { }
-        try { _updateSummaryMetrics(rid); } catch (_) { }
       }
+      try { _renderResultsSectionInto(pid, rid); } catch (_) { }
+      try { _updateSummaryMetrics(rid); } catch (_) { }
 
       if (ep.status === "done" || ep.status === "error" || ep.status === "cancelled") {
         _evalPollHandle = null;
@@ -832,6 +850,8 @@ async function openRunDetail(pid, rid, options = {}) {
   const state = _getRunViewState(rid);
   state.results = results;
   state.hasEvals = hasEvals;
+  state.currentAskQuery = _active(progress.run?.status) ? (progress.run.current_query || null) : null;
+  state.currentEvalQuery = _active(progress.eval?.status) ? (progress.eval.current_query || null) : null;
 
   wrap.innerHTML = `
     <div class="card">
@@ -894,7 +914,7 @@ function _renderResultsSectionInto(pid, rid) {
   });
 
   try {
-    target.innerHTML = _renderResultsSection(pid, rid, state.results, state.hasEvals, state.filter, state.sort, state.categoryFilter);
+    target.innerHTML = _renderResultsSection(pid, rid, state.results, state.hasEvals, state.filter, state.sort, state.categoryFilter, state.currentAskQuery, state.currentEvalQuery);
   } catch (err) {
     console.error("[_renderResultsSectionInto] render error:", err);
     return; // don't wipe expanded state on error
@@ -909,7 +929,7 @@ function _renderResultsSectionInto(pid, rid) {
   _updateSummaryMetrics(rid);
 }
 
-function _renderResultsSection(pid, rid, results, hasEvals, filter, sort, categoryFilter) {
+function _renderResultsSection(pid, rid, results, hasEvals, filter, sort, categoryFilter, currentAskQuery, currentEvalQuery) {
   const visible = _visibleResultsForView(results, filter, sort, categoryFilter);
   const selectedCount = visible.filter(_isSelectedResult).length;
   const allSelected = visible.length > 0 && selectedCount === visible.length;
@@ -945,7 +965,7 @@ function _renderResultsSection(pid, rid, results, hasEvals, filter, sort, catego
         </select>
       </div>
     </div>
-    ${_renderResultsTable(pid, rid, visible, hasEvals, allSelected)}
+    ${_renderResultsTable(pid, rid, visible, hasEvals, allSelected, currentAskQuery, currentEvalQuery)}
   `;
 }
 
@@ -1048,7 +1068,7 @@ function _updateSummaryMetrics(rid) {
 
 // ── Results table ─────────────────────────────────────────────────────────────
 
-function _renderResultsTable(pid, rid, results, hasEvals, allSelected) {
+function _renderResultsTable(pid, rid, results, hasEvals, allSelected, currentAskQuery, currentEvalQuery) {
   if (!results.length) return '<div class="empty-state">No results yet</div>';
 
   // Responsive: on small screens collapse some columns
@@ -1068,12 +1088,27 @@ function _renderResultsTable(pid, rid, results, hasEvals, allSelected) {
           </tr>
         </thead>
         <tbody>
-          ${results.map((r, i) => `
-            <tr class="${r.status === 'error' ? 'row-error' : ''}">
+          ${results.map((r, i) => {
+    // Il backend tronca a 100 char (`query[:100]`) prima di pubblicare
+    // current_query nel progress: si confronta con lo stesso troncamento
+    // per capire se questa è la riga in elaborazione in questo momento.
+    const qTrunc = (r.query || "").slice(0, 100);
+    const isCurrentAsk = !!currentAskQuery && qTrunc === currentAskQuery;
+    const isCurrentEval = !!currentEvalQuery && qTrunc === currentEvalQuery;
+    const rowClass = [
+      r.status === 'error' ? 'row-error' : '',
+      isCurrentAsk ? 'row-processing-ask' : '',
+      isCurrentEval ? 'row-processing-eval' : '',
+    ].filter(Boolean).join(' ');
+    return `
+            <tr class="${rowClass}">
               <td><input type="checkbox" ${_isSelectedResult(r) ? "checked" : ""} onchange="toggleResultSelection(${pid}, ${rid}, ${r.id}, this.checked)" /></td>
               <td class="text-mono text-muted">${i + 1}</td>
               <td class="col-query">
-                <span class="truncate query-truncate" title="${esc(r.query)}">${esc(r.query)}</span>
+                <span style="display:flex;align-items:center;gap:6px;min-width:0">
+                  ${isCurrentAsk ? _processingIcon('ask') : ""}${isCurrentEval ? _processingIcon('eval') : ""}
+                  <span class="truncate query-truncate" style="min-width:0;flex:1" title="${esc(r.query)}">${esc(r.query)}</span>
+                </span>
               </td>
               <td>${esc(_normalizeCategory(r))}</td>
               <td class="col-hide-sm">${getIcon(r.status, 'ask')}</td>
@@ -1088,7 +1123,8 @@ function _renderResultsTable(pid, rid, results, hasEvals, allSelected) {
                 ${_renderResultDetail(pid, rid, r, hasEvals)}
               </td>
             </tr>
-          `).join("")}
+          `;
+  }).join("")}
         </tbody>
       </table>
     </div>
