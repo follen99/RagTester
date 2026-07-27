@@ -63,6 +63,16 @@ const API = {
   getRunSummary: (pid, rid) => API.get(`/api/projects/${pid}/runs/${rid}/summary`),
   getRunProgress: (pid, rid) => API.get(`/api/projects/${pid}/runs/${rid}/progress`),
   resetRunJobs: (pid, rid) => API.post(`/api/projects/${pid}/runs/${rid}/jobs/reset`),
+  cancelRunJob: (pid, rid, type) => API.post(
+    `/api/projects/${pid}/runs/${rid}/${type === 'run' ? 'execute' : 'evaluate'}/cancel`),
+  jobsHealthCheck: (pid) => API.get(`/api/projects/${pid}/runs/health-check`),
+  resetStaleJobs: (pid) => API.post(`/api/projects/${pid}/runs/health-check/reset-stale`),
+  executeRunMode: (pid, rid, body) => API.post(`/api/projects/${pid}/runs/${rid}/execute`, body),
+  evaluateRunMode: (pid, rid, body) => API.post(`/api/projects/${pid}/runs/${rid}/evaluate`, body),
+  exportRunData: (pid, rid, withEval) => API.get(`/api/projects/${pid}/runs/${rid}/export-data?with_eval=${withEval ? 1 : 0}`),
+  clearResultEvaluation: (pid, rid, resId) => API.delete(`/api/projects/${pid}/runs/${rid}/results/${resId}/evaluation`),
+  clearResultAnswer: (pid, rid, resId) => API.delete(`/api/projects/${pid}/runs/${rid}/results/${resId}/answer`),
+  deleteRunResult: (pid, rid, resId) => API.delete(`/api/projects/${pid}/runs/${rid}/results/${resId}`),
   exportRun: (pid, rid, ev) => API.get(`/api/projects/${pid}/runs/${rid}/export${ev ? "?evaluated=true" : ""}`),
   deleteRun: (pid, rid) => API.delete(`/api/projects/${pid}/runs/${rid}`),
 

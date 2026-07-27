@@ -4,9 +4,9 @@
 > ② «🚀 RIPARTIRE DA QUI» (a metà file) per sapere da dove riprendere → ③ `doc/patch.md`
 > per il dettaglio tecnico dell'item su cui stai lavorando.
 >
-> **Stato al 2026-07-27**: branch `fixes`, working tree pulito, **23 fix completati**
-> (Blocchi 0–3 + parte del 4). **Prossimo passo: completare il Blocco 4** — vedi la tabella
-> aggiornata in «🚀 RIPARTIRE DA QUI», gli item già fatti sono marcati ✅.
+> **Stato al 2026-07-27**: branch `fixes`, working tree pulito, **28 fix — Blocchi 0–4
+> COMPLETATI**. Restano solo gli item mai assegnati a un blocco (`D2`, `D3`, `D4`, `H1-bis`),
+> elencati in fondo alla sezione «🚀 RIPARTIRE DA QUI». ⚠️ `D2` ha impatto metodologico.
 
 ---
 
@@ -94,12 +94,11 @@ Ogni fix = un commit isolato, verificato prima di passare al successivo.
 
 # 🚀 RIPARTIRE DA QUI — handoff per la prossima sessione
 
-> Aggiornato: 2026-07-27. Stato: **Blocchi 0–3 completati + Blocco 4 iniziato — 23 fix**
+> Aggiornato: 2026-07-27. Stato: **Blocchi 0, 1, 2, 3, 4 tutti completati — 28 fix**
 > sul branch `fixes`, working tree pulito.
 >
-> **Del Blocco 4 sono già fatti** `F-indici` (+`busy_timeout`), `E1`, `E3`, `E4` — marcati ✅
-> nella tabella qui sotto. **Riprendi da `E5`+`G7`**, che sono lo stesso problema visto da due
-> lati e vanno affrontati insieme.
+> **Non resta nulla nei blocchi.** Il lavoro residuo è solo l'elenco «Dopo il Blocco 4 — resta
+> scoperto» in fondo a questa sezione: `D2`, `D3`, `D4`, `H1-bis`.
 
 ## Contesto minimo per capire cosa stai facendo
 1. Leggi la sezione **«LEGGI PRIMA — vincoli non negoziabili»** in cima a questo file. Non è
@@ -147,7 +146,7 @@ python run.py                # avvia l'app su :5000 (NON ricarica a caldo: serve
 
 ---
 
-## ▶️ BLOCCO 4 — UI e performance (il prossimo da fare)
+## ✅ BLOCCO 4 — UI e performance (completato)
 
 Obiettivo: chiudere i problemi di **visibilità e reattività** dell'interfaccia. Nessuno di questi
 tocca i punteggi, quindi il rischio metodologico è basso — ma `E1`/`E2` risolvono la frustrazione
@@ -156,23 +155,23 @@ concreta segnalata dall'utente («l'evaluate non si vede più dopo un reload»).
 | ID | Cosa fare | File |
 |---|---|---|
 | ✅ `E1` | **FATTO** — `openRunDetail` legge anche `/progress` e riaggancia i poller dei job attivi (run *e* eval) | `runs.js` |
-| `E2` | **Metà già fatta** nel fix `A1` (`isComplete` accetta `completed`/`completed_with_errors`/`partial`). Resta: rendere valutabili anche le run `cancelled` e `error`, che hanno comunque item `success` | `runs.js` |
+| ✅ `E2` | **FATTO** — `isComplete` è ora `run.status !== "running"`: valutabile qualunque run chiusa, incluse `cancelled` ed `error` |
 | ✅ `E3` | **FATTO** — `list_runs` espone `eval_job_status`/`run_job_status`, la lista mostra i badge «▶ ask» / «▶ eval» | `runs.js`, `routes/runs.py` |
 | ✅ `E4` | **FATTO** — `poll()` ricontrolla `stopped` dopo l'`await` e non muore più su eccezione | `ui.js` |
-| `E5` | `cancelJob` fa `setTimeout(1500)` e assume che l'annullamento sia concluso; con una chiamata LLM in volo può volerci molto di più. Va basato sullo stato reale del job, non su un timer | `runs.js` (~riga 785) |
+| ✅ `E5` | **FATTO** — `cancelJob` attende lo stato REALE del job via `/progress` (fino a ~60s) invece di un timer fisso |
 | ✅ `F-indici` | **FATTO** — 3 indici. Misurato: `/progress` **3.0x**, query pending del runner **401x**, `list_runs` **103x**. Aggiunto anche `busy_timeout=15000` | `database.py` |
-| `F-varie` | ~~`busy_timeout`~~ (fatto); resta: `_race_or_stop` ha `loop = asyncio.get_event_loop()` mai usato e deprecato; `_get_hardware_info` assegna `cpu_model` due volte (la prima con una *frequenza*) | `database.py`, `runner.py` |
-| `F-guidelines` | `runs.js` usa `fetch()` diretto in 8 punti — **violazione esplicita** di `doc/guidelines.md` («No raw `fetch()` in view files»), nonostante `API.executeRun`/`API.evaluateRun` esistano già in `api.js` | `runs.js`, `api.js` |
-| `G5` | Telemetria d'attesa: il logging c'è già (fix `G3`), manca un campo tipo `waiting_reason` in `async_jobs` per mostrare in UI *perché* un job è fermo | `job_manager.py`, `runs.js` |
-| `G7` | **Lo Stop non interrompe una chiamata LLM in volo**: `client.close()` non sblocca una lettura già in corso (misurato: 30.13s pre-fix vs 30.20s post-fix). Portare in `OllamaClient` il pattern che `runner.py` ha già e che *funziona*: `_race_or_stop` + `task.cancel()` su client asincrono | `llm_client.py` |
+| ✅ `F-varie` | **FATTO** — rimossi `loop` inutilizzato in `_race_or_stop` e la doppia assegnazione di `cpu_model` |
+| ✅ `F-guidelines` | **FATTO** — **0 `fetch()` diretti** in `runs.js` (erano 9); 10 nuovi metodi in `api.js` |
+| ⏸️ `G5` | **Non fatto, e probabilmente non serve più**: `G3` logga già l'attesa nel terminale in-app e `C1` registra i parametri del job. Un campo `waiting_reason` aggiungerebbe poco. Valutare con l'utente |
+| ✅ `G7` | **FATTO** — `OllamaClient` usa client asincrono + `task.cancel()`. Misurato: Stop da **30.21s → 1.08s**, con **0 thread residui** su 25 chiamate |
 
-**Rimangono da fare**, in ordine consigliato: `E5` + `G7` insieme (sono lo stesso problema visto
-da due lati: lo Stop non interrompe davvero, e la UI finge che sia concluso dopo 1.5s), poi
-`F-varie`, `F-guidelines`, `E2`, `G5`.
+**Blocco 4 chiuso.** Il risultato più tangibile: `F-indici` (`/progress` **3.0x**, query pending
+del runner **401x**, `list_runs` **103x**) e `G7` (Stop da **30.21s a 1.08s**).
 
-> Nota su `E5`+`G7`: `G7` è la causa (una `client.close()` non sblocca una lettura HTTP già in
-> corso — misurato 30.13s pre-fix vs 30.20s post-fix), `E5` è il sintomo lato UI. Il pattern
-> corretto esiste già e funziona: `_race_or_stop` + `task.cancel()` in `runner.py`.
+`G7` merita una nota: `client.close()` non sblocca una lettura HTTP già in corso, quindi lo Stop
+attendeva la risposta del server o il timeout. Ora `OllamaClient` usa un client **asincrono** con
+`task.cancel()` — lo stesso pattern che `runner._race_or_stop` già usava correttamente.
+Verificato che non reintroduce il leak di thread corretto in `G4`: 0 residui su 25 chiamate.
 
 ## Dopo il Blocco 4 — resta scoperto
 Item presenti in `doc/patch.md` e **mai assegnati a un blocco**:

@@ -88,10 +88,10 @@ def _get_hardware_info() -> dict:
     }
     # CPU & RAM via psutil
     try:
-        import psutil
-        info["cpu_model"] = psutil.cpu_freq().max if hasattr(psutil, "cpu_freq") else None  # not ideal; use cpu_name if available?
-        # Alternative: use platform
         import platform
+        import psutil
+        # platform.processor() e' il modello; psutil.cpu_freq().max e' una
+        # FREQUENZA e finiva erroneamente in cpu_model prima di essere sovrascritta.
         info["cpu_model"] = platform.processor() or None
         mem = psutil.virtual_memory()
         info["ram_total_gb"] = round(mem.total / (1024 ** 3), 1)
@@ -227,7 +227,6 @@ async def _race_or_stop(coro, stop_event):
     if stop_event is None:
         return await coro
 
-    loop = asyncio.get_event_loop()
     task = asyncio.ensure_future(coro)
 
     async def _watcher():

@@ -122,8 +122,7 @@ async function renderRunsTab(pid) {
 
 async function _checkBootHealth(pid) {
   try {
-    const res = await fetch(`/api/projects/${pid}/runs/health-check`);
-    const data = await res.json();
+    const data = await API.jobsHealthCheck(pid);
     const stale = data.stale_jobs || [];
     if (!stale.length) return;
 
@@ -166,7 +165,7 @@ async function _checkBootHealth(pid) {
 
 async function _resetStaleJobs(pid) {
   try {
-    await fetch(`/api/projects/${pid}/runs/health-check/reset-stale`, { method: 'POST' });
+    await API.resetStaleJobs(pid);
     closeModal();
     toast('Job resettati. Le run coinvolte sono state marcate come errore.', 'info');
     await refreshRunsList(pid);
@@ -608,16 +607,7 @@ async function executeRun(pid, rid, overrideMode = null) {
   }
 
   try {
-    const res = await fetch(`/api/projects/${pid}/runs/${rid}/execute`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: overrideMode })
-    });
-    const data = await res.json();
-    if (data.error) {
-      toast(data.error, "error");
-      return;
-    }
+    await API.executeRunMode(pid, rid, { mode: overrideMode });
     toast("Run started", "info");
     await refreshRunsList(pid);
     await openRunDetail(pid, rid);
@@ -664,16 +654,7 @@ async function startEvaluation(pid, rid, overrideMode = null) {
   }
 
   try {
-    const res = await fetch(`/api/projects/${pid}/runs/${rid}/evaluate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: overrideMode })
-    });
-    const data = await res.json();
-    if (data.error) {
-      toast(data.error, "error");
-      return;
-    }
+    await API.evaluateRunMode(pid, rid, { mode: overrideMode });
     toast("Evaluation started", "info");
     _startEvalPolling(pid, rid);
   } catch (e) { toast(e.message, "error"); }
@@ -779,10 +760,6 @@ function _updateProgressUI(rid, prog, type) {
 }
 
 async function cancelJob(rid, type) {
-  const endpoint = type === 'run'
-    ? `/api/projects/${_currentPid}/runs/${rid}/execute/cancel`
-    : `/api/projects/${_currentPid}/runs/${rid}/evaluate/cancel`;
-
   // Immediately stop the poller so we don't keep polling a cancelling job
   if (type === 'run' && _runPollHandle) { _runPollHandle.stop(); _runPollHandle = null; }
   if (type === 'eval' && _evalPollHandle) { _evalPollHandle.stop(); _evalPollHandle = null; }
@@ -792,18 +769,32 @@ async function cancelJob(rid, type) {
   if (btn) { btn.disabled = true; btn.textContent = 'Stopping…'; }
 
   try {
-    const res = await fetch(endpoint, { method: 'POST' });
-    const data = await res.json();
+    const data = await API.cancelRunJob(_currentPid, rid, type);
     if (data.status === 'no_active_job') {
       toast('Nessun job attivo da fermare', 'info');
     } else {
-      toast('Stop inviato — attendi completamento operazione corrente…', 'info');
+      toast('Stop inviato…', 'info');
     }
-    // Refresh after a short delay to pick up the cancelled state
-    setTimeout(async () => {
-      await refreshRunsList(_currentPid);
-      await openRunDetail(_currentPid, rid);
-    }, 1500);
+    // Si attende lo stato REALE del job invece di assumere che 1.5s bastino:
+    // una chiamata LLM in volo può richiedere molto di più, e con un timer
+    // fisso la UI mostrava uno stato stantio senza più alcun poller attivo
+    // (doc/patch.md E5).
+    const key = type === 'run' ? 'run' : 'eval';
+    for (let i = 0; i < 40; i++) {                 // fino a ~60s
+      await new Promise(r => setTimeout(r, 1500));
+      let prog;
+      try {
+        prog = await API.getRunProgress(_currentPid, rid);
+      } catch (_) { continue; }
+      const st = prog?.[key]?.status;
+      if (!st || ['cancelled', 'done', 'error'].includes(st)) {
+        toast('Operazione interrotta', 'success');
+        break;
+      }
+      if (i === 3) toast('Attendo la fine della chiamata in corso…', 'info');
+    }
+    await refreshRunsList(_currentPid);
+    await openRunDetail(_currentPid, rid);
   } catch (e) {
     toast('Errore durante lo stop', 'error');
   }
@@ -831,7 +822,9 @@ async function openRunDetail(pid, rid, options = {}) {
   // Una run chiusa è valutabile anche se non tutto è andato a buon fine: gli item
   // in 'success' ci sono comunque. Restringere a "completed" lasciava senza
   // pulsante Evaluate proprio le run parziali o con errori.
-  const isComplete = ["completed", "completed_with_errors", "partial"].includes(run.status);
+  // Anche 'cancelled' ed 'error': hanno comunque item in 'success' da valutare.
+  // Escluso solo 'running', dove il set di risultati sta ancora cambiando.
+  const isComplete = run.status !== "running";
 
   const askBtnText = selectedResults.some(r => r.status !== "pending") ? "Re-Ask" : "Ask";
   const evalBtnText = evalState.evaluatedAnswered.length > 0 ? "Re-Evaluate" : "Evaluate";
@@ -1557,22 +1550,7 @@ async function exportRunData(pid, rid, withEval) {
   }
 
   try {
-    const res = await fetch(`/api/projects/${pid}/runs/${rid}/export-data?with_eval=${withEval ? 1 : 0}`, {
-      method: 'GET',
-      headers: { 'Content-Type': 'application/json' },
-    });
-
-    if (!res.ok) {
-      let errMsg = 'Errore nell\'esportazione';
-      try {
-        const err = await res.json();
-        errMsg = err.error || errMsg;
-      } catch (_) { }
-      toast(errMsg, 'error');
-      return;
-    }
-
-    const data = await res.json();
+    const data = await API.exportRunData(pid, rid, withEval);
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -1839,15 +1817,7 @@ async function keepOrphanRunQuestions(pid, rid, added, orphanCount) {
 async function clearResultEvaluation(pid, rid, resultId) {
   if (!confirm("Sei sicuro di voler rimuovere la valutazione per questa domanda?")) return;
   try {
-    const res = await fetch(`/api/projects/${pid}/runs/${rid}/results/${resultId}/evaluation`, {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json" }
-    });
-    if (!res.ok) {
-      const data = await res.json();
-      toast(data.error || "Errore nella rimozione della valutazione", "error");
-      return;
-    }
+    await API.clearResultEvaluation(pid, rid, resultId);
     toast("Valutazione rimossa", "success");
     await openRunDetail(pid, rid);
   } catch (e) {
@@ -1858,15 +1828,7 @@ async function clearResultEvaluation(pid, rid, resultId) {
 async function clearResultGeneratedAnswer(pid, rid, resultId) {
   if (!confirm("Sei sicuro di voler rimuovere la risposta generata? ATTENZIONE: Questo eliminerà anche la relativa valutazione per questa domanda.")) return;
   try {
-    const res = await fetch(`/api/projects/${pid}/runs/${rid}/results/${resultId}/answer`, {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json" }
-    });
-    if (!res.ok) {
-      const data = await res.json();
-      toast(data.error || "Errore nella rimozione della risposta generata", "error");
-      return;
-    }
+    await API.clearResultAnswer(pid, rid, resultId);
     toast("Risposta e valutazione rimosse", "success");
     await openRunDetail(pid, rid);
   } catch (e) {
@@ -1877,15 +1839,7 @@ async function clearResultGeneratedAnswer(pid, rid, resultId) {
 async function removeResultFromRun(pid, rid, resultId) {
   if (!confirm("Sei sicuro di voler rimuovere questa domanda dalla list della run? (Verrà eliminata per sempre da questa esecuzione).")) return;
   try {
-    const res = await fetch(`/api/projects/${pid}/runs/${rid}/results/${resultId}`, {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json" }
-    });
-    if (!res.ok) {
-      const data = await res.json();
-      toast(data.error || "Errore nella rimozione della query", "error");
-      return;
-    }
+    await API.deleteRunResult(pid, rid, resultId);
     toast("Domanda rimossa dalla run", "success");
     await refreshRunsList(pid);
     await openRunDetail(pid, rid);

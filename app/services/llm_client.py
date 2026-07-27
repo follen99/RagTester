@@ -5,6 +5,7 @@ Provider and model are resolved at call time from settings.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -130,6 +131,10 @@ def _fit_prompt(prompt: str) -> tuple[str, int]:
 
 class RateLimitTimeout(RuntimeError):
     """Raised when a rate-limit wait would exceed LLM_MAX_WAIT_SEC."""
+
+
+class _GenerationCancelled(Exception):
+    """Uso interno: la chiamata è stata annullata dallo stop_event."""
 
 
 def _seconds_to_utc_midnight() -> float:
@@ -347,39 +352,46 @@ class OllamaClient:
             },
         }
 
-        client = httpx.Client(timeout=httpx.Timeout(timeout, connect=10.0))
-        call_finished = threading.Event()
-        _stop_watcher: threading.Thread | None = None
+        if stop_event and stop_event.is_set():
+            raise StopIteration("cancelled before Ollama call")
 
-        def _watch_stop():
+        async def _post() -> dict:
             """
-            Closes the httpx client if stop_event fires while the call is in flight.
+            Esegue la POST come task asincrono, così `task.cancel()` interrompe
+            davvero la lettura del socket.
 
-            Waits on BOTH stop_event and call_finished: on a call that completes
-            normally stop_event never fires, so waiting on it alone left this
-            thread parked on Event.wait() forever — one leaked thread (and one
-            retained httpx client) per LLM call, for the whole process lifetime.
-            See doc/patch.md section G4.
+            La versione precedente chiamava `client.close()` da un thread
+            guardiano, ma chiudere il pool NON sblocca una lettura già in corso:
+            lo Stop restava in attesa fino alla risposta del server o al timeout
+            (misurato: 30.13s su un server che rispondeva a 30s, con Stop premuto
+            dopo 1s). È lo stesso pattern che `runner._race_or_stop` usa già
+            correttamente. Vedi doc/patch.md sezione G7.
             """
-            while not call_finished.is_set():
-                if stop_event.wait(timeout=0.1):
-                    try:
-                        client.close()
-                    except Exception:
-                        pass
-                    return
+            async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=10.0)) as ac:
+                task = asyncio.ensure_future(ac.post(url, json=payload))
+
+                async def _watch() -> None:
+                    while not stop_event.is_set():
+                        await asyncio.sleep(0.1)
+                    task.cancel()
+
+                watcher = asyncio.ensure_future(_watch()) if stop_event else None
+                try:
+                    resp = await task
+                except asyncio.CancelledError:
+                    raise _GenerationCancelled("stop richiesto durante la chiamata Ollama")
+                finally:
+                    if watcher is not None:
+                        watcher.cancel()
+                        try:
+                            await watcher
+                        except asyncio.CancelledError:
+                            pass
+                resp.raise_for_status()
+                return resp.json()
 
         try:
-            if stop_event:
-                _stop_watcher = threading.Thread(target=_watch_stop, daemon=True)
-                _stop_watcher.start()
-
-            if stop_event and stop_event.is_set():
-                raise StopIteration("cancelled before Ollama call")
-
-            resp = client.post(url, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+            data = asyncio.run(_post())
 
             # Log actual token usage so we can detect truncation
             prompt_eval_count = data.get("prompt_eval_count", "?")
@@ -397,25 +409,14 @@ class OllamaClient:
 
             return data.get("response", "").strip()
 
-        except StopIteration:
-            raise
+        except _GenerationCancelled as exc:
+            # Convertita qui e non dentro la coroutine: sollevare StopIteration
+            # da un contesto async la trasforma in RuntimeError.
+            raise StopIteration(str(exc))
         except Exception as exc:
-            # If stop_event fired and closed the client, the exc will be
-            # something like RemoteProtocolError or RuntimeError — re-raise
-            # as StopIteration so callers can distinguish cancel from real errors.
             if stop_event and stop_event.is_set():
                 raise StopIteration(f"cancelled (underlying: {exc})")
             raise
-        finally:
-            # Release the watcher FIRST, then close: the watcher wakes within
-            # 100ms and joins, so no thread survives this call.
-            call_finished.set()
-            try:
-                client.close()
-            except Exception:
-                pass
-            if _stop_watcher is not None:
-                _stop_watcher.join(timeout=1.0)
 
     def list_models(self) -> list[str]:
         try:
