@@ -49,7 +49,7 @@ Contesto sperimentale completo (protocollo, modelli, corpora, decisioni già pre
 Riferimento completo dei problemi: **`doc/patch.md`**. Qui si traccia solo l'avanzamento.
 Ogni fix = un commit isolato, verificato prima di passare al successivo.
 
-### Blocco 0 — Sbloccante
+### Blocco 0 — Sbloccante ✅ completato
 
 | # | ID | Descrizione | Stato |
 |---|---|---|---|
@@ -59,7 +59,7 @@ Ogni fix = un commit isolato, verificato prima di passare al successivo.
 | 4 | `G4` | Leak di thread in `OllamaClient._watch_stop` (`Event.wait()` senza timeout) | ✅ **fatto** |
 | 5 | `G3` | `RateLimiter`: logging dell'attesa, cap sul tempo massimo, telemetria | ✅ **fatto** |
 
-### Blocco 1 — Correttezza dei dati (in corso)
+### Blocco 1 — Correttezza dei dati ✅ completato
 
 | # | ID | Descrizione | Stato |
 |---|---|---|---|
