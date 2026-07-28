@@ -10,6 +10,13 @@ from flask import Blueprint, jsonify, request
 from ..database import get_db
 from ..services.runner import run_tests_for_run, reconcile_run_status
 from ..services.evaluator import evaluate_run, _PROMPT_HASH as _EVAL_PROMPT_HASH
+from ..services.evaluations import (
+    resolve_version_id,
+    list_versions,
+    create_version,
+    update_version_stats,
+    delete_version,
+)
 from ..services.exporter import export_run_json
 from ..services.job_manager import (
     create_job_if_none_active, update_job_progress, set_job_done, set_job_error,
@@ -91,6 +98,13 @@ def list_runs(project_id: int):
                       SUM(CASE WHEN rr.status='error' THEN 1 ELSE 0 END) as error_count,
                       SUM(CASE WHEN rr.status='pending' THEN 1 ELSE 0 END) as pending_count,
                       COUNT(e.id) as evaluated_count,
+                      -- Fase 3: quante evaluation_versions ha la run (badge in UI) e
+                      -- quale sia quella di default mostrata qui sotto (baseline,
+                      -- altrimenti la più vecchia — stessa logica di resolve_version_id,
+                      -- ripetuta in SQL perché qui serve per tutte le run in un colpo solo).
+                      (SELECT COUNT(*) FROM evaluation_versions ev WHERE ev.run_id = r.id) as n_eval_versions,
+                      (SELECT ev.id FROM evaluation_versions ev WHERE ev.run_id = r.id
+                        ORDER BY ev.is_baseline DESC, ev.created_at ASC, ev.id ASC LIMIT 1) as default_eval_version_id,
                       -- Job attivi: senza questo la lista mostrava solo lo stato
                       -- dell'ESECUZIONE, e una valutazione in corso era invisibile
                       -- (doc/patch.md E3).
@@ -109,7 +123,12 @@ def list_runs(project_id: int):
                                THEN e.answer_correctness END) as avg_correctness
                FROM runs r
                LEFT JOIN run_results rr ON rr.run_id = r.id
-               LEFT JOIN evaluations e ON e.result_id = rr.id
+               LEFT JOIN evaluations e
+                 ON e.result_id = rr.id
+                 AND e.evaluation_version_id = (
+                   SELECT ev.id FROM evaluation_versions ev WHERE ev.run_id = r.id
+                   ORDER BY ev.is_baseline DESC, ev.created_at ASC, ev.id ASC LIMIT 1
+                 )
                WHERE r.project_id = ?
                GROUP BY r.id ORDER BY r.created_at DESC""",
             (project_id,),
@@ -318,10 +337,30 @@ def cancel_run(project_id: int, run_id: int):
             return jsonify({"status": "cancelling"})
     return jsonify({"status": "no_active_job"})
 
+def _version_stat_kwargs(stats: dict | None) -> dict:
+    """Mappa lo stats dict di evaluate_run sui campi consuntivo di evaluation_versions."""
+    stats = stats or {}
+    return {
+        "n_evaluated": stats.get("evaluated", 0),
+        "n_skipped": stats.get("skipped", 0),
+        "n_failed_judgements": stats.get("failed_judgements", 0),
+        "n_second_opinions": stats.get("second_opinions", 0),
+    }
+
+
 @bp.post("/<int:run_id>/evaluate")
 def evaluate(project_id: int, run_id: int):
     data = request.json or {}
     mode = data.get("mode", "resume")
+    requested_version_id = data.get("version_id")
+
+    settings = _get_settings()
+    provider = settings.get("llm_provider", "ollama")
+    evaluator_model = (
+        settings.get("evaluator_model", "").strip()
+        or (settings.get("google_model") if provider == "google" else settings.get("ollama_model", ""))
+    )
+    eval_temperature = float(settings.get("eval_temperature", "0.2"))
 
     with get_db() as conn:
         run = conn.execute(
@@ -331,14 +370,29 @@ def evaluate(project_id: int, run_id: int):
         if not run:
             return jsonify({"error": "Run not found"}), 404
 
+        # Fase 3: risolve su quale evaluation_versions operare. Se la run non
+        # ha ancora nessuna valutazione, ne crea la prima con le impostazioni
+        # correnti — è il comportamento identico a quello pre-multi-giudice,
+        # solo che ora esiste esplicitamente come riga anziché essere implicito.
+        version_id = resolve_version_id(conn, run_id, requested_version_id)
+        if version_id is None:
+            version_id = create_version(
+                conn, run_id,
+                label=f"Valutazione — {evaluator_model}",
+                judge_model=evaluator_model,
+                provider_kind=provider,
+                judge_temperature=eval_temperature,
+            )
+
         if mode == "overwrite":
             conn.execute(
                 """DELETE FROM evaluations
-                   WHERE result_id IN (
-                     SELECT id FROM run_results
-                     WHERE run_id = ? AND is_selected = 1 AND status = 'success'
-                   )""",
-                (run_id,),
+                   WHERE evaluation_version_id = ?
+                     AND result_id IN (
+                       SELECT id FROM run_results
+                       WHERE run_id = ? AND is_selected = 1 AND status = 'success'
+                     )""",
+                (version_id, run_id),
             )
             eligible = conn.execute(
                 """SELECT COUNT(*) AS c FROM run_results
@@ -348,12 +402,13 @@ def evaluate(project_id: int, run_id: int):
         else:
             eligible = conn.execute(
                 """SELECT COUNT(*) AS c FROM run_results rr
-                   LEFT JOIN evaluations e ON e.result_id = rr.id
+                   LEFT JOIN evaluations e
+                     ON e.result_id = rr.id AND e.evaluation_version_id = ?
                    WHERE rr.run_id = ?
                      AND rr.is_selected = 1
                      AND rr.status = 'success'
                      AND e.id IS NULL""",
-                (run_id,),
+                (version_id, run_id),
             ).fetchone()["c"]
 
     if not eligible:
@@ -361,7 +416,6 @@ def evaluate(project_id: int, run_id: int):
             "error": "No selected answered questions available for evaluation"
         }), 400
 
-    settings = _get_settings()
     # `eligible` è già il numero di item che evaluate_run processerà: passandolo
     # subito, la UI mostra "0/N" invece di "0/?" fin dal primo poll.
     # Guard atomico: vedi execute_run e doc/patch.md B1.
@@ -369,11 +423,10 @@ def evaluate(project_id: int, run_id: int):
         'evaluation', project_id, run_id, total=eligible,
         params={
             "mode": mode,
-            "evaluator_model": settings.get("evaluator_model") or settings.get(
-                "google_model" if settings.get("llm_provider") == "google" else "ollama_model"
-            ),
-            "provider": settings.get("llm_provider"),
-            "eval_temperature": settings.get("eval_temperature"),
+            "evaluation_version_id": version_id,
+            "evaluator_model": evaluator_model,
+            "provider": provider,
+            "eval_temperature": eval_temperature,
             "prompt_hash": _EVAL_PROMPT_HASH,
         },
     )
@@ -391,10 +444,17 @@ def evaluate(project_id: int, run_id: int):
         return not cancelled
 
     def _run():
+        stats = None
         try:
             with job_heartbeat(job_key):
                 stats = evaluate_run(
-                    run_id, settings, progress_callback=_progress, stop_event=stop_event
+                    run_id, version_id, settings, progress_callback=_progress, stop_event=stop_event
+                )
+            with get_db() as conn2:
+                update_version_stats(
+                    conn2, version_id,
+                    status='cancelled' if is_cancel_requested(job_key) else 'done',
+                    **_version_stat_kwargs(stats),
                 )
             if is_cancel_requested(job_key):
                 set_job_cancelled(job_key)
@@ -402,14 +462,16 @@ def evaluate(project_id: int, run_id: int):
                 # Consuntivo, non solo {"run_id": N}: dopo una ripresa deve
                 # restare scritto cosa il job ha effettivamente fatto
                 # (doc/patch.md C1).
-                set_job_done(job_key, {"run_id": run_id, **(stats or {})})
+                set_job_done(job_key, {"run_id": run_id, "evaluation_version_id": version_id, **(stats or {})})
         except Exception as exc:
             set_job_error(job_key, str(exc))
+            with get_db() as conn2:
+                update_version_stats(conn2, version_id, status='error', **_version_stat_kwargs(stats))
         finally:
             _unregister_stop_event(job_key)
 
     threading.Thread(target=_run, daemon=True).start()
-    return jsonify({"status": "started", "job_key": job_key}), 202
+    return jsonify({"status": "started", "job_key": job_key, "evaluation_version_id": version_id}), 202
 
 @bp.post("/<int:run_id>/evaluate/cancel")
 def cancel_evaluate(project_id: int, run_id: int):
@@ -463,10 +525,15 @@ def run_progress(project_id: int, run_id: int):
             "error": job.get("error_msg")
         }
 
+    # Fase 3: ?eval_id= sceglie quale evaluation_versions leggere; default
+    # baseline (o la più vecchia se la run non ha baseline storica).
+    requested_version_id = request.args.get("eval_id", type=int)
+
     # Include lightweight results snapshot so the poller needs only ONE request
     # per tick — avoids the second GET /runs/{id} that caused a race condition
     # where openRunDetail saw status="pending" and skipped starting the poller.
     with get_db() as conn:
+        version_id = resolve_version_id(conn, run_id, requested_version_id)
         rows = conn.execute(
             """SELECT rr.id, rr.status, rr.is_selected, rr.category, rr.query,
                       rr.generated_answer, rr.expected_answer, rr.latency_sec,
@@ -474,9 +541,10 @@ def run_progress(project_id: int, run_id: int):
                       e.answer_correctness, e.context_relevance,
                       e.faithfulness, e.answer_relevance
                FROM run_results rr
-               LEFT JOIN evaluations e ON e.result_id = rr.id
+               LEFT JOIN evaluations e
+                 ON e.result_id = rr.id AND e.evaluation_version_id = ?
                WHERE rr.run_id = ? ORDER BY rr.id""",
-            (run_id,),
+            (version_id, run_id),
         ).fetchall()
 
     def _parse_json_field(val):
@@ -498,15 +566,20 @@ def run_progress(project_id: int, run_id: int):
         "run": fmt_job(run_p_raw),
         "eval": fmt_job(eval_p_raw),
         "results": results,
+        "eval_version_id": version_id,
     })
 
 
 @bp.get("/<int:run_id>")
 def get_run(project_id: int, run_id: int):
+    requested_version_id = request.args.get("eval_id", type=int)
+
     with get_db() as conn:
         run = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
         if not run:
             return jsonify({"error": "Not found"}), 404
+
+        version_id = resolve_version_id(conn, run_id, requested_version_id)
         results = conn.execute(
             """SELECT rr.*, e.answer_correctness, e.context_relevance,
                       e.faithfulness, e.answer_relevance, e.evaluator_model,
@@ -514,10 +587,12 @@ def get_run(project_id: int, run_id: int):
                       e.judge_temperature, e.prompt_hash AS judge_prompt_hash,
                       e.evaluated_at
                FROM run_results rr
-               LEFT JOIN evaluations e ON e.result_id = rr.id
+               LEFT JOIN evaluations e
+                 ON e.result_id = rr.id AND e.evaluation_version_id = ?
                WHERE rr.run_id = ? ORDER BY rr.id""",
-            (run_id,),
+            (version_id, run_id),
         ).fetchall()
+        eval_versions = list_versions(conn, run_id)
 
     def _parse_json_field(val):
         if isinstance(val, str):
@@ -543,7 +618,12 @@ def get_run(project_id: int, run_id: int):
         it["raw_response"] = _parse_raw_response(it.get("raw_response"))
         items.append(it)
 
-    return jsonify({"run": dict(run), "results": items})
+    return jsonify({
+        "run": dict(run),
+        "results": items,
+        "eval_version_id": version_id,
+        "eval_versions": eval_versions,
+    })
 
 
 @bp.put("/<int:run_id>")
@@ -720,6 +800,11 @@ def clear_generated_answer(project_id: int, run_id: int, result_id: int):
 
 @bp.delete("/<int:run_id>/results/<int:result_id>/evaluation")
 def clear_evaluation(project_id: int, run_id: int, result_id: int):
+    # Fase 3: senza ?eval_id= cancella il giudizio di TUTTI i giudici su questo
+    # item (reset completo dell'item, comportamento storico); con ?eval_id=
+    # cancella solo quello della versione indicata.
+    requested_version_id = request.args.get("eval_id", type=int)
+
     with get_db() as conn:
         run = conn.execute(
             "SELECT id FROM runs WHERE id = ? AND project_id = ?",
@@ -728,8 +813,14 @@ def clear_evaluation(project_id: int, run_id: int, result_id: int):
         if not run:
             return jsonify({"error": "Run not found"}), 404
 
-        cur = conn.execute("DELETE FROM evaluations WHERE result_id = ?", (result_id,))
-        
+        if requested_version_id is not None:
+            cur = conn.execute(
+                "DELETE FROM evaluations WHERE result_id = ? AND evaluation_version_id = ?",
+                (result_id, requested_version_id),
+            )
+        else:
+            cur = conn.execute("DELETE FROM evaluations WHERE result_id = ?", (result_id,))
+
         if cur.rowcount == 0:
             return jsonify({"error": "Evaluation not found or already deleted"}), 404
 
@@ -888,9 +979,13 @@ def set_run_questions(project_id: int, run_id: int):
 
 @bp.get("/<int:run_id>/summary")
 def get_run_summary(project_id: int, run_id: int):
+    requested_version_id = request.args.get("eval_id", type=int)
+
     with get_db() as conn:
+        version_id = resolve_version_id(conn, run_id, requested_version_id)
+
         stats = conn.execute(
-            """SELECT 
+            """SELECT
                 COUNT(*) as total_count,
                 SUM(CASE WHEN status='success' THEN 1 ELSE 0 END) as success_count,
                 SUM(CASE WHEN status='error' THEN 1 ELSE 0 END) as error_count,
@@ -898,7 +993,7 @@ def get_run_summary(project_id: int, run_id: int):
                FROM run_results WHERE run_id = ?""",
             (run_id,)
         ).fetchone()
-        
+
         evals = conn.execute(
             """SELECT
                 COUNT(*) as evaluated_count,
@@ -914,14 +1009,49 @@ def get_run_summary(project_id: int, run_id: int):
                          THEN 1 ELSE 0 END) as invalid_eval_count
                FROM evaluations e
                JOIN run_results rr ON e.result_id = rr.id
-               WHERE rr.run_id = ? AND rr.status = 'success'""",
-            (run_id,)
+               WHERE rr.run_id = ? AND rr.status = 'success' AND e.evaluation_version_id = ?""",
+            (run_id, version_id)
         ).fetchone()
-        
+
     res = dict(stats) if stats else {}
     if evals:
         res.update(dict(evals))
+    res["eval_version_id"] = version_id
     return jsonify(res)
+
+
+@bp.get("/<int:run_id>/evaluations")
+def get_run_evaluations(project_id: int, run_id: int):
+    """Fase 3: elenco delle evaluation_versions di una run (per il selettore giudice)."""
+    with get_db() as conn:
+        run = conn.execute(
+            "SELECT id FROM runs WHERE id = ? AND project_id = ?",
+            (run_id, project_id),
+        ).fetchone()
+        if not run:
+            return jsonify({"error": "Run not found"}), 404
+        versions = list_versions(conn, run_id)
+    return jsonify(versions)
+
+
+@bp.delete("/<int:run_id>/evaluations/<int:version_id>")
+def delete_run_evaluation_version(project_id: int, run_id: int, version_id: int):
+    """Fase 3: cancella una evaluation_versions intera. Mai la baseline (§7.4)."""
+    with get_db() as conn:
+        run = conn.execute(
+            "SELECT id FROM runs WHERE id = ? AND project_id = ?",
+            (run_id, project_id),
+        ).fetchone()
+        if not run:
+            return jsonify({"error": "Run not found"}), 404
+
+        ok, reason = delete_version(conn, run_id, version_id)
+        if not ok:
+            if reason == "baseline_protected":
+                return jsonify({"error": "La valutazione baseline non può essere cancellata"}), 403
+            return jsonify({"error": "Evaluation version not found"}), 404
+
+    return jsonify({"ok": True})
 
 
 @bp.delete("/<int:run_id>")
@@ -934,5 +1064,6 @@ def delete_run(project_id: int, run_id: int):
 @bp.get("/<int:run_id>/export-data")
 def export_run(project_id: int, run_id: int):
     with_eval = request.args.get('with_eval', type=int, default=0)
-    data = export_run_json(run_id, include_evaluations=bool(with_eval))
+    eval_id = request.args.get('eval_id', type=int)
+    data = export_run_json(run_id, include_evaluations=bool(with_eval), evaluation_version_id=eval_id)
     return jsonify(data)

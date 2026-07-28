@@ -6,17 +6,38 @@ from app.services.benchmark_report import build_html
 bp = Blueprint('compare', __name__, url_prefix='/api/projects/<int:pid>/compare')
 
 
+def _parse_version_map(data: dict) -> dict[int, int]:
+    """Body opzionale `evaluation_version_ids`: mappa run_id -> evaluation_version_id
+    (selettore giudice della vista Compare). Le chiavi JSON sono sempre stringhe."""
+    raw = (data or {}).get('evaluation_version_ids') or {}
+    try:
+        return {int(k): int(v) for k, v in raw.items()}
+    except (TypeError, ValueError, AttributeError):
+        return {}
+
+
 @bp.route('/runs', methods=['GET'])
 def list_comparable_runs(pid):
-    """Ritorna le run con evaluation completata per un progetto."""
+    """Ritorna le run con evaluation completata per un progetto.
+
+    `eval_count` conta solo la valutazione di default (baseline, altrimenti la
+    più vecchia) — con più giudici per run, contare tutte le evaluation_versions
+    indistintamente gonfierebbe il numero senza motivo.
+    """
     with get_db() as db:
         rows = db.execute("""
             SELECT r.id, r.name, r.status, r.created_at,
                    r.endpoint as rag_endpoint, r.rag_model, r.embedding_model,
+                   (SELECT COUNT(*) FROM evaluation_versions ev WHERE ev.run_id = r.id) as n_eval_versions,
                    COUNT(e.id) as eval_count
             FROM runs r
             LEFT JOIN run_results rr ON rr.run_id = r.id
-            LEFT JOIN evaluations e ON e.result_id = rr.id
+            LEFT JOIN evaluations e
+              ON e.result_id = rr.id
+              AND e.evaluation_version_id = (
+                SELECT ev.id FROM evaluation_versions ev WHERE ev.run_id = r.id
+                ORDER BY ev.is_baseline DESC, ev.created_at ASC, ev.id ASC LIMIT 1
+              )
             WHERE r.project_id = ?
               AND r.status IN ('evaluated', 'completed')
             GROUP BY r.id
@@ -34,13 +55,14 @@ def generate_report(pid):
     """
     data = request.get_json()
     run_ids = data.get('run_ids', [])
+    version_map = _parse_version_map(data)
 
     if len(run_ids) < 2:
         return jsonify({'error': 'Seleziona almeno 2 run'}), 400
 
     runs_data = []
     for rid in run_ids:
-        run_dict = export_run_json(rid, include_evaluations=True)
+        run_dict = export_run_json(rid, include_evaluations=True, evaluation_version_id=version_map.get(rid))
         if run_dict:
             # Ensure _source_file is present for report generation
             run_dict.setdefault('_source_file', f"run_{rid}.json")
@@ -61,13 +83,14 @@ def export_compare_data(pid):
     """
     data = request.get_json()
     run_ids = data.get('run_ids', [])
+    version_map = _parse_version_map(data)
 
     if not run_ids:
         return jsonify({'error': 'Seleziona almeno una run'}), 400
 
     exported = []
     for rid in run_ids:
-        run_dict = export_run_json(rid, include_evaluations=True)
+        run_dict = export_run_json(rid, include_evaluations=True, evaluation_version_id=version_map.get(rid))
         if run_dict:
             exported.append(run_dict)
 
@@ -86,6 +109,7 @@ def export_metrics(pid):
     data = request.get_json()
     run_ids = data.get('run_ids', [])
     fmt = data.get('format', 'json').lower()
+    version_map = _parse_version_map(data)
 
     if not run_ids:
         return jsonify({'error': 'Seleziona almeno una run'}), 400
@@ -93,11 +117,11 @@ def export_metrics(pid):
     from app.services.exporter import export_compare_metrics, export_compare_metrics_csv
 
     if fmt == 'csv':
-        csv_data = export_compare_metrics_csv(run_ids)
+        csv_data = export_compare_metrics_csv(run_ids, version_map)
         return Response(csv_data, mimetype='text/csv',
                         headers={'Content-Disposition': f'attachment; filename=compare_metrics_{pid}.csv'})
     else:
-        metrics = export_compare_metrics(run_ids)
+        metrics = export_compare_metrics(run_ids, version_map)
         return jsonify(metrics)
 
 
@@ -110,11 +134,12 @@ def export_ai_digest(pid):
     """
     data = request.get_json()
     run_ids = data.get('run_ids', [])
+    version_map = _parse_version_map(data)
     if not run_ids:
         return jsonify({'error': 'Seleziona almeno una run'}), 400
 
     from app.services.exporter import export_ai_digest_md
-    md = export_ai_digest_md(run_ids)
+    md = export_ai_digest_md(run_ids, version_map)
     return Response(md, mimetype='text/markdown',
                     headers={'Content-Disposition': f'attachment; filename=rag_ai_digest_{pid}.md'})
 
@@ -128,11 +153,12 @@ def export_aggregate_csv(pid):
     """
     data = request.get_json()
     run_ids = data.get('run_ids', [])
+    version_map = _parse_version_map(data)
     if not run_ids:
         return jsonify({'error': 'Seleziona almeno una run'}), 400
 
     from app.services.exporter import export_aggregate_metrics_csv
-    csv_data = export_aggregate_metrics_csv(run_ids)
+    csv_data = export_aggregate_metrics_csv(run_ids, version_map)
     return Response(csv_data, mimetype='text/csv',
                     headers={'Content-Disposition': f'attachment; filename=rag_aggregate_metrics_{pid}.csv'})
 
@@ -141,9 +167,10 @@ def export_aggregate_csv(pid):
 def export_single_run_metrics(pid, run_id):
     """Esporta metriche lean di una singola run (JSON)."""
     # Opzionale: verifica che la run appartenga al progetto pid
+    eval_id = request.args.get('eval_id', type=int)
     from app.services.exporter import export_run_metrics
     try:
-        metrics = export_run_metrics(run_id, include_per_query=True)
+        metrics = export_run_metrics(run_id, include_per_query=True, evaluation_version_id=eval_id)
         return jsonify(metrics)
     except ValueError as e:
         return jsonify({'error': str(e)}), 404

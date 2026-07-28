@@ -319,9 +319,14 @@ def _evaluate_single(item: dict, settings: dict[str, str], stop_event=None) -> d
     return None
 
 
-def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None, stop_event=None) -> dict:
+def evaluate_run(
+    run_id: int, version_id: int, settings: dict[str, str],
+    progress_callback=None, stop_event=None,
+) -> dict:
     """
-    Evaluate all un-evaluated successful results for a run.
+    Evaluate all un-evaluated successful results for a run, within a single
+    evaluation_versions (Fase 3, §7.2: una run può avere N valutazioni
+    indipendenti — questa funzione ne popola esattamente una).
     Inserts rows into `evaluations` table.
 
     stop_event: threading.Event — when set, the current LLM call is abandoned
@@ -330,9 +335,10 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None, 
     with get_db() as conn:
         pending = conn.execute(
             """SELECT rr.* FROM run_results rr
-               LEFT JOIN evaluations e ON e.result_id = rr.id
+               LEFT JOIN evaluations e
+                 ON e.result_id = rr.id AND e.evaluation_version_id = ?
                WHERE rr.run_id = ? AND rr.is_selected = 1 AND rr.status = 'success' AND e.id IS NULL""",
-            (run_id,),
+            (version_id, run_id),
         ).fetchall()
 
     # Consuntivo restituito al chiamante: senza questo `result_data` conteneva
@@ -478,11 +484,12 @@ def evaluate_run(run_id: int, settings: dict[str, str], progress_callback=None, 
         with get_db() as conn:
             conn.execute(
                 """INSERT OR REPLACE INTO evaluations
-                   (result_id, evaluator_model,
+                   (evaluation_version_id, result_id, evaluator_model,
                     answer_correctness, context_relevance, faithfulness, answer_relevance,
                     raw_response, attempts, judge_temperature, prompt_hash)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
+                    version_id,
                     row["id"],
                     evaluator_model,
                     judgement.scores["answer_correctness"],

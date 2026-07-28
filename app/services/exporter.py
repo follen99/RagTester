@@ -15,6 +15,7 @@ import statistics
 from io import StringIO
 from datetime import datetime, timezone
 from ..database import get_db
+from .evaluations import resolve_version_id
 
 
 def _get_hardware_info() -> dict:
@@ -67,8 +68,18 @@ def _get_hardware_info() -> dict:
     return info
 
 
-def export_run_json(run_id: int, include_evaluations: bool = False) -> dict:
-    """Build the full run JSON matching the legacy format."""
+def export_run_json(
+    run_id: int, include_evaluations: bool = False, evaluation_version_id: int | None = None
+) -> dict:
+    """
+    Build the full run JSON matching the legacy format.
+
+    `evaluation_version_id=None` risolve alla baseline (o alla più vecchia se
+    la run non ne ha una): per i dati storici della campagna di tesi l'output
+    resta identico byte per byte a prima della Fase 3 — è parte del criterio
+    di accettazione della migrazione multi-giudice
+    (scripts/verify_multijudge_migration.py).
+    """
     with get_db() as conn:
         run = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
         if not run:
@@ -79,15 +90,17 @@ def export_run_json(run_id: int, include_evaluations: bool = False) -> dict:
             (run_id,),
         ).fetchall()
 
+        version_id = resolve_version_id(conn, run_id, evaluation_version_id)
+
         # Evaluations indexed by result_id
         evals = {}
-        if include_evaluations:
+        if include_evaluations and version_id is not None:
             rows = conn.execute(
                 """SELECT e.*, rr.id as rr_id
                    FROM evaluations e
                    JOIN run_results rr ON rr.id = e.result_id
-                   WHERE rr.run_id = ?""",
-                (run_id,),
+                   WHERE rr.run_id = ? AND e.evaluation_version_id = ?""",
+                (run_id, version_id),
             ).fetchall()
             for row in rows:
                 evals[row["result_id"]] = dict(row)
@@ -175,13 +188,19 @@ def export_golden_dataset_json(project_id: int) -> list[dict]:
     ]
 
 
-def export_run_metrics(run_id: int, include_per_query: bool = True) -> dict:
-    """Esporta solo metriche aggregate e (opzionalmente) per query, senza overhead."""
+def export_run_metrics(
+    run_id: int, include_per_query: bool = True, evaluation_version_id: int | None = None
+) -> dict:
+    """Esporta solo metriche aggregate e (opzionalmente) per query, senza overhead.
+
+    `evaluation_version_id=None` risolve alla baseline (vedi export_run_json)."""
     with get_db() as conn:
         run_row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
         if not run_row:
             raise ValueError(f"Run {run_id} not found")
         run = dict(run_row)
+
+        version_id = resolve_version_id(conn, run_id, evaluation_version_id)
 
         agg = dict(conn.execute("""
             SELECT
@@ -203,8 +222,8 @@ def export_run_metrics(run_id: int, include_per_query: bool = True) -> dict:
                 COUNT(e.id) as eval_count
             FROM evaluations e
             JOIN run_results rr ON rr.id = e.result_id
-            WHERE rr.run_id = ?
-        """, (run_id,)).fetchone())
+            WHERE rr.run_id = ? AND e.evaluation_version_id = ?
+        """, (run_id, version_id)).fetchone())
 
         output = {
             "run_id": run_id,
@@ -214,6 +233,7 @@ def export_run_metrics(run_id: int, include_per_query: bool = True) -> dict:
             "rag_model": run["rag_model"],
             "embedding_model": run["embedding_model"],
             "top_k": run.get("top_k", 8),
+            "eval_version_id": version_id,
             "aggregate_metrics": {
                 "total_queries": agg["total_queries"],
                 "success_rate": agg["success_count"] / agg["total_queries"] if agg["total_queries"] else 0,
@@ -235,10 +255,10 @@ def export_run_metrics(run_id: int, include_per_query: bool = True) -> dict:
                     rr.latency_sec, rr.output_token_count, rr.status,
                     e.answer_correctness, e.context_relevance, e.faithfulness, e.answer_relevance
                 FROM run_results rr
-                LEFT JOIN evaluations e ON e.result_id = rr.id
+                LEFT JOIN evaluations e ON e.result_id = rr.id AND e.evaluation_version_id = ?
                 WHERE rr.run_id = ?
                 ORDER BY rr.id
-            """, (run_id,)).fetchall()
+            """, (version_id, run_id)).fetchall()
 
             output["per_query_metrics"] = [
                 {
@@ -260,14 +280,26 @@ def export_run_metrics(run_id: int, include_per_query: bool = True) -> dict:
     return output
 
 
-def export_compare_metrics(run_ids: list[int]) -> list[dict]:
-    """Esporta metriche lean per più run, utile per confronto."""
-    return [export_run_metrics(rid, include_per_query=True) for rid in run_ids]
+def export_compare_metrics(
+    run_ids: list[int], evaluation_version_ids: dict[int, int] | None = None
+) -> list[dict]:
+    """Esporta metriche lean per più run, utile per confronto.
+
+    `evaluation_version_ids`: mappa opzionale run_id -> evaluation_version_id
+    (selettore giudice della vista Compare). Una run non presente nella mappa
+    usa la propria baseline."""
+    evaluation_version_ids = evaluation_version_ids or {}
+    return [
+        export_run_metrics(rid, include_per_query=True, evaluation_version_id=evaluation_version_ids.get(rid))
+        for rid in run_ids
+    ]
 
 
-def export_compare_metrics_csv(run_ids: list[int]) -> str:
+def export_compare_metrics_csv(
+    run_ids: list[int], evaluation_version_ids: dict[int, int] | None = None
+) -> str:
     """Genera un CSV con metriche aggregate di più run (comodo per analisi esterne)."""
-    data = export_compare_metrics(run_ids)
+    data = export_compare_metrics(run_ids, evaluation_version_ids)
     output = StringIO()
     writer = csv.writer(output)
 
@@ -294,14 +326,22 @@ def export_compare_metrics_csv(run_ids: list[int]) -> str:
 # NEW: Numerical CSV exports (aggregate + per question)
 # ─────────────────────────────────────────────────
 
-def export_aggregate_metrics_csv(run_ids: list[int]) -> str:
-    """CSV with one row per run, including derived metrics (tokens/s, avg quality)."""
+def export_aggregate_metrics_csv(
+    run_ids: list[int], evaluation_version_ids: dict[int, int] | None = None
+) -> str:
+    """CSV with one row per run, including derived metrics (tokens/s, avg quality).
+
+    `evaluation_version_ids`: mappa opzionale run_id -> evaluation_version_id;
+    una run non presente usa la propria baseline."""
+    evaluation_version_ids = evaluation_version_ids or {}
     with get_db() as conn:
         runs_data = []
         for run_id in run_ids:
             run = dict(conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone())
             if not run:
                 continue
+
+            version_id = resolve_version_id(conn, run_id, evaluation_version_ids.get(run_id))
 
             # Aggregate from run_results
             agg = dict(conn.execute("""
@@ -325,8 +365,8 @@ def export_aggregate_metrics_csv(run_ids: list[int]) -> str:
                     AVG(CASE WHEN e.answer_relevance   >= 0 THEN e.answer_relevance   END) as avg_answer_rel
                 FROM evaluations e
                 JOIN run_results rr ON rr.id = e.result_id
-                WHERE rr.run_id = ?
-            """, (run_id,)).fetchone())
+                WHERE rr.run_id = ? AND e.evaluation_version_id = ?
+            """, (run_id, version_id)).fetchone())
 
             # Derived metrics
             total = agg["total"] or 1
@@ -400,13 +440,19 @@ def export_aggregate_metrics_csv(run_ids: list[int]) -> str:
         return output.getvalue()
 
 
-def export_per_question_csv(run_ids: list[int]) -> str:
+def export_per_question_csv(
+    run_ids: list[int], evaluation_version_ids: dict[int, int] | None = None
+) -> str:
     """
     CSV with one row per distinct query across all runs.
     Columns: query_id, query_text, then for each run: run_i_quality, run_i_correctness,
     run_i_context_rel, run_i_faithfulness, run_i_answer_rel, run_i_latency,
     run_i_tokens_per_sec, run_i_output_tokens, run_i_n_retrieved, run_i_retrieval_score.
+
+    `evaluation_version_ids`: mappa opzionale run_id -> evaluation_version_id;
+    una run non presente usa la propria baseline.
     """
+    evaluation_version_ids = evaluation_version_ids or {}
     with get_db() as conn:
         # Collect all unique queries in order of appearance
         queries = []
@@ -424,6 +470,7 @@ def export_per_question_csv(run_ids: list[int]) -> str:
         # For each query and each run, gather metrics
         run_results_cache = {}
         for run_id in run_ids:
+            version_id = resolve_version_id(conn, run_id, evaluation_version_ids.get(run_id))
             rows = conn.execute("""
                 SELECT rr.query,
                        rr.latency_sec,
@@ -435,9 +482,9 @@ def export_per_question_csv(run_ids: list[int]) -> str:
                        e.faithfulness,
                        e.answer_relevance
                 FROM run_results rr
-                LEFT JOIN evaluations e ON e.result_id = rr.id
+                LEFT JOIN evaluations e ON e.result_id = rr.id AND e.evaluation_version_id = ?
                 WHERE rr.run_id = ?
-            """, (run_id,)).fetchall()
+            """, (version_id, run_id)).fetchall()
             cache = {}
             for row in rows:
                 q = row["query"]
@@ -551,7 +598,7 @@ def _row_quality(r: dict) -> float | None:
     return sum(vals) / len(vals) if vals else None
 
 
-def _load_run_digest_rows(conn, run_id: int) -> list[dict]:
+def _load_run_digest_rows(conn, run_id: int, version_id: int | None) -> list[dict]:
     """Righe grezze (una per domanda) di una run, con metriche di qualità e performance."""
     rows = conn.execute("""
         SELECT rr.category, rr.status, rr.latency_sec, rr.output_token_count,
@@ -559,10 +606,10 @@ def _load_run_digest_rows(conn, run_id: int) -> list[dict]:
                e.answer_correctness, e.context_relevance,
                e.faithfulness, e.answer_relevance
         FROM run_results rr
-        LEFT JOIN evaluations e ON e.result_id = rr.id
+        LEFT JOIN evaluations e ON e.result_id = rr.id AND e.evaluation_version_id = ?
         WHERE rr.run_id = ?
         ORDER BY rr.id
-    """, (run_id,)).fetchall()
+    """, (version_id, run_id)).fetchall()
     out = []
     for r in rows:
         d = dict(r)
@@ -622,14 +669,20 @@ def _aggregate_run(rows: list[dict]) -> dict:
     }
 
 
-def export_ai_digest_md(run_ids: list[int]) -> str:
+def export_ai_digest_md(
+    run_ids: list[int], evaluation_version_ids: dict[int, int] | None = None
+) -> str:
     """
     Digest Markdown, sole metriche numeriche (nessun testo di domande/risposte),
     ottimizzato per valutazioni quantitative tramite AI. Tre livelli:
       1. Tabella aggregata (una riga per run, 10 metriche).
       2. Breakdown per categoria (qualità per categoria × run).
       3. Distribuzione inter-domanda (media/mediana/std/min/max per metrica).
+
+    `evaluation_version_ids`: mappa opzionale run_id -> evaluation_version_id;
+    una run non presente usa la propria baseline.
     """
+    evaluation_version_ids = evaluation_version_ids or {}
     QUALITY_KEYS = [
         ("answer_correctness", "Correctness"),
         ("context_relevance", "Context Rel."),
@@ -644,21 +697,23 @@ def export_ai_digest_md(run_ids: list[int]) -> str:
             if not run_row:
                 continue
             run = dict(run_row)
-            rows = _load_run_digest_rows(conn, rid)
+            version_id = resolve_version_id(conn, rid, evaluation_version_ids.get(rid))
+            rows = _load_run_digest_rows(conn, rid, version_id)
             # Conta le valutazioni con almeno un punteggio sentinella -1 (escluse dai calcoli).
             invalid = conn.execute("""
                 SELECT COUNT(*) FROM evaluations e
                 JOIN run_results rr ON rr.id = e.result_id
-                WHERE rr.run_id = ?
+                WHERE rr.run_id = ? AND e.evaluation_version_id = ?
                   AND (e.answer_correctness < 0 OR e.context_relevance < 0
                        OR e.faithfulness < 0 OR e.answer_relevance < 0)
-            """, (rid,)).fetchone()[0]
+            """, (rid, version_id)).fetchone()[0]
             runs.append({
                 "id": rid,
                 "label": run.get("name") or f"run {rid}",
                 "model": run.get("rag_model") or "—",
                 "embedding": run.get("embedding_model") or "—",
                 "top_k": run.get("top_k", 8),
+                "eval_version_id": version_id,
                 "rows": rows,
                 "agg": _aggregate_run(rows),
                 "invalid_evals": invalid,
