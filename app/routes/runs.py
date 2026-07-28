@@ -13,6 +13,7 @@ from ..services.evaluator import evaluate_run, _PROMPT_HASH as _EVAL_PROMPT_HASH
 from ..services.evaluations import (
     resolve_version_id,
     list_versions,
+    get_version,
     create_version,
     update_version_stats,
     delete_version,
@@ -350,17 +351,26 @@ def _version_stat_kwargs(stats: dict | None) -> dict:
 
 @bp.post("/<int:run_id>/evaluate")
 def evaluate(project_id: int, run_id: int):
+    """
+    Body: {mode, version_id?, provider_id?, judge_model?, judge_temperature?, label?}
+    mode:
+      - 'resume'/'overwrite': opera sulla versione indicata da `version_id`
+        (o la default — baseline, altrimenti la più vecchia — se assente).
+      - 'new': crea SEMPRE una nuova evaluation_versions con il giudice
+        indicato (provider_id/judge_model), senza toccare le esistenti —
+        è la modalità per confrontare un giudice diverso (Fase 3, §7.2).
+    """
     data = request.json or {}
     mode = data.get("mode", "resume")
     requested_version_id = data.get("version_id")
 
     settings = _get_settings()
-    provider = settings.get("llm_provider", "ollama")
-    evaluator_model = (
+    default_provider = settings.get("llm_provider", "ollama")
+    default_evaluator_model = (
         settings.get("evaluator_model", "").strip()
-        or (settings.get("google_model") if provider == "google" else settings.get("ollama_model", ""))
+        or (settings.get("google_model") if default_provider == "google" else settings.get("ollama_model", ""))
     )
-    eval_temperature = float(settings.get("eval_temperature", "0.2"))
+    default_eval_temperature = float(settings.get("eval_temperature", "0.2"))
 
     with get_db() as conn:
         run = conn.execute(
@@ -370,19 +380,47 @@ def evaluate(project_id: int, run_id: int):
         if not run:
             return jsonify({"error": "Run not found"}), 404
 
-        # Fase 3: risolve su quale evaluation_versions operare. Se la run non
-        # ha ancora nessuna valutazione, ne crea la prima con le impostazioni
-        # correnti — è il comportamento identico a quello pre-multi-giudice,
-        # solo che ora esiste esplicitamente come riga anziché essere implicito.
-        version_id = resolve_version_id(conn, run_id, requested_version_id)
-        if version_id is None:
+        if mode == "new":
+            provider_id = data.get("provider_id")
+            judge_model = (data.get("judge_model") or "").strip() or default_evaluator_model
+            judge_temperature = float(data.get("judge_temperature") or default_eval_temperature)
+            label = (data.get("label") or "").strip() or f"Valutazione — {judge_model}"
+
+            provider_kind = default_provider
+            if provider_id is not None:
+                prow = conn.execute(
+                    "SELECT kind FROM llm_providers WHERE id = ?", (provider_id,)
+                ).fetchone()
+                if prow is None:
+                    return jsonify({"error": "Provider not found"}), 404
+                provider_kind = prow["kind"]
+
             version_id = create_version(
                 conn, run_id,
-                label=f"Valutazione — {evaluator_model}",
-                judge_model=evaluator_model,
-                provider_kind=provider,
-                judge_temperature=eval_temperature,
+                label=label,
+                judge_model=judge_model,
+                provider_kind=provider_kind,
+                judge_temperature=judge_temperature,
+                provider_id=provider_id,
+                prompt_hash=_EVAL_PROMPT_HASH,
             )
+        else:
+            # Fase 3: risolve su quale evaluation_versions operare. Se la run
+            # non ha ancora nessuna valutazione, ne crea la prima con le
+            # impostazioni correnti — comportamento identico a quello
+            # pre-multi-giudice, solo che ora esiste esplicitamente come riga.
+            version_id = resolve_version_id(conn, run_id, requested_version_id)
+            if version_id is None:
+                version_id = create_version(
+                    conn, run_id,
+                    label=f"Valutazione — {default_evaluator_model}",
+                    judge_model=default_evaluator_model,
+                    provider_kind=default_provider,
+                    judge_temperature=default_eval_temperature,
+                    prompt_hash=_EVAL_PROMPT_HASH,
+                )
+
+        version_row = get_version(conn, version_id)
 
         if mode == "overwrite":
             conn.execute(
@@ -400,6 +438,9 @@ def evaluate(project_id: int, run_id: int):
                 (run_id,),
             ).fetchone()["c"]
         else:
+            # 'resume' e 'new' condividono la stessa query: per una versione
+            # appena creata TUTTI gli item selezionati e riusciti sono "senza
+            # valutazione in questa versione", quindi eligible = tutti.
             eligible = conn.execute(
                 """SELECT COUNT(*) AS c FROM run_results rr
                    LEFT JOIN evaluations e
@@ -424,9 +465,9 @@ def evaluate(project_id: int, run_id: int):
         params={
             "mode": mode,
             "evaluation_version_id": version_id,
-            "evaluator_model": evaluator_model,
-            "provider": provider,
-            "eval_temperature": eval_temperature,
+            "evaluator_model": version_row["judge_model"],
+            "provider": version_row["provider_kind"],
+            "eval_temperature": version_row["judge_temperature"],
             "prompt_hash": _EVAL_PROMPT_HASH,
         },
     )

@@ -13,8 +13,9 @@ import time
 from dataclasses import dataclass
 
 from ..database import get_db
+from .evaluations import get_version
 from .llm_client import (
-    get_llm_client,
+    get_llm_client_for_version,
     generate_with_limits,
     rate_limiter_snapshot,
     RateLimitTimeout,
@@ -219,7 +220,9 @@ def _scores_suspicious(score: dict, contexts_have_text: bool = True) -> bool:
     return values[0] in (0, 1)
 
 
-def _evaluate_single(item: dict, settings: dict[str, str], stop_event=None) -> dict | None:
+def _evaluate_single(
+    item: dict, settings: dict[str, str], client, temperature: float, stop_event=None
+) -> dict | None:
     contexts = _parse_contexts(item)
     text_keys = {"text", "content", "page_content", "document", "snippet"}
     extracted_texts = _extract_context_texts(contexts, text_keys)
@@ -250,9 +253,6 @@ def _evaluate_single(item: dict, settings: dict[str, str], stop_event=None) -> d
         contexts=contexts_text,
         context_note=context_note,
     )
-
-    temperature = float(settings.get("eval_temperature", "0.2"))
-    client = get_llm_client(settings, role="evaluator")
 
     last_error: Exception | None = None
     parse_error_seen = False
@@ -333,6 +333,10 @@ def evaluate_run(
     as soon as possible (within poll_interval, default 0.5s).
     """
     with get_db() as conn:
+        version_row = get_version(conn, version_id)
+        if version_row is None:
+            raise ValueError(f"evaluation_versions {version_id} not found")
+
         pending = conn.execute(
             """SELECT rr.* FROM run_results rr
                LEFT JOIN evaluations e
@@ -340,6 +344,16 @@ def evaluate_run(
                WHERE rr.run_id = ? AND rr.is_selected = 1 AND rr.status = 'success' AND e.id IS NULL""",
             (version_id, run_id),
         ).fetchall()
+
+        # Client e temperatura si leggono dalla RIGA della versione, non dalle
+        # impostazioni globali: ogni versione è un giudice indipendente, che
+        # può differire da quello configurato come default in Impostazioni
+        # (Fase 3, §7.2). Risolti una sola volta per l'intero job.
+        client = get_llm_client_for_version(conn, version_row, settings)
+
+    evaluator_model = version_row["judge_model"]
+    temperature = float(version_row["judge_temperature"])
+    provider = version_row["provider_kind"]
 
     # Consuntivo restituito al chiamante: senza questo `result_data` conteneva
     # solo {"run_id": N} e non si sapeva quanti item fossero stati valutati,
@@ -353,13 +367,10 @@ def evaluate_run(
         logger.info("No pending evaluations for run %d", run_id)
         return stats
 
-    provider = settings.get("llm_provider", "ollama")
-    evaluator_model = (
-        settings.get("evaluator_model", "").strip()
-        or (settings.get("google_model") if provider == "google" else settings.get("ollama_model", ""))
+    logger.info(
+        "Evaluating run %d (evaluation_version %d): %d items with %s/%s",
+        run_id, version_id, len(pending), provider, evaluator_model,
     )
-
-    logger.info("Evaluating run %d: %d items with %s/%s", run_id, len(pending), provider, evaluator_model)
     # Stato del budget in apertura: se il job poi si ferma, il terminale mostra
     # subito quanto margine c'era invece di lasciare l'utente al buio.
     logger.info(
@@ -396,7 +407,7 @@ def evaluate_run(
             return stats
 
         item = dict(row)
-        judgement = _evaluate_single(item, settings, stop_event=stop_event)
+        judgement = _evaluate_single(item, settings, client, temperature, stop_event=stop_event)
 
         # _evaluate_single returns None on cancel too — check stop_event to distinguish
         if judgement is None:
@@ -450,7 +461,7 @@ def evaluate_run(
                 "Punteggio uniforme per result_id=%d (%s): chiedo un secondo giudizio.",
                 row["id"], judgement.scores,
             )
-            retry = _evaluate_single(item, settings, stop_event=stop_event)
+            retry = _evaluate_single(item, settings, client, temperature, stop_event=stop_event)
             if retry is None:
                 logger.warning(
                     "Secondo giudizio non riuscito per result_id=%d; tengo il primo.", row["id"]
@@ -486,8 +497,8 @@ def evaluate_run(
                 """INSERT OR REPLACE INTO evaluations
                    (evaluation_version_id, result_id, evaluator_model,
                     answer_correctness, context_relevance, faithfulness, answer_relevance,
-                    raw_response, attempts, judge_temperature, prompt_hash)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    raw_response, attempts, judge_temperature, prompt_hash, evaluated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))""",
                 (
                     version_id,
                     row["id"],

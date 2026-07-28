@@ -240,7 +240,7 @@ def _migrate_evaluations_to_multijudge() -> None:
                     attempts               INTEGER DEFAULT 1,
                     judge_temperature      REAL,
                     prompt_hash            TEXT,
-                    evaluated_at           TEXT NOT NULL,
+                    evaluated_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
                     UNIQUE(evaluation_version_id, result_id)
                 )"""
             )
