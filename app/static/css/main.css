@@ -21,7 +21,14 @@
   --mono: 'IBM Plex Mono', monospace;
   --sans: 'IBM Plex Sans', sans-serif;
   --radius: 6px;
+  --radius-sm: 4px;
   --sidebar-w: 240px;
+  /* Alias verso i token sopra: alcune regole (sezione Compare, vista Giudici)
+     li usavano già con un fallback letterale perché mai dichiarati qui —
+     dichiararli evita che quelle regole rendano senza background/colore. */
+  --surface: var(--bg-2);
+  --text-muted: var(--text-3);
+  --primary: var(--accent);
 }
 
 /* ── Reset ──────────────────────────────────────────────────────────────────── */
