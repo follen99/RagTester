@@ -82,6 +82,168 @@ function _renderOptions(models, current, includeEmpty = false) {
   return opts.join("");
 }
 
+// ── LLM provider registry (Fase 3) ────────────────────────────────────────────
+// Affiancato a llm_provider/ollama_*/google_* sopra, non sostitutivo: serve a
+// selezionare provider indipendenti per ruolo (giudice, generatore dataset),
+// soprattutto per usare famiglie diverse da quella del RAG sotto test.
+
+const PROVIDER_KIND_LABELS = {
+  openai_compatible: "OpenAI-compatible",
+  ollama: "Ollama",
+  google: "Google Gemini",
+};
+
+function _providerKindOptions(current) {
+  return Object.entries(PROVIDER_KIND_LABELS)
+    .map(([k, label]) => `<option value="${k}" ${k === current ? "selected" : ""}>${label}</option>`)
+    .join("");
+}
+
+function _renderProvidersTable(providers) {
+  if (!providers.length) {
+    return `<div class="text-muted" style="font-size:12px;margin-bottom:12px">Nessun provider registrato.</div>`;
+  }
+  return `
+    <div class="results-table-wrap" style="margin-bottom:12px">
+      <table class="data-table">
+        <thead><tr><th>Nome</th><th>Tipo</th><th>Base URL</th><th>API Key</th><th></th></tr></thead>
+        <tbody>
+          ${providers.map(p => `
+            <tr>
+              <td>${esc(p.name)}</td>
+              <td>${esc(PROVIDER_KIND_LABELS[p.kind] || p.kind)}</td>
+              <td class="col-mono truncate" style="max-width:220px">${esc(p.base_url || "—")}</td>
+              <td class="col-mono">${p.api_key ? esc(p.api_key) : "—"}</td>
+              <td class="btn-row" style="justify-content:flex-end">
+                <button class="btn-secondary btn-sm" onclick="testProviderConnection(${p.id})">Test</button>
+                <button class="btn-secondary btn-sm" onclick="openEditProviderModal(${p.id})">Edit</button>
+                <button class="btn-danger btn-sm" onclick="deleteProviderConfirm(${p.id}, '${esc(p.name)}')">Delete</button>
+              </td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function _providerRoleOptions(providers, current) {
+  const opts = [`<option value="" ${!current ? "selected" : ""}>(default — impostazioni sopra)</option>`];
+  providers.forEach(p => {
+    opts.push(`<option value="${p.id}" ${String(p.id) === String(current) ? "selected" : ""}>${esc(p.name)} (${esc(PROVIDER_KIND_LABELS[p.kind] || p.kind)})</option>`);
+  });
+  return opts.join("");
+}
+
+function _providerFormHtml(p) {
+  const editing = !!p;
+  return `
+    <div class="modal-title">${editing ? "Modifica provider" : "Nuovo provider"}</div>
+    <div class="form-group">
+      <label>Nome</label>
+      <input id="pf-name" class="form-control" value="${editing ? esc(p.name) : ""}" placeholder="es. OpenRouter" />
+    </div>
+    <div class="form-group">
+      <label>Tipo</label>
+      <select id="pf-kind" class="form-control">${_providerKindOptions(editing ? p.kind : "openai_compatible")}</select>
+    </div>
+    <div class="form-group">
+      <label>Base URL</label>
+      <input id="pf-base-url" class="form-control" value="${editing ? esc(p.base_url || "") : ""}" placeholder="https://openrouter.ai/api/v1" />
+    </div>
+    <div class="form-group">
+      <label>API Key</label>
+      <input id="pf-api-key" type="password" class="form-control" value="${editing && p.api_key ? esc(p.api_key) : ""}" placeholder="${editing && p.api_key ? "••••••••" : "Lascia vuoto se non richiesta"}" />
+    </div>
+    <div class="form-group">
+      <label>Modelli (uno per riga, opzionale)</label>
+      <textarea id="pf-models" class="form-control" rows="3" placeholder="meta-llama/llama-3.1-70b-instruct">${editing ? esc((p.models || []).join("\n")) : ""}</textarea>
+    </div>
+    <div class="btn-row">
+      <button class="btn-primary" onclick="${editing ? `saveProviderEdit(${p.id})` : "saveNewProvider()"}">Salva</button>
+      <button class="btn-secondary" onclick="closeModal()">Annulla</button>
+    </div>
+  `;
+}
+
+function openAddProviderModal() {
+  openModal(_providerFormHtml(null));
+}
+
+async function openEditProviderModal(id) {
+  try {
+    const providers = await API.listProviders();
+    const p = providers.find(x => x.id === id);
+    if (!p) { toast("Provider non trovato", "error"); return; }
+    openModal(_providerFormHtml(p));
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function saveNewProvider() {
+  const name = document.getElementById("pf-name").value.trim();
+  const kind = document.getElementById("pf-kind").value;
+  const base_url = document.getElementById("pf-base-url").value.trim();
+  const api_key = document.getElementById("pf-api-key").value;
+  const models = document.getElementById("pf-models").value.split("\n").map(s => s.trim()).filter(Boolean);
+  if (!name) { toast("Il nome è obbligatorio", "error"); return; }
+  try {
+    await API.createProvider({ name, kind, base_url, api_key, models });
+    closeModal();
+    toast("Provider creato", "success");
+    renderSettingsView();
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function saveProviderEdit(id) {
+  const name = document.getElementById("pf-name").value.trim();
+  const kind = document.getElementById("pf-kind").value;
+  const base_url = document.getElementById("pf-base-url").value.trim();
+  const api_key = document.getElementById("pf-api-key").value;
+  const models = document.getElementById("pf-models").value.split("\n").map(s => s.trim()).filter(Boolean);
+  if (!name) { toast("Il nome è obbligatorio", "error"); return; }
+  try {
+    // api_key mascherata (contiene '*') -> non sovrascrivere, stesso trattamento di google_api_key.
+    const payload = { name, kind, base_url, models };
+    if (api_key && !api_key.includes("*")) payload.api_key = api_key;
+    await API.updateProvider(id, payload);
+    closeModal();
+    toast("Provider aggiornato", "success");
+    renderSettingsView();
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function deleteProviderConfirm(id, name) {
+  if (!window.confirm(`Cancellare il provider "${name}"? Le valutazioni già eseguite non vengono toccate.`)) return;
+  try {
+    await API.deleteProvider(id);
+    toast("Provider cancellato", "success");
+    renderSettingsView();
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function testProviderConnection(id) {
+  toast("Test di connettività in corso…", "info", 2000);
+  try {
+    const res = await API.testProvider(id);
+    if (res.online) {
+      const n = (res.models || []).length;
+      toast(`✅ Online${n ? ` — ${n} modelli` : ""}`, "success");
+    } else {
+      toast(`❌ Non raggiungibile: ${res.error || "errore sconosciuto"}`, "error", 6000);
+    }
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
 function _refreshPhaseModelDropdowns() {
   const provider = document.getElementById("s-provider")?.value || "ollama";
   const qgenSel = document.getElementById("s-qgen-model");
@@ -102,7 +264,10 @@ async function renderSettingsView() {
   showView("view-settings");
   document.querySelectorAll(".nav-project").forEach(el => el.classList.remove("active"));
 
-  const settings = await API.getSettings();
+  const [settings, providers] = await Promise.all([
+    API.getSettings(),
+    API.listProviders().catch(() => []),
+  ]);
   const view = document.getElementById("view-settings");
   const knownKeys = new Set([
     "llm_provider",
@@ -113,6 +278,8 @@ async function renderSettingsView() {
     "google_model",
     "question_gen_model",
     "evaluator_model",
+    "question_gen_provider_id",
+    "judge_provider_id",
     "eval_temperature",
     "eval_top_p",
     "default_top_k",
@@ -198,6 +365,32 @@ async function renderSettingsView() {
           <label>EVALUATOR</label>
           <select id="s-eval-model" class="form-control" data-setting-key="evaluator_model">
             <option value="${esc(settings.evaluator_model || "")}">${settings.evaluator_model ? esc(settings.evaluator_model) : "(default)"}</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- LLM provider registry (Fase 3) -->
+      <div class="settings-section">
+        <div class="settings-section-title">Provider LLM</div>
+        <div class="text-muted" style="margin-bottom:12px;font-size:12px">
+          Affiancato al provider sopra: aggiunge endpoint OpenAI-compatible (OpenRouter, Groq,
+          vLLM/LM Studio locali, ecc.) selezionabili per ruolo — soprattutto utile per il giudice,
+          che deve poter essere di una famiglia diversa dal RAG sotto test.
+        </div>
+        ${_renderProvidersTable(providers)}
+        <div class="btn-row" style="margin-bottom:16px">
+          <button class="btn-secondary btn-sm" onclick="openAddProviderModal()">+ Nuovo provider</button>
+        </div>
+        <div class="settings-row">
+          <label>PROVIDER GIUDICE</label>
+          <select id="s-judge-provider" class="form-control" data-setting-key="judge_provider_id">
+            ${_providerRoleOptions(providers, settings.judge_provider_id)}
+          </select>
+        </div>
+        <div class="settings-row">
+          <label>PROVIDER DATASET</label>
+          <select id="s-qgen-provider" class="form-control" data-setting-key="question_gen_provider_id">
+            ${_providerRoleOptions(providers, settings.question_gen_provider_id)}
           </select>
         </div>
       </div>

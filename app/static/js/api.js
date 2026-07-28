@@ -55,26 +55,34 @@ const API = {
   updateRun: (pid, rid, data) => API.put(`/api/projects/${pid}/runs/${rid}`, data),
   executeRun: (pid, rid) => API.post(`/api/projects/${pid}/runs/${rid}/execute`),
   evaluateRun: (pid, rid) => API.post(`/api/projects/${pid}/runs/${rid}/evaluate`),
-  getRun: (pid, rid) => API.get(`/api/projects/${pid}/runs/${rid}`),
+  // evalId opzionale (Fase 3): quale evaluation_versions leggere — default baseline lato server.
+  getRun: (pid, rid, evalId) => API.get(`/api/projects/${pid}/runs/${rid}${evalId ? `?eval_id=${evalId}` : ""}`),
   syncRunQuestions: (pid, rid, data) => API.post(`/api/projects/${pid}/runs/${rid}/questions/sync`, data || {}),
   setRunQuestions: (pid, rid, data) => API.put(`/api/projects/${pid}/runs/${rid}/questions`, data || {}),
   updateRunSelection: (pid, rid, data) => API.put(`/api/projects/${pid}/runs/${rid}/selection`, data),
   selectRunUnprocessed: (pid, rid) => API.post(`/api/projects/${pid}/runs/${rid}/selection/select-unprocessed`),
-  getRunSummary: (pid, rid) => API.get(`/api/projects/${pid}/runs/${rid}/summary`),
-  getRunProgress: (pid, rid) => API.get(`/api/projects/${pid}/runs/${rid}/progress`),
+  getRunSummary: (pid, rid, evalId) => API.get(`/api/projects/${pid}/runs/${rid}/summary${evalId ? `?eval_id=${evalId}` : ""}`),
+  getRunProgress: (pid, rid, evalId) => API.get(`/api/projects/${pid}/runs/${rid}/progress${evalId ? `?eval_id=${evalId}` : ""}`),
   resetRunJobs: (pid, rid) => API.post(`/api/projects/${pid}/runs/${rid}/jobs/reset`),
   cancelRunJob: (pid, rid, type) => API.post(
     `/api/projects/${pid}/runs/${rid}/${type === 'run' ? 'execute' : 'evaluate'}/cancel`),
   jobsHealthCheck: (pid) => API.get(`/api/projects/${pid}/runs/health-check`),
   resetStaleJobs: (pid) => API.post(`/api/projects/${pid}/runs/health-check/reset-stale`),
   executeRunMode: (pid, rid, body) => API.post(`/api/projects/${pid}/runs/${rid}/execute`, body),
+  // body: {mode: 'resume'|'overwrite'|'new', version_id?, provider_id?, judge_model?, judge_temperature?, label?}
   evaluateRunMode: (pid, rid, body) => API.post(`/api/projects/${pid}/runs/${rid}/evaluate`, body),
-  exportRunData: (pid, rid, withEval) => API.get(`/api/projects/${pid}/runs/${rid}/export-data?with_eval=${withEval ? 1 : 0}`),
-  clearResultEvaluation: (pid, rid, resId) => API.delete(`/api/projects/${pid}/runs/${rid}/results/${resId}/evaluation`),
+  exportRunData: (pid, rid, withEval, evalId) => API.get(
+    `/api/projects/${pid}/runs/${rid}/export-data?with_eval=${withEval ? 1 : 0}${evalId ? `&eval_id=${evalId}` : ""}`),
+  clearResultEvaluation: (pid, rid, resId, evalId) => API.delete(
+    `/api/projects/${pid}/runs/${rid}/results/${resId}/evaluation${evalId ? `?eval_id=${evalId}` : ""}`),
   clearResultAnswer: (pid, rid, resId) => API.delete(`/api/projects/${pid}/runs/${rid}/results/${resId}/answer`),
   deleteRunResult: (pid, rid, resId) => API.delete(`/api/projects/${pid}/runs/${rid}/results/${resId}`),
   exportRun: (pid, rid, ev) => API.get(`/api/projects/${pid}/runs/${rid}/export${ev ? "?evaluated=true" : ""}`),
   deleteRun: (pid, rid) => API.delete(`/api/projects/${pid}/runs/${rid}`),
+
+  // Evaluation versions (Fase 3 — multi-giudice)
+  listRunEvaluations: (pid, rid) => API.get(`/api/projects/${pid}/runs/${rid}/evaluations`),
+  deleteRunEvaluation: (pid, rid, versionId) => API.delete(`/api/projects/${pid}/runs/${rid}/evaluations/${versionId}`),
 
   // Settings
   getSettings: () => API.get("/api/settings/"),
@@ -82,9 +90,21 @@ const API = {
   ollamaModels: () => API.get("/api/settings/ollama/models"),
   ollamaStatus: () => API.get("/api/settings/ollama/status"),
 
+  // LLM provider registry (Fase 3)
+  listProviders: () => API.get("/api/settings/providers/"),
+  createProvider: (data) => API.post("/api/settings/providers/", data),
+  updateProvider: (id, data) => API.put(`/api/settings/providers/${id}`, data),
+  deleteProvider: (id) => API.delete(`/api/settings/providers/${id}`),
+  testProvider: (id) => API.post(`/api/settings/providers/${id}/test`),
+
   // Categories
   getCategories: () => API.get("/api/settings/categories"),
   createCategory: (data) => API.post("/api/settings/categories", data),
   updateCategory: (name, data) => API.put(`/api/settings/categories/${name}`, data),
   deleteCategory: (name) => API.delete(`/api/settings/categories/${name}`),
+
+  // Confronto fra giudici (Fase 3) — a livello di progetto, attraversa più run
+  listProjectJudges: (pid) => API.get(`/api/projects/${pid}/judges/`),
+  judgeAgreement: (pid, body) => API.post(`/api/projects/${pid}/judges/agreement`, body),
+  judgeDisagreements: (pid, body) => API.post(`/api/projects/${pid}/judges/disagreements`, body),
 };

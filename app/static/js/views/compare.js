@@ -1,5 +1,10 @@
 // app/static/js/views/compare.js
 
+// Cache delle identità-giudice del progetto (Fase 3): usata per popolare il
+// selettore giudice e per risolvere, run per run, quale evaluation_version_id
+// usare quando l'utente sceglie un giudice diverso dalla baseline.
+let _compareJudges = [];
+
 async function renderCompareTab(pid) {
   const view = document.getElementById('tab-compare');
   view.innerHTML = `
@@ -14,6 +19,16 @@ async function renderCompareTab(pid) {
         <div id="compare-run-list" class="compare-run-list">
           <div class="spinner"></div>
         </div>
+
+        <h4 class="compare-group-title">Giudice</h4>
+        <select id="compare-judge-select" class="form-control" onchange="updateCompareButton()">
+          <option value="">Baseline (default per ogni run)</option>
+        </select>
+        <p class="compare-hint">
+          Rigenera report ed export con un giudice diverso dalla baseline. Una run senza
+          questo giudice usa comunque la propria baseline.
+        </p>
+
         <h4 class="compare-group-title">Report visuale</h4>
         <button class="btn btn-primary" id="compare-generate-btn"
                 onclick="generateCompareReport(${pid})" disabled>
@@ -53,6 +68,48 @@ async function renderCompareTab(pid) {
     </div>
   `;
   await refreshComparableRuns(pid);
+  await _loadCompareJudges(pid);
+}
+
+async function _loadCompareJudges(pid) {
+  try {
+    _compareJudges = await API.listProjectJudges(pid);
+  } catch (_) {
+    _compareJudges = [];
+  }
+  _refreshCompareJudgeSelector();
+}
+
+// Ripopola il selettore con solo i giudici applicati ad ALMENO una delle run
+// selezionate — altrimenti la lista sarebbe vuota o fuorviante per selezioni ridotte.
+function _refreshCompareJudgeSelector() {
+  const sel = document.getElementById('compare-judge-select');
+  if (!sel) return;
+  const current = sel.value;
+  const checkedIds = new Set(
+    Array.from(document.querySelectorAll('.compare-run-checkbox:checked')).map(cb => Number(cb.value))
+  );
+  const relevant = _compareJudges.filter(j => j.applications.some(a => checkedIds.has(a.run_id)));
+  sel.innerHTML = `<option value="">Baseline (default per ogni run)</option>` +
+    relevant.map(j => `<option value="${esc(j.judge_model)}" ${j.judge_model === current ? "selected" : ""}>${esc(j.judge_model)}</option>`).join('');
+}
+
+// Per il giudice scelto, mappa ogni run selezionata sul proprio
+// evaluation_version_id — una run priva di quel giudice resta fuori dalla
+// mappa e l'export/report ricade sulla sua baseline (comportamento di default
+// lato server quando la chiave manca).
+function _resolveCompareVersionMap(judgeModel) {
+  if (!judgeModel) return {};
+  const judge = _compareJudges.find(j => j.judge_model === judgeModel);
+  if (!judge) return {};
+  const map = {};
+  judge.applications.forEach(a => { map[a.run_id] = a.version_id; });
+  return map;
+}
+
+function _currentCompareVersionMap() {
+  const sel = document.getElementById('compare-judge-select');
+  return _resolveCompareVersionMap(sel ? sel.value : "");
 }
 
 async function refreshComparableRuns(pid) {
@@ -94,6 +151,8 @@ function updateCompareButton() {
     const allSelected = boxes.length > 0 && checked === boxes.length;
     selectAllBtn.textContent = allSelected ? 'Deseleziona tutte' : 'Seleziona tutte';
   }
+
+  _refreshCompareJudgeSelector();
 }
 
 function toggleSelectAllRuns() {
@@ -125,7 +184,7 @@ async function generateCompareReport(pid) {
     const res = await fetch(`/api/projects/${pid}/compare/report`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ run_ids })
+      body: JSON.stringify({ run_ids, evaluation_version_ids: _currentCompareVersionMap() })
     });
 
     if (!res.ok) {
@@ -186,7 +245,7 @@ async function exportCompareData(pid) {
     const res = await fetch(`/api/projects/${pid}/compare/export-data`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ run_ids })
+      body: JSON.stringify({ run_ids, evaluation_version_ids: _currentCompareVersionMap() })
     });
 
     if (!res.ok) {
@@ -226,7 +285,7 @@ async function _downloadCompareFile(pid, path, filename, mime, okMsg) {
   const res = await fetch(`/api/projects/${pid}/compare/${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ run_ids })
+    body: JSON.stringify({ run_ids, evaluation_version_ids: _currentCompareVersionMap() })
   });
 
   if (!res.ok) {

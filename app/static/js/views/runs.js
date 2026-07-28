@@ -27,6 +27,11 @@ function _getRunViewState(rid) {
       // corressero in parallelo sulla stessa run.
       currentAskQuery: null,
       currentEvalQuery: null,
+      // Fase 3: quale evaluation_versions è mostrata (null = default lato
+      // server, cioè baseline o la più vecchia) e l'elenco delle versioni
+      // disponibili per il selettore giudice.
+      evalVersionId: null,
+      evalVersions: [],
     });
   }
   return _runViewState.get(rid);
@@ -213,7 +218,7 @@ async function refreshRunsList(pid) {
           <td><b>${esc(r.name)}</b></td>
           <td class="text-mono" style="font-size:11px">${esc(r.rag_model || "—")}</td>
           <td class="text-mono"><span data-run-items="${r.id}">${r.success_count || 0}/${r.total_items || 0}</span></td>
-          <td class="text-mono"><span data-run-evaluated="${r.id}">${r.evaluated_count || 0}/${r.success_count || 0}</span></td>
+          <td class="text-mono"><span data-run-evaluated="${r.id}">${r.evaluated_count || 0}/${r.success_count || 0}</span>${r.n_eval_versions > 1 ? ` <span class="chip" title="${r.n_eval_versions} valutazioni indipendenti">${r.n_eval_versions} giudici</span>` : ""}</td>
           <td class="text-mono"><span data-run-avg="${r.id}">${avgScore}</span></td>
           <td>
             ${statusBadge(r.status)}
@@ -629,7 +634,7 @@ async function executeRun(pid, rid, overrideMode = null) {
   } catch (e) { toast("Failed to execute run", "error"); }
 }
 
-async function startEvaluation(pid, rid, overrideMode = null) {
+async function startEvaluation(pid, rid, overrideMode = null, judgeOverride = null) {
   if (!overrideMode) {
     toast('Avvio valutazione in corso...', 'info');
     const runData = await API.getRun(pid, rid);
@@ -654,12 +659,13 @@ async function startEvaluation(pid, rid, overrideMode = null) {
 
     if (evalState.evaluatedAnswered.length > 0) {
       openModal(`
-        <div class="modal-title">Re-Evaluate: Vuoi riprendere o sovrascrivere?</div>
-        <p style="font-size: 14px; margin-bottom: 20px;">Le domande selezionate risultano gia valutate. Cosa vuoi fare?</p>
+        <div class="modal-title">Re-Evaluate: cosa vuoi fare?</div>
+        <p style="font-size: 14px; margin-bottom: 20px;">Le domande selezionate risultano gia valutate nella versione mostrata. Cosa vuoi fare?</p>
         <div class="btn-row" style="flex-direction: column; gap: 10px;">
-          <button class="btn-primary" style="width:100%" onclick="startEvaluation(${pid}, ${rid}, 'resume'); closeModal();">Resume (valuta i mancanti)</button>
-          <button class="btn-danger" style="width:100%" onclick="if(confirm('Vuoi davvero sovrascrivere le valutazioni delle sole domande selezionate e gia risposte?')) { startEvaluation(${pid}, ${rid}, 'overwrite'); closeModal(); }">Overwrite (solo selezionate gia risposte)</button>
+          <button class="btn-primary" style="width:100%" onclick="startEvaluation(${pid}, ${rid}, 'resume'); closeModal();">Resume (valuta i mancanti in questa versione)</button>
+          <button class="btn-danger" style="width:100%" onclick="if(confirm('Vuoi davvero sovrascrivere le valutazioni delle sole domande selezionate e gia risposte in QUESTA versione?')) { startEvaluation(${pid}, ${rid}, 'overwrite'); closeModal(); }">Overwrite (solo questa versione)</button>
           <button class="btn-secondary" style="width:100%" onclick="reEvalSuspiciousFromModal(${pid}, ${rid});">Rivaluta metriche sospette (0/1/-1)</button>
+          <button class="btn-secondary" style="width:100%" onclick="openNewJudgeModal(${pid}, ${rid});">+ Valuta con un altro giudice (nuova versione)</button>
         </div>
       `);
       return;
@@ -668,10 +674,90 @@ async function startEvaluation(pid, rid, overrideMode = null) {
   }
 
   try {
-    await API.evaluateRunMode(pid, rid, { mode: overrideMode });
+    const state = _getRunViewState(rid);
+    const body = { mode: overrideMode };
+    if (overrideMode !== 'new' && state.evalVersionId) body.version_id = state.evalVersionId;
+    if (judgeOverride) Object.assign(body, judgeOverride);
+    const res = await API.evaluateRunMode(pid, rid, body);
     toast("Evaluation started", "info");
+    // Segue la versione appena creata/toccata, cosi il poller e i re-render
+    // mostrano il giudice giusto invece di ricadere silenziosamente sul default.
+    if (res.evaluation_version_id) state.evalVersionId = res.evaluation_version_id;
     _startEvalPolling(pid, rid);
   } catch (e) { toast(e.message, "error"); }
+}
+
+// ── Fase 3: selezione del giudice ─────────────────────────────────────────────
+
+async function switchEvalVersion(pid, rid, versionId) {
+  const state = _getRunViewState(rid);
+  state.evalVersionId = Number(versionId) || null;
+  await openRunDetail(pid, rid, { skipPollerStart: true });
+}
+
+async function confirmDeleteEvalVersion(pid, rid, versionId) {
+  if (!versionId) return;
+  const state = _getRunViewState(rid);
+  const v = state.evalVersions.find(x => x.id === Number(versionId));
+  if (v && v.is_baseline) {
+    toast("La valutazione baseline non può essere cancellata", "error");
+    return;
+  }
+  if (!window.confirm(`Cancellare la valutazione "${v ? v.label : versionId}"? Le altre valutazioni non vengono toccate.`)) return;
+  try {
+    await API.deleteRunEvaluation(pid, rid, versionId);
+    toast("Valutazione cancellata", "success");
+    state.evalVersionId = null; // torna al default (baseline/più vecchia)
+    await openRunDetail(pid, rid);
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function openNewJudgeModal(pid, rid) {
+  let providers = [];
+  try { providers = await API.listProviders(); } catch (_) { /* registro vuoto o non raggiungibile */ }
+  const kindLabel = { openai_compatible: "OpenAI-compatible", ollama: "Ollama", google: "Google Gemini" };
+  const providerOptions = providers.map(p =>
+    `<option value="${p.id}">${esc(p.name)} (${esc(kindLabel[p.kind] || p.kind)})</option>`
+  ).join("");
+
+  openModal(`
+    <div class="modal-title">Valuta con un altro giudice</div>
+    <p style="font-size:13px;margin-bottom:16px" class="text-muted">
+      Crea una nuova valutazione indipendente: quelle esistenti non vengono toccate.
+    </p>
+    <div class="form-group">
+      <label>Provider</label>
+      <select id="nj-provider" class="form-control">
+        <option value="">(default — impostazioni Ollama/Google correnti)</option>
+        ${providerOptions}
+      </select>
+    </div>
+    <div class="form-group">
+      <label>Modello giudice</label>
+      <input id="nj-model" class="form-control" placeholder="es. llama3.2:1b, gpt-4o, claude-3-5-sonnet..." />
+    </div>
+    <div class="form-group">
+      <label>Etichetta (opzionale)</label>
+      <input id="nj-label" class="form-control" placeholder="es. Giudice locale SLM" />
+    </div>
+    <div class="btn-row">
+      <button class="btn-primary" onclick="confirmNewJudgeEvaluation(${pid}, ${rid})">Avvia valutazione</button>
+      <button class="btn-secondary" onclick="closeModal()">Annulla</button>
+    </div>
+  `);
+}
+
+async function confirmNewJudgeEvaluation(pid, rid) {
+  const providerId = document.getElementById("nj-provider").value;
+  const judgeModel = document.getElementById("nj-model").value.trim();
+  const label = document.getElementById("nj-label").value.trim();
+  if (!judgeModel) { toast("Il modello giudice è obbligatorio", "error"); return; }
+  closeModal();
+  const judgeOverride = { provider_id: providerId ? Number(providerId) : null, judge_model: judgeModel };
+  if (label) judgeOverride.label = label;
+  await startEvaluation(pid, rid, 'new', judgeOverride);
 }
 
 async function deleteRun(pid, rid) {
@@ -692,7 +778,7 @@ function _startRunPolling(pid, rid) {
   if (_runPollHandle) _runPollHandle.stop();
   _runPollHandle = poll(async () => {
     try {
-      const prog = await API.getRunProgress(pid, rid);
+      const prog = await API.getRunProgress(pid, rid, _getRunViewState(rid).evalVersionId);
       const rp = prog.run || {};
       console.log("[runPoller] tick — run.status:", rp.status, "done:", rp.done, "/", rp.total, "results:", prog.results?.length);
       _updateProgressUI(rid, rp, "run");
@@ -729,7 +815,7 @@ function _startEvalPolling(pid, rid) {
   if (_evalPollHandle) _evalPollHandle.stop();
   _evalPollHandle = poll(async () => {
     try {
-      const prog = await API.getRunProgress(pid, rid);
+      const prog = await API.getRunProgress(pid, rid, _getRunViewState(rid).evalVersionId);
       const ep = prog.eval || {};
       _updateProgressUI(rid, ep, "eval");
 
@@ -821,13 +907,14 @@ async function cancelJob(rid, type) {
 // ── Run detail ────────────────────────────────────────────────────────────────
 
 async function openRunDetail(pid, rid, options = {}) {
+  const state = _getRunViewState(rid);
   // Si legge anche /progress: serve a sapere se c'è un job ATTIVO da
   // riagganciare. Senza, ricaricando la pagina durante un Evaluate il job
   // continuava lato server ma la UI non lo mostrava mai più (doc/patch.md E1).
   const [runData, summary, progress] = await Promise.all([
-    API.getRun(pid, rid),
-    API.getRunSummary(pid, rid).catch(() => ({})),
-    API.getRunProgress(pid, rid).catch(() => ({})),
+    API.getRun(pid, rid, state.evalVersionId),
+    API.getRunSummary(pid, rid, state.evalVersionId).catch(() => ({})),
+    API.getRunProgress(pid, rid, state.evalVersionId).catch(() => ({})),
   ]);
   const _active = s => s === "running" || s === "pending";
   const { run, results } = runData;
@@ -847,9 +934,14 @@ async function openRunDetail(pid, rid, options = {}) {
   const askBtnText = selectedResults.some(r => r.status !== "pending") ? "Re-Ask" : "Ask";
   const evalBtnText = evalState.evaluatedAnswered.length > 0 ? "Re-Evaluate" : "Evaluate";
 
-  const state = _getRunViewState(rid);
   state.results = results;
   state.hasEvals = hasEvals;
+  // Fase 3: la versione realmente risolta dal server (default se non era
+  // stata scelta esplicitamente) diventa la "corrente" — così i prossimi
+  // poll/refresh restano sulla stessa, invece di ricadere ogni volta sul
+  // default lato server.
+  state.evalVersionId = runData.eval_version_id || null;
+  state.evalVersions = runData.eval_versions || [];
   state.currentAskQuery = _active(progress.run?.status) ? (progress.run.current_query || null) : null;
   state.currentEvalQuery = _active(progress.eval?.status) ? (progress.eval.current_query || null) : null;
 
@@ -877,6 +969,20 @@ async function openRunDetail(pid, rid, options = {}) {
         ${_chipHtml("top_k", `top_k: ${run.top_k || "—"}`)}
         ${_chipHtml("endpoint", `endpoint: ${run.endpoint || "—"}`)}
       </div>
+
+      <!-- Fase 3: selettore valutazione (quale giudice mostrare) -->
+      ${state.evalVersions.length > 0 ? `
+      <div class="btn-row" style="margin-bottom:16px;align-items:center;flex-wrap:wrap">
+        <label class="text-muted" style="font-size:11px">VALUTAZIONE</label>
+        <select class="form-control" style="width:auto;max-width:460px" onchange="switchEvalVersion(${pid}, ${rid}, this.value)">
+          ${state.evalVersions.map(v => `
+            <option value="${v.id}" ${v.id === state.evalVersionId ? "selected" : ""}>
+              ${esc(v.label)}${v.is_baseline ? " (baseline)" : ""} — ${v.n_scored} valutati${v.n_scored_failed ? ` (${v.n_scored_failed} falliti)` : ""}
+            </option>
+          `).join("")}
+        </select>
+        ${state.evalVersions.length > 1 ? `<button class="btn-secondary btn-sm" onclick="confirmDeleteEvalVersion(${pid}, ${rid}, ${state.evalVersionId})">Cancella questa valutazione</button>` : ""}
+      </div>` : ""}
 
       <!-- Progress area -->
       <div id="progress-run-${rid}"></div>
@@ -1586,7 +1692,8 @@ async function exportRunData(pid, rid, withEval) {
   }
 
   try {
-    const data = await API.exportRunData(pid, rid, withEval);
+    const state = _getRunViewState(rid);
+    const data = await API.exportRunData(pid, rid, withEval, state.evalVersionId);
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
