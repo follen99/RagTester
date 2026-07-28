@@ -9,6 +9,7 @@ import logging
 import re
 import threading
 
+from ..database import get_db
 from .llm_client import get_llm_client, generate_with_limits
 
 logger = logging.getLogger(__name__)
@@ -77,7 +78,11 @@ def generate_questions_from_document(
         content = " ".join(words[:3000])
         logger.info("Document truncated to 3000 words for question generation")
 
-    client = get_llm_client(settings, role="question_gen")
+    # Fase 3: passa `conn` così, se `question_gen_provider_id` è valorizzato,
+    # get_llm_client costruisce dal registry provider invece che dalle
+    # impostazioni globali ollama_*/google_* (§7.3 — ruolo indipendente dal giudice).
+    with get_db() as conn:
+        client = get_llm_client(settings, role="question_gen", conn=conn)
 
     existing_queries_text = ""
     if existing_queries:

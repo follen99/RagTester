@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -17,6 +18,18 @@ from typing import Any
 import httpx
 
 logger = logging.getLogger(__name__)
+
+# Alcuni modelli reasoning dietro un endpoint OpenAI-compatible (es. deepseek-r1)
+# anteponono il proprio ragionamento al testo richiesto, dentro <think>...</think>.
+# Senza rimuoverlo, _extract_json (evaluator.py) vedrebbe il ragionamento prima
+# del JSON e fallirebbe se il JSON non è l'ultimo blocco {} del testo.
+_THINK_TAG_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+
+
+def _strip_reasoning(text: str) -> str:
+    if not text:
+        return text
+    return _THINK_TAG_RE.sub("", text).strip()
 
 # ── Ollama context-window management ─────────────────────────────────────────
 # Read once at import time; override via .env.
@@ -418,15 +431,25 @@ class OllamaClient:
                 raise StopIteration(f"cancelled (underlying: {exc})")
             raise
 
+    def _fetch_model_names(self) -> list[str]:
+        """Come list_models(), ma solleva invece di inghiottire l'errore — usata
+        dal test di connettività del registry provider, dove il messaggio
+        d'errore reale è il punto (doc/context/sperimentazione.md §7.3)."""
+        with httpx.Client(timeout=10) as client:
+            resp = client.get(f"{self.base_url}/api/tags")
+            resp.raise_for_status()
+            return [m["name"] for m in resp.json().get("models", [])]
+
     def list_models(self) -> list[str]:
         try:
-            with httpx.Client(timeout=10) as client:
-                resp = client.get(f"{self.base_url}/api/tags")
-                resp.raise_for_status()
-                return [m["name"] for m in resp.json().get("models", [])]
+            return self._fetch_model_names()
         except Exception as exc:
             logger.warning("Cannot list Ollama models: %s", exc)
             return []
+
+    def test_connection(self) -> list[str]:
+        """Solleva se il provider non è raggiungibile; ritorna l'elenco modelli se ok."""
+        return self._fetch_model_names()
 
 
 class GeminiClient:
@@ -488,18 +511,183 @@ class GeminiClient:
             "gemini-1.5-flash",
         ]
 
+    def test_connection(self) -> list[str]:
+        """
+        list_models() è statico (nessuna chiamata di rete): la verifica reale
+        di connettività/API-key è una generate() minima. Solleva se fallisce.
+        """
+        self.generate("ping", temperature=0.0, timeout=15)
+        return self.list_models()
 
-def get_llm_client(settings: dict[str, str], role: str = "default") -> OllamaClient | GeminiClient:
+
+class OpenAICompatibleClient:
+    """
+    Client generico per endpoint OpenAI-compatible: OpenRouter, Groq, Together,
+    DeepSeek, vLLM/LM Studio/llama.cpp locali, e potenzialmente bitnet.cpp
+    dietro il suo wrapper (vedi doc/context/sperimentazione.md §7.3). È il tipo
+    di provider prioritario della Fase 3 perché è lo standard de facto che
+    sblocca giudici di famiglie diverse da Ollama/Google senza integrazioni
+    dedicate per vendor.
+    """
+
+    def __init__(self, base_url: str, model: str, api_key: str = ""):
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.api_key = api_key
+
+    def generate(self, prompt: str, temperature: float = 0.2,
+                 timeout: int = 120, stop_event: threading.Event | None = None) -> str:
+        """
+        POST {base_url}/chat/completions, payload OpenAI-compatible standard.
+
+        Deliberatamente NESSUN forcing di JSON (`response_format` non
+        impostato) e NESSUN troncamento del prompt: il percorso Ollama fa
+        entrambe le cose (`format="json"`, `_fit_prompt` a OLLAMA_MAX_CTX), ma
+        la baseline della campagna di tesi (Cap. 8) è Gemini, che non fa
+        nessuna delle due — per restare comparabile come giudice, questo
+        client si allinea al percorso Gemini, non a quello Ollama.
+        """
+        url = f"{self.base_url}/chat/completions"
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+
+        payload = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": temperature,
+            "max_tokens": 2048,
+        }
+
+        if stop_event and stop_event.is_set():
+            raise StopIteration("cancelled before OpenAI-compatible call")
+
+        async def _post() -> dict:
+            # Stesso pattern di cancellazione di OllamaClient.generate() (vedi
+            # commento lì): chiudere il client non basta a interrompere una
+            # lettura di socket già in corso, serve cancellare il task asyncio.
+            async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=10.0)) as ac:
+                task = asyncio.ensure_future(ac.post(url, json=payload, headers=headers))
+
+                async def _watch() -> None:
+                    while not stop_event.is_set():
+                        await asyncio.sleep(0.1)
+                    task.cancel()
+
+                watcher = asyncio.ensure_future(_watch()) if stop_event else None
+                try:
+                    resp = await task
+                except asyncio.CancelledError:
+                    raise _GenerationCancelled("stop richiesto durante la chiamata OpenAI-compatible")
+                finally:
+                    if watcher is not None:
+                        watcher.cancel()
+                        try:
+                            await watcher
+                        except asyncio.CancelledError:
+                            pass
+                resp.raise_for_status()
+                return resp.json()
+
+        try:
+            data = asyncio.run(_post())
+            choices = data.get("choices") or []
+            text = ""
+            if choices:
+                message = choices[0].get("message") or {}
+                text = message.get("content") or ""
+            return _strip_reasoning(text)
+        except _GenerationCancelled as exc:
+            raise StopIteration(str(exc))
+        except Exception as exc:
+            if stop_event and stop_event.is_set():
+                raise StopIteration(f"cancelled (underlying: {exc})")
+            raise
+
+    def _fetch_model_names(self) -> list[str]:
+        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        with httpx.Client(timeout=10) as client:
+            resp = client.get(f"{self.base_url}/models", headers=headers)
+            resp.raise_for_status()
+            data = resp.json().get("data", [])
+            return [m.get("id", "") for m in data if m.get("id")]
+
+    def list_models(self) -> list[str]:
+        try:
+            return self._fetch_model_names()
+        except Exception as exc:
+            logger.warning("Cannot list OpenAI-compatible models (%s): %s", self.base_url, exc)
+            return []
+
+    def test_connection(self) -> list[str]:
+        """Solleva se il provider non è raggiungibile; ritorna l'elenco modelli se ok."""
+        return self._fetch_model_names()
+
+
+def _first_provider_model(provider: dict) -> str:
+    """Primo modello dell'elenco salvato su llm_providers.models (JSON array), se presente."""
+    raw = provider.get("models")
+    if not raw:
+        return ""
+    try:
+        models = json.loads(raw) if isinstance(raw, str) else raw
+        return models[0] if models else ""
+    except (TypeError, ValueError, IndexError):
+        return ""
+
+
+def _client_from_provider_row(provider: dict, model: str) -> OllamaClient | GeminiClient | OpenAICompatibleClient:
+    """Istanzia il client giusto a partire da una riga di `llm_providers`."""
+    kind = provider.get("kind")
+    if kind == "openai_compatible":
+        return OpenAICompatibleClient(
+            base_url=provider.get("base_url") or "",
+            model=model,
+            api_key=provider.get("api_key") or "",
+        )
+    if kind == "google":
+        return GeminiClient(api_key=provider.get("api_key") or "", model=model)
+    if kind == "ollama":
+        return OllamaClient(base_url=provider.get("base_url") or "http://localhost:11434", model=model)
+    raise ValueError(f"Unknown provider kind: {kind}")
+
+
+def get_llm_client(
+    settings: dict[str, str], role: str = "default", conn=None
+) -> OllamaClient | GeminiClient | OpenAICompatibleClient:
     """
     Build the right client based on settings.
     role: 'question_gen' | 'evaluator' | 'default'
     If role-specific model is set, it overrides the global model.
+
+    Fase 3 (registry provider, affiancato non sostitutivo — vedi
+    doc/context/sperimentazione.md §7.3): se `{role}_provider_id` è valorizzato
+    in settings e viene passata una connessione, il client si costruisce dal
+    registro `llm_providers` invece che da `llm_provider`/`ollama_*`/`google_*`.
+    Senza `{role}_provider_id` (o senza `conn`), il comportamento è invariato.
     """
+    role_model = settings.get(f"{role}_model", "").strip()
+
+    if conn is not None:
+        provider_id_raw = (settings.get(f"{role}_provider_id") or "").strip()
+        if provider_id_raw:
+            try:
+                provider_id = int(provider_id_raw)
+            except ValueError:
+                provider_id = None
+            if provider_id:
+                row = conn.execute(
+                    "SELECT * FROM llm_providers WHERE id = ?", (provider_id,)
+                ).fetchone()
+                if row is not None:
+                    provider = dict(row)
+                    model = role_model or _first_provider_model(provider) or ""
+                    return _client_from_provider_row(provider, model)
+
     provider = settings.get("llm_provider", "ollama")
 
     if provider == "google":
         base_model = settings.get("google_model", "gemini-2.0-flash")
-        role_model = settings.get(f"{role}_model", "").strip()
         model = role_model or base_model
         return GeminiClient(
             api_key=settings.get("google_api_key", ""),
@@ -507,12 +695,45 @@ def get_llm_client(settings: dict[str, str], role: str = "default") -> OllamaCli
         )
     else:
         base_model = settings.get("ollama_model", "llama3.2")
-        role_model = settings.get(f"{role}_model", "").strip()
         model = role_model or base_model
         return OllamaClient(
             base_url=settings.get("ollama_base_url", "http://localhost:11434"),
             model=model,
         )
+
+
+def get_llm_client_for_version(
+    conn, version_row: dict, settings: dict[str, str]
+) -> OllamaClient | GeminiClient | OpenAICompatibleClient:
+    """
+    Costruisce il client per una `evaluation_versions` specifica: legge
+    provider e modello dalla RIGA, non dalle impostazioni globali — ogni
+    versione è un giudice indipendente e può differire da quello configurato
+    come default in Impostazioni (Fase 3, §7.2).
+    """
+    provider_id = version_row.get("provider_id")
+    judge_model = version_row.get("judge_model") or ""
+
+    if provider_id is not None:
+        row = conn.execute("SELECT * FROM llm_providers WHERE id = ?", (provider_id,)).fetchone()
+        if row is not None:
+            return _client_from_provider_row(dict(row), judge_model)
+
+    # Nessun provider dal registro (versione storica pre-Fase 3, provider_id
+    # NULL, o provider cancellato nel frattempo): ricade sul provider_kind
+    # salvato come snapshot, usando le credenziali globali correnti.
+    provider_kind = version_row.get("provider_kind") or "ollama"
+    if provider_kind == "google":
+        return GeminiClient(api_key=settings.get("google_api_key", ""), model=judge_model)
+    if provider_kind == "openai_compatible":
+        # Provider cancellato dal registro: non c'è più una base_url/api_key da
+        # cui ricostruire il client. Segnalarlo chiaramente invece di tentare
+        # una chiamata condannata a fallire in modo criptico.
+        raise RuntimeError(
+            f"Il provider OpenAI-compatible di questa valutazione (giudice '{judge_model}') "
+            "non è più presente nel registro — impossibile ricostruire l'endpoint."
+        )
+    return OllamaClient(base_url=settings.get("ollama_base_url", "http://localhost:11434"), model=judge_model)
 
 
 def generate_with_limits(

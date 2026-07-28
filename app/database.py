@@ -476,6 +476,11 @@ INSERT OR IGNORE INTO settings (key, value) VALUES
     ('google_model',        'gemini-2.0-flash'),
     ('question_gen_model',  ''),
     ('evaluator_model',     ''),
+    -- Fase 3: id di llm_providers da usare per ciascun ruolo, affiancato a
+    -- llm_provider/ollama_*/google_* (vedi get_llm_client in llm_client.py).
+    -- Stringa vuota = comportamento invariato (nessun provider dal registro).
+    ('question_gen_provider_id', ''),
+    ('judge_provider_id',   ''),
     -- Allineato al top-K di RAG-Maker (Cap. 5, Step 4: "top-K chunk, default 4").
     -- Finché il parametro non veniva trasmesso questo valore era inerte; ora che
     -- viene inviato al RAG deve combaciare con la configurazione del retriever,
