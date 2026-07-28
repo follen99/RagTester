@@ -7,6 +7,110 @@
 > **Stato al 2026-07-27**: branch `fixes`, working tree pulito, **28 fix — Blocchi 0–4
 > COMPLETATI**. Restano solo gli item mai assegnati a un blocco (`D2`, `D3`, `D4`, `H1-bis`),
 > elencati in fondo alla sezione «🚀 RIPARTIRE DA QUI». ⚠️ `D2` ha impatto metodologico.
+>
+> **Se stai lavorando sul branch `multiple-judges` (Fase 3 — multi-giudice)**: vai
+> direttamente alla sezione **«✅ FASE 3 — Provider multipli e multi-giudice»** subito sotto,
+> che documenta un lavoro completo e separato da quello del branch `fixes` sopra.
+
+---
+
+# ✅ FASE 3 — Provider multipli e valutazione multi-giudice (branch `multiple-judges`)
+
+> Completata il 2026-07-28. Specifica di riferimento:
+> `~/Documents/uni-repos/tesi-magistrale/doc/context/sperimentazione.md` §7. Implementa la
+> terza campagna sperimentale della tesi (Cap. 9 §9.4.4): confronto fra giudici diversi
+> (LLM grandi e SLM locali) sulle stesse 1.400 risposte già archiviate, per stabilire se un
+> SLM locale può sostituire un LLM come giudice.
+
+## Cosa è stato costruito (7 blocchi, 7 commit)
+
+| # | Blocco | Cosa | File principali |
+|---|---|---|---|
+| 1 | Modello dati + migrazione | `evaluation_versions` (una run → N giudizi indipendenti) e `llm_providers`; rebuild di `evaluations` (`UNIQUE(evaluation_version_id, result_id)` al posto di `result_id UNIQUE`); migrazione automatica all'avvio con backup, retrofit dei dati storici come "baseline" | `app/database.py`, `scripts/verify_multijudge_migration.py` |
+| 2 | Lettura per versione | `app/services/evaluations.py` (`resolve_version_id`/`list_versions`/...); tutte le query di lettura qualificate per `evaluation_version_id`, default baseline | `routes/runs.py`, `services/exporter.py`, `routes/compare.py` |
+| 3 | Registry provider | `OpenAICompatibleClient` (no forcing JSON, no troncamento — allineato al percorso Gemini, non a quello Ollama); CRUD + test connettività `/api/settings/providers` | `services/llm_client.py`, `routes/providers.py` |
+| 4 | Evaluate multi-giudice | `evaluate_run` risolve client/temperatura dalla riga `evaluation_versions`; `POST .../evaluate` con `mode='new'` crea un giudice aggiuntivo senza toccare gli esistenti | `services/evaluator.py`, `routes/runs.py` |
+| 5 | Motore di accordo | Bias, MAE, dev.std, % entro tolleranza, ρ di Spearman (senza dipendenze esterne); affidabilità operativa per giudice; `/judges/agreement`, `/judges/disagreements` | `services/judge_agreement.py`, `routes/judges.py` |
+| 6 | UI | Sezione "Provider LLM" in Settings; selettore versione + modale "nuovo giudice" in Runs; selettore giudice in Compare; nuovo tab "Giudici" | `views/settings.js`, `views/runs.js`, `views/compare.js`, `views/judges.js` |
+| 7 | Export | JSON multi-giudice, CSV long/tidy per item, CSV accordo, CSV affidabilità, digest Markdown | `services/judge_export.py` |
+
+## Invarianti rispettati (verificati, non solo dichiarati)
+
+- **`_EVAL_PROMPT` non toccato.** Nessuna riga modificata in `evaluator.py` che tocchi il
+  prompt, `_scores_suspicious`, il secondo giudizio, `_extract_json`, `_coerce_score`.
+- **Nessuna valutazione storica sovrascritta.** Le 2.700 righe pre-esistenti sono state
+  ricopiate, mai riscritte — verificato con diff byte-per-byte dell'export (v. sotto).
+- **Criterio di accettazione §7.4 soddisfatto**: `python scripts/verify_multijudge_migration.py`
+  passa prima e dopo la migrazione, sulle 14 run storiche dei progetti 5 e 7 (tolleranza
+  ±0.02 sull'Avg Quality, valori attesi hardcoded nello script dalla tabella della tesi).
+
+## Verifiche effettuate (con LLM reali, non solo unit test)
+
+- **Compatibilità export**: `export_run_json` fatto girare con il codice PRECEDENTE su una
+  copia pristina del DB pre-migrazione, confrontato byte-per-byte con lo stesso export fatto
+  col codice NUOVO sul DB migrato (run 50) → **identico**.
+- **Tre giudici Ollama reali** (`llama3.2:1b`, `phi3.5:3.8b`, `llama3.2:3b`) valutati in
+  sequenza sulla stessa run: tutte e tre le `evaluation_versions` coesistono con punteggi
+  effettivamente divergenti.
+- **Motore di accordo**: self-comparison (una versione contro sé stessa) → bias=0, MAE=0,
+  ρ=1, n_pairs=n item, come atteso; confronto reale fra due giudici Ollama → rilevato un
+  caso di disaccordo genuino (un giudice azzera `context_relevance`/`faithfulness` per
+  contesti vuoti come da istruzione del prompt, l'altro no).
+- **Selettore giudice in Compare**: verificato che passare `evaluation_version_ids` cambia
+  realmente i punteggi restituiti da `/compare/export-data` e `/compare/export-ai-digest`.
+- **Export multi-giudice**: CSV long testato su tutte le 7 run del progetto 7 (2800 righe =
+  7 run × 100 item × 4 metriche, corrette); tutti gli export testati anche nel caso degenere
+  (un solo giudice, nessuna coppia) senza crash.
+- Tutti i test con LLM reali sono stati fatti in progetti/provider **usa-e-getta**, cancellati
+  a fine test — nessun dato di test residuo nel DB (verificato: 6 progetti, 0 provider, 2700
+  evaluations, 32 evaluation_versions, tutti riconducibili alla campagna storica).
+- Nessun tool browser disponibile in sessione (l'utente ha rifiutato l'estensione Claude in
+  Chrome): la UI è stata verificata strutturalmente via HTTP (tutti gli script 200, dati
+  delle risposte coerenti), non con uno screenshot reale. Se qualcosa nel rendering HTML/CSS
+  non torna, va controllato a vista alla prima occasione utile.
+
+## 🐛 Trovato ma non introdotto: dato orfano pre-esistente
+
+`evaluation_versions` con `run_id=39` non risolve a nessuna run in `runs` (query:
+`SELECT * FROM evaluation_versions WHERE run_id NOT IN (SELECT id FROM runs)`). **Confermato
+dal backup pre-migrazione (`data/backup/rag_tester.db.pre-multijudge-20260728T090618Z`) che
+il problema è precedente a questo lavoro**: 5 righe di `run_results`/`evaluations` con
+`run_id=39` erano già orfane prima di qualunque modifica — la run è stata cancellata in
+passato senza cascata (`ON DELETE CASCADE` richiede `PRAGMA foreign_keys=ON`, evidentemente
+non attivo in quella cancellazione). **Non è un problema per il lavoro fatto qui**: tutte le
+query nuove (`list_project_judges`, `list_runs`, ecc.) usano `JOIN runs` (non `LEFT JOIN`),
+quindi questa riga orfana è filtrata via automaticamente e invisibile alla UI. Segnalato,
+non corretto: cancellarla sarebbe un'azione distruttiva su dati preesistenti non richiesta.
+
+## Cosa manca (esplicitamente fuori scope, §7.6 della specifica)
+
+- **α di Krippendorff, κ pesato**: scelte metodologiche non banali (peso quadratico, binning
+  0-100), da calcolare fuori dal tool con gli export CSV (`judge_scores_csv` è il formato
+  pensato apposta per `pandas.pivot` + `krippendorff`/`scipy`).
+- Nessuna integrazione nativa per vendor oltre al client OpenAI-compatible generico
+  (decisione esplicita dell'utente — copre comunque OpenRouter, Groq, vLLM/LM Studio locali).
+- Nessun giudizio pairwise, nessuna nuova metrica, nessuna modifica al prompt del giudice o
+  alla generazione del golden dataset oltre alla selezione del provider.
+
+## Da riferire all'utente per aggiornare la tesi (§7.8)
+
+1. **Gli SLM giudici partono avvantaggiati sul parsing**: il percorso Ollama forza
+   `format:"json"` (grammatica vincolata dal runtime), il client OpenAI-compatible e Gemini
+   no. Va dichiarato se si confrontano SLM Ollama con LLM cloud come giudici.
+2. **`_scores_suspicious`** (secondo giudizio sui punteggi uniformi 0/1) resta attivo per
+   tutti i giudici — l'accordo misurato è fra esiti di pipeline, non fra singole chiamate.
+3. **`_coerce_score`** (`1.0`→100, `1`→1, difetto noto `D3` in `doc/patch.md`) non corretto
+   per invarianza del prompt: con giudici nuovi meno prevedibili di Gemini il rischio che si
+   manifesti è più alto — va tenuto d'occhio nei `raw_response`.
+4. **BitNet b1.58** ridiventa potenzialmente testabile tramite il client OpenAI-compatible
+   dietro il wrapper `bitnet.cpp` — da verificare empiricamente prima di aggiornare Cap. 7
+   §7.4 e Cap. 9 §9.4.1 (oggi lo dichiarano non testabile).
+5. **Dato orfano `run_id=39`** (vedi sopra) — se si vuole indagare la provenienza storica,
+   va fatto ora: l'informazione (quale run/progetto fosse) non è più recuperabile dal DB.
+6. **Pilota consigliato prima della campagna completa** (§7.7): una sola run da 100 item con
+   un secondo giudice, per verificare formato dati e costo reale. Suggerito partire da un
+   LLM grande di famiglia diversa da Gemini (riferimento "alto"), poi confrontare gli SLM
+   contro entrambi — altrimenti un disaccordo SLM-vs-Gemini non è attribuibile a nessuno dei due.
 
 ---
 
