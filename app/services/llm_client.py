@@ -636,20 +636,72 @@ def _first_provider_model(provider: dict) -> str:
         return ""
 
 
-def _client_from_provider_row(provider: dict, model: str) -> OllamaClient | GeminiClient | OpenAICompatibleClient:
-    """Istanzia il client giusto a partire da una riga di `llm_providers`."""
-    kind = provider.get("kind")
-    if kind == "openai_compatible":
-        return OpenAICompatibleClient(
-            base_url=provider.get("base_url") or "",
-            model=model,
-            api_key=provider.get("api_key") or "",
+def _validate_model_name(model: str, kind: str) -> None:
+    """
+    Fallisce SUBITO su un identificativo di modello palesemente invalido.
+
+    Senza questo controllo l'errore emerge solo dal provider, una volta per
+    ciascuno dei 3 tentativi di ciascun item: il caso reale osservato è stato
+    un modello salvato come `"Gemma 4"` (nome descrittivo invece dell'ID API),
+    che produceva `400 unexpected model name format` su ogni domanda e un job
+    che si chiudeva come "done" con tutto saltato.
+    """
+    model = (model or "").strip()
+    if not model:
+        raise ValueError(
+            f"Nessun modello specificato per il provider di tipo '{kind}'. "
+            "Impostalo in Impostazioni → Model per Phase, oppure nel modale «Valuta con un altro giudice»."
         )
+    if kind in ("google", "openai_compatible") and " " in model:
+        raise ValueError(
+            f"'{model}' non è un identificativo di modello valido: gli ID delle API non "
+            "contengono spazi. Serve l'ID esatto del modello (es. 'gemma-4-31b-it', "
+            "'models/gemini-3.1-flash-lite-preview'), non il nome descrittivo."
+        )
+
+
+def _build_client(
+    kind: str | None, model: str, settings: dict[str, str], provider: dict | None = None
+) -> OllamaClient | GeminiClient | OpenAICompatibleClient:
+    """
+    **Unico punto** di costruzione dei client LLM: lo usano sia il percorso
+    "impostazioni globali" (`get_llm_client`) sia quello "provider dal registro"
+    (`get_llm_client_for_version`), così le due strade non possono divergere.
+
+    Le credenziali/URL del provider registrato hanno la precedenza, ma se sono
+    vuote si ricade su quelle globali di Impostazioni: un provider Google creato
+    senza ri-incollare la API key usa quella già configurata, invece di partire
+    con una chiave vuota — che era la divergenza fra il giudice "base"
+    (`provider_kind` + credenziali globali) e quello dal registro.
+    """
+    provider = provider or {}
+    _validate_model_name(model, kind or "")
+    model = model.strip()
+
     if kind == "google":
-        return GeminiClient(api_key=provider.get("api_key") or "", model=model)
+        api_key = (provider.get("api_key") or "").strip() or settings.get("google_api_key", "")
+        return GeminiClient(api_key=api_key, model=model)
+
     if kind == "ollama":
-        return OllamaClient(base_url=provider.get("base_url") or "http://localhost:11434", model=model)
-    raise ValueError(f"Unknown provider kind: {kind}")
+        base_url = (
+            (provider.get("base_url") or "").strip()
+            or settings.get("ollama_base_url")
+            or "http://localhost:11434"
+        )
+        return OllamaClient(base_url=base_url, model=model)
+
+    if kind == "openai_compatible":
+        base_url = (provider.get("base_url") or "").strip()
+        if not base_url:
+            raise ValueError(
+                "Un provider OpenAI-compatible richiede una Base URL "
+                "(es. https://openrouter.ai/api/v1)."
+            )
+        return OpenAICompatibleClient(
+            base_url=base_url, model=model, api_key=provider.get("api_key") or ""
+        )
+
+    raise ValueError(f"Tipo di provider sconosciuto: {kind}")
 
 
 def get_llm_client(
@@ -681,25 +733,16 @@ def get_llm_client(
                 ).fetchone()
                 if row is not None:
                     provider = dict(row)
-                    model = role_model or _first_provider_model(provider) or ""
-                    return _client_from_provider_row(provider, model)
+                    model = role_model or _first_provider_model(provider)
+                    return _build_client(provider.get("kind"), model, settings, provider)
 
-    provider = settings.get("llm_provider", "ollama")
-
-    if provider == "google":
-        base_model = settings.get("google_model", "gemini-2.0-flash")
-        model = role_model or base_model
-        return GeminiClient(
-            api_key=settings.get("google_api_key", ""),
-            model=model,
-        )
+    kind = settings.get("llm_provider", "ollama")
+    if kind == "google":
+        model = role_model or settings.get("google_model", "gemini-2.0-flash")
     else:
-        base_model = settings.get("ollama_model", "llama3.2")
-        model = role_model or base_model
-        return OllamaClient(
-            base_url=settings.get("ollama_base_url", "http://localhost:11434"),
-            model=model,
-        )
+        kind = "ollama"
+        model = role_model or settings.get("ollama_model", "llama3.2")
+    return _build_client(kind, model, settings)
 
 
 def get_llm_client_for_version(
@@ -712,19 +755,19 @@ def get_llm_client_for_version(
     come default in Impostazioni (Fase 3, §7.2).
     """
     provider_id = version_row.get("provider_id")
-    judge_model = version_row.get("judge_model") or ""
+    judge_model = (version_row.get("judge_model") or "").strip()
 
     if provider_id is not None:
         row = conn.execute("SELECT * FROM llm_providers WHERE id = ?", (provider_id,)).fetchone()
         if row is not None:
-            return _client_from_provider_row(dict(row), judge_model)
+            provider = dict(row)
+            return _build_client(provider.get("kind"), judge_model, settings, provider)
 
     # Nessun provider dal registro (versione storica pre-Fase 3, provider_id
     # NULL, o provider cancellato nel frattempo): ricade sul provider_kind
-    # salvato come snapshot, usando le credenziali globali correnti.
+    # salvato come snapshot, usando le credenziali globali correnti — che è
+    # esattamente ciò che fa `_build_client` senza `provider`.
     provider_kind = version_row.get("provider_kind") or "ollama"
-    if provider_kind == "google":
-        return GeminiClient(api_key=settings.get("google_api_key", ""), model=judge_model)
     if provider_kind == "openai_compatible":
         # Provider cancellato dal registro: non c'è più una base_url/api_key da
         # cui ricostruire il client. Segnalarlo chiaramente invece di tentare
@@ -733,7 +776,7 @@ def get_llm_client_for_version(
             f"Il provider OpenAI-compatible di questa valutazione (giudice '{judge_model}') "
             "non è più presente nel registro — impossibile ricostruire l'endpoint."
         )
-    return OllamaClient(base_url=settings.get("ollama_base_url", "http://localhost:11434"), model=judge_model)
+    return _build_client(provider_kind, judge_model, settings)
 
 
 def generate_with_limits(

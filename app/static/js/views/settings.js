@@ -145,25 +145,38 @@ function _providerFormHtml(p) {
     </div>
     <div class="form-group">
       <label>Tipo</label>
-      <select id="pf-kind" class="form-control">${_providerKindOptions(editing ? p.kind : "openai_compatible")}</select>
+      <select id="pf-kind" class="form-control" onchange="_onProviderKindChange()">${_providerKindOptions(editing ? p.kind : "openai_compatible")}</select>
     </div>
     <div class="form-group">
       <label>Base URL</label>
       <input id="pf-base-url" class="form-control" value="${editing ? esc(p.base_url || "") : ""}" placeholder="https://openrouter.ai/api/v1" />
+      <div id="pf-baseurl-hint" class="text-muted" style="font-size:11px;margin-top:4px;display:${(editing ? p.kind : "openai_compatible") === "google" ? "block" : "none"}">
+        I modelli Google non richiedono una Base URL personalizzata: lascia questo campo vuoto.
+      </div>
     </div>
     <div class="form-group">
       <label>API Key</label>
       <input id="pf-api-key" type="password" class="form-control" value="${editing && p.api_key ? esc(p.api_key) : ""}" placeholder="${editing && p.api_key ? "••••••••" : "Lascia vuoto se non richiesta"}" />
     </div>
     <div class="form-group">
-      <label>Modelli (uno per riga, opzionale)</label>
+      <label>Modelli (uno per riga)</label>
       <textarea id="pf-models" class="form-control" rows="3" placeholder="meta-llama/llama-3.1-70b-instruct">${editing ? esc((p.models || []).join("\n")) : ""}</textarea>
+      <div class="text-muted" style="font-size:11px;margin-top:4px">
+        Sono i modelli che potrai poi selezionare come giudice in «Valuta con un altro giudice».
+        Usa l'<b>ID esatto</b> dell'API (senza spazi), es. <code>gemma-4-31b-it</code>.
+      </div>
     </div>
     <div class="btn-row">
       <button class="btn-primary" onclick="${editing ? `saveProviderEdit(${p.id})` : "saveNewProvider()"}">Salva</button>
       <button class="btn-secondary" onclick="closeModal()">Annulla</button>
     </div>
   `;
+}
+
+function _onProviderKindChange() {
+  const kind = document.getElementById("pf-kind")?.value;
+  const hint = document.getElementById("pf-baseurl-hint");
+  if (hint) hint.style.display = kind === "google" ? "block" : "none";
 }
 
 function openAddProviderModal() {
@@ -235,9 +248,37 @@ async function testProviderConnection(id) {
     const res = await API.testProvider(id);
     if (res.online) {
       const n = (res.models || []).length;
-      toast(`✅ Online${n ? ` — ${n} modelli` : ""}`, "success");
+      // tested_model è valorizzato solo per i provider Google (nessun endpoint di sola
+      // connettività): renderlo esplicito evita di leggere "Online" come conferma di un
+      // modello diverso da quello che si intende davvero usare come giudice.
+      const modelNote = res.tested_model ? ` (testato con: ${res.tested_model})` : "";
+      toast(`✅ Online${n ? ` — ${n} modelli` : ""}${modelNote}`, "success");
     } else {
       toast(`❌ Non raggiungibile: ${res.error || "errore sconosciuto"}`, "error", 6000);
+    }
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+// Testa il modello ESATTO impostato come Evaluator (Model per Phase), con lo stesso
+// provider (registro, se selezionato in "PROVIDER GIUDICE") che verrebbe usato davvero
+// in valutazione — a differenza del Test sul provider, che per Google può testare un
+// modello diverso da quello poi realmente usato come giudice.
+async function testEvaluatorModel() {
+  const model = document.getElementById("s-eval-model")?.value?.trim();
+  if (!model) {
+    toast("Imposta prima un modello nel campo Evaluator", "warning");
+    return;
+  }
+  const providerId = document.getElementById("s-judge-provider")?.value || null;
+  toast("Test del modello giudice in corso…", "info", 2000);
+  try {
+    const res = await API.testJudgeModel({ provider_id: providerId ? Number(providerId) : null, model });
+    if (res.online) {
+      toast(`✅ Il giudice "${model}" risponde correttamente`, "success");
+    } else {
+      toast(`❌ "${model}" non funziona come giudice: ${res.error || "errore sconosciuto"}`, "error", 8000);
     }
   } catch (e) {
     toast(e.message, "error");
@@ -366,6 +407,7 @@ async function renderSettingsView() {
           <select id="s-eval-model" class="form-control" data-setting-key="evaluator_model">
             <option value="${esc(settings.evaluator_model || "")}">${settings.evaluator_model ? esc(settings.evaluator_model) : "(default)"}</option>
           </select>
+          <button class="btn-secondary btn-sm" onclick="testEvaluatorModel()">Test</button>
         </div>
       </div>
 

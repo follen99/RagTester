@@ -658,8 +658,16 @@ async function startEvaluation(pid, rid, overrideMode = null, judgeOverride = nu
     }
 
     if (evalState.evaluatedAnswered.length > 0) {
+      const state = _getRunViewState(rid);
+      const currentVersion = state.evalVersions.find(v => v.id === state.evalVersionId);
+      const currentLabel = currentVersion ? currentVersion.label : "sconosciuto";
       openModal(`
         <div class="modal-title">Re-Evaluate: cosa vuoi fare?</div>
+        <p style="font-size: 13px; margin-bottom: 12px;" class="text-muted">
+          Giudice attualmente mostrato: <b>${esc(currentLabel)}</b>. Per operare su un giudice
+          diverso fra quelli già esistenti, cambialo dal selettore "Valutazione" sopra e poi
+          riapri questa finestra.
+        </p>
         <p style="font-size: 14px; margin-bottom: 20px;">Le domande selezionate risultano gia valutate nella versione mostrata. Cosa vuoi fare?</p>
         <div class="btn-row" style="flex-direction: column; gap: 10px;">
           <button class="btn-primary" style="width:100%" onclick="startEvaluation(${pid}, ${rid}, 'resume'); closeModal();">Resume (valuta i mancanti in questa versione)</button>
@@ -670,7 +678,23 @@ async function startEvaluation(pid, rid, overrideMode = null, judgeOverride = nu
       `);
       return;
     }
-    overrideMode = 'resume';
+
+    // Prima valutazione per questa run: nessun modale veniva mostrato finora, e non era
+    // esplicito quale giudice sarebbe stato usato. Mostra sempre il default risolto,
+    // con la possibilità di sceglierne uno diverso prima di avviare.
+    const defaultLabel = await _resolveDefaultJudgeLabel();
+    openModal(`
+      <div class="modal-title">Evaluate</div>
+      <p style="font-size: 14px; margin-bottom: 20px;">
+        Verrà usato il giudice di default: <b>${esc(defaultLabel)}</b>
+        (Impostazioni → Model per Phase / Provider LLM).
+      </p>
+      <div class="btn-row" style="flex-direction: column; gap: 10px;">
+        <button class="btn-primary" style="width:100%" onclick="startEvaluation(${pid}, ${rid}, 'resume'); closeModal();">Conferma e avvia</button>
+        <button class="btn-secondary" style="width:100%" onclick="openNewJudgeModal(${pid}, ${rid});">Scegli un giudice diverso</button>
+      </div>
+    `);
+    return;
   }
 
   try {
@@ -688,6 +712,29 @@ async function startEvaluation(pid, rid, overrideMode = null, judgeOverride = nu
 }
 
 // ── Fase 3: selezione del giudice ─────────────────────────────────────────────
+
+// Etichetta leggibile del giudice che verrebbe usato senza scegliere esplicitamente
+// una versione — risolve provider registrato (judge_provider_id) o provider di
+// default (Ollama/Google) da Impostazioni. Usata per rendere esplicito, PRIMA di
+// avviare Evaluate, quale giudice sta per essere usato.
+async function _resolveDefaultJudgeLabel() {
+  try {
+    const [settings, providers] = await Promise.all([API.getSettings(), API.listProviders()]);
+    const kindLabel = { openai_compatible: "OpenAI-compatible", ollama: "Ollama", google: "Google Gemini" };
+    if (settings.judge_provider_id) {
+      const p = providers.find(x => String(x.id) === String(settings.judge_provider_id));
+      if (p) {
+        const model = settings.evaluator_model || "(modello di default del provider)";
+        return `${p.name} (${kindLabel[p.kind] || p.kind}) — ${model}`;
+      }
+    }
+    const providerName = settings.llm_provider === "google" ? "Google Gemini" : "Ollama";
+    const model = settings.evaluator_model || (settings.llm_provider === "google" ? settings.google_model : settings.ollama_model);
+    return `${providerName} — ${model || "(non impostato)"}`;
+  } catch {
+    return "provider di default (vedi Impostazioni)";
+  }
+}
 
 async function switchEvalVersion(pid, rid, versionId) {
   const state = _getRunViewState(rid);
@@ -714,9 +761,30 @@ async function confirmDeleteEvalVersion(pid, rid, versionId) {
   }
 }
 
+// Provider disponibili nel modale "nuovo giudice": tenuti qui perché l'elenco
+// dei modelli selezionabili va rigenerato al cambio di provider, dopo il render.
+let _newJudgeProviders = [];
+let _newJudgeDefaultModel = "";
+
+// Modello che verrebbe usato scegliendo "(default)": stessa risoluzione del
+// backend in get_llm_client — evaluator_model se impostato, altrimenti il
+// modello del provider globale corrente.
+function _resolveDefaultJudgeModel(settings) {
+  const roleModel = (settings.evaluator_model || "").trim();
+  if (roleModel) return roleModel;
+  return settings.llm_provider === "google"
+    ? (settings.google_model || "")
+    : (settings.ollama_model || "");
+}
+
 async function openNewJudgeModal(pid, rid) {
   let providers = [];
-  try { providers = await API.listProviders(); } catch (_) { /* registro vuoto o non raggiungibile */ }
+  let settings = {};
+  try {
+    [providers, settings] = await Promise.all([API.listProviders(), API.getSettings()]);
+  } catch (_) { /* registro vuoto o non raggiungibile */ }
+  _newJudgeProviders = providers || [];
+  _newJudgeDefaultModel = _resolveDefaultJudgeModel(settings || {});
   const kindLabel = { openai_compatible: "OpenAI-compatible", ollama: "Ollama", google: "Google Gemini" };
   const providerOptions = providers.map(p =>
     `<option value="${p.id}">${esc(p.name)} (${esc(kindLabel[p.kind] || p.kind)})</option>`
@@ -729,31 +797,91 @@ async function openNewJudgeModal(pid, rid) {
     </p>
     <div class="form-group">
       <label>Provider</label>
-      <select id="nj-provider" class="form-control">
+      <select id="nj-provider" class="form-control" onchange="_onNewJudgeProviderChange()">
         <option value="">(default — impostazioni Ollama/Google correnti)</option>
         ${providerOptions}
       </select>
     </div>
     <div class="form-group">
       <label>Modello giudice</label>
-      <input id="nj-model" class="form-control" placeholder="es. llama3.2:1b, gpt-4o, claude-3-5-sonnet..." />
+      <div style="display:flex;gap:8px">
+        <select id="nj-model" class="form-control" style="flex:1"></select>
+        <button class="btn-secondary btn-sm" onclick="testNewJudgeModel()">Test</button>
+      </div>
+      <div id="nj-model-hint" class="text-muted" style="font-size:11px;margin-top:4px"></div>
     </div>
     <div class="form-group">
       <label>Etichetta (opzionale)</label>
       <input id="nj-label" class="form-control" placeholder="es. Giudice locale SLM" />
     </div>
     <div class="btn-row">
-      <button class="btn-primary" onclick="confirmNewJudgeEvaluation(${pid}, ${rid})">Avvia valutazione</button>
+      <button class="btn-primary" id="nj-start-btn" onclick="confirmNewJudgeEvaluation(${pid}, ${rid})">Avvia valutazione</button>
       <button class="btn-secondary" onclick="closeModal()">Annulla</button>
     </div>
   `);
+  _onNewJudgeProviderChange();
+}
+
+// Il modello si sceglie SOLO fra quelli dichiarati sul provider (o, per
+// "(default)", quello configurato in Impostazioni): niente testo libero, che
+// è ciò che permetteva di salvare un nome descrittivo al posto dell'ID API.
+function _onNewJudgeProviderChange() {
+  const providerId = document.getElementById("nj-provider")?.value;
+  const sel = document.getElementById("nj-model");
+  const hint = document.getElementById("nj-model-hint");
+  const startBtn = document.getElementById("nj-start-btn");
+  if (!sel) return;
+
+  let models = [];
+  let sourceNote = "";
+  if (providerId) {
+    const provider = _newJudgeProviders.find(p => String(p.id) === String(providerId));
+    models = provider ? (provider.models || []) : [];
+    sourceNote = provider ? `Modelli dichiarati sul provider «${provider.name}».` : "";
+  } else {
+    models = _newJudgeDefaultModel ? [_newJudgeDefaultModel] : [];
+    sourceNote = "Modello configurato in Impostazioni → Model per Phase.";
+  }
+
+  const available = models.length > 0;
+  sel.innerHTML = available
+    ? models.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join("")
+    : `<option value="">(nessun modello disponibile)</option>`;
+  sel.disabled = !available;
+  if (startBtn) startBtn.disabled = !available;
+
+  if (hint) {
+    hint.innerHTML = available
+      ? `${esc(sourceNote)} Per usarne altri, aggiungili all'elenco «Modelli» del provider in <b>Impostazioni → Provider LLM</b>.`
+      : `Questo provider non dichiara nessun modello. Aggiungili all'elenco «Modelli» del provider in <b>Impostazioni → Provider LLM</b>, poi riapri questa finestra.`;
+  }
+}
+
+async function testNewJudgeModel() {
+  const providerId = document.getElementById("nj-provider")?.value;
+  const model = document.getElementById("nj-model")?.value?.trim();
+  if (!model) { toast("Nessun modello selezionabile per questo provider", "warning"); return; }
+  toast("Test del modello giudice in corso…", "info", 2000);
+  try {
+    const res = await API.testJudgeModel({ provider_id: providerId ? Number(providerId) : null, model });
+    if (res.online) {
+      toast(`✅ Il giudice "${model}" risponde correttamente`, "success");
+    } else {
+      toast(`❌ "${model}" non funziona come giudice: ${res.error || "errore sconosciuto"}`, "error", 8000);
+    }
+  } catch (e) {
+    toast(e.message, "error");
+  }
 }
 
 async function confirmNewJudgeEvaluation(pid, rid) {
   const providerId = document.getElementById("nj-provider").value;
   const judgeModel = document.getElementById("nj-model").value.trim();
   const label = document.getElementById("nj-label").value.trim();
-  if (!judgeModel) { toast("Il modello giudice è obbligatorio", "error"); return; }
+  if (!judgeModel) {
+    toast("Nessun modello selezionabile: aggiungine al provider in Impostazioni → Provider LLM", "error", 6000);
+    return;
+  }
   closeModal();
   const judgeOverride = { provider_id: providerId ? Number(providerId) : null, judge_model: judgeModel };
   if (label) judgeOverride.label = label;
@@ -984,6 +1112,19 @@ async function openRunDetail(pid, rid, options = {}) {
         </select>
         ${state.evalVersions.length > 1 ? `<button class="btn-secondary btn-sm" onclick="confirmDeleteEvalVersion(${pid}, ${rid}, ${state.evalVersionId})">Cancella questa valutazione</button>` : ""}
       </div>` : ""}
+
+      <!-- Item saltati per errore del giudice nell'ultima valutazione: un job può
+           terminare "done" con 0 valutati/N saltati (es. modello giudice invalido) senza
+           che nulla lo segnali se non si apre il terminale — questo banner lo rende visibile. -->
+      ${(() => {
+        const cur = state.evalVersions.find(v => v.id === state.evalVersionId);
+        if (!cur || !cur.n_skipped) return "";
+        return `<div class="text-muted" style="font-size:12px;margin:-8px 0 16px">
+          ⚠ ${cur.n_skipped} item saltat${cur.n_skipped === 1 ? "o" : "i"} per errore del giudice
+          nell'ultima valutazione (controlla il terminale per il dettaglio).
+          <a href="#" onclick="openNewJudgeModal(${pid}, ${rid}); return false;">Prova un altro giudice</a>.
+        </div>`;
+      })()}
 
       <!-- Progress area -->
       <div id="progress-run-${rid}"></div>

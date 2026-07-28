@@ -96,6 +96,8 @@ const API = {
   updateProvider: (id, data) => API.put(`/api/settings/providers/${id}`, data),
   deleteProvider: (id) => API.delete(`/api/settings/providers/${id}`),
   testProvider: (id) => API.post(`/api/settings/providers/${id}/test`),
+  // Testa il modello ESATTO che verrà usato come giudice: {provider_id: int|null, model: str}
+  testJudgeModel: (body) => API.post("/api/settings/providers/test-model", body),
 
   // Categories
   getCategories: () => API.get("/api/settings/categories"),

@@ -20,6 +20,7 @@ from ..services.evaluations import (
 )
 from ..services.exporter import export_run_json
 from ..services.judge_export import export_run_multi_judge_json
+from ..services.llm_client import get_llm_client_for_version
 from ..services.job_manager import (
     create_job_if_none_active, update_job_progress, set_job_done, set_job_error,
     request_cancel, is_cancel_requested, set_job_cancelled, get_run_jobs,
@@ -350,6 +351,20 @@ def _version_stat_kwargs(stats: dict | None) -> dict:
     }
 
 
+def _version_status_from_stats(stats: dict | None, cancelled: bool) -> str:
+    """
+    Un job che non è riuscito a valutare NULLA pur avendo saltato item non è
+    'done': marcarlo così lo rendeva indistinguibile da una valutazione
+    riuscita, sia in UI sia nel selettore delle versioni.
+    """
+    if cancelled:
+        return "cancelled"
+    stats = stats or {}
+    if stats.get("evaluated", 0) == 0 and stats.get("skipped", 0) > 0:
+        return "error"
+    return "done"
+
+
 @bp.post("/<int:run_id>/evaluate")
 def evaluate(project_id: int, run_id: int):
     """
@@ -423,6 +438,19 @@ def evaluate(project_id: int, run_id: int):
 
         version_row = get_version(conn, version_id)
 
+        # Pre-flight: costruire QUI il client del giudice fa emergere subito una
+        # configurazione inutilizzabile (modello mancante/malformato, provider
+        # OpenAI-compatible senza base URL) con un messaggio leggibile. Senza,
+        # il job parte comunque e brucia 3 tentativi per OGNI item prima di
+        # chiudersi come "done" con tutto saltato — il sintomo realmente
+        # osservato con un modello giudice salvato come "Gemma 4".
+        try:
+            get_llm_client_for_version(conn, version_row, settings)
+        except Exception as exc:
+            return jsonify({
+                "error": f"Giudice non utilizzabile ({version_row['judge_model'] or 'nessun modello'}): {exc}"
+            }), 400
+
         if mode == "overwrite":
             conn.execute(
                 """DELETE FROM evaluations
@@ -495,7 +523,7 @@ def evaluate(project_id: int, run_id: int):
             with get_db() as conn2:
                 update_version_stats(
                     conn2, version_id,
-                    status='cancelled' if is_cancel_requested(job_key) else 'done',
+                    status=_version_status_from_stats(stats, is_cancel_requested(job_key)),
                     **_version_stat_kwargs(stats),
                 )
             if is_cancel_requested(job_key):
