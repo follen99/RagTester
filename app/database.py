@@ -4,9 +4,14 @@ All schema migrations live in SCHEMA_SQL at the bottom of this file.
 """
 from __future__ import annotations
 
+import logging
+import shutil
 import sqlite3
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 DB_PATH = Path(__file__).parent.parent / "data" / "rag_tester.db"
 
@@ -36,6 +41,10 @@ def init_db() -> None:
     with get_db() as conn:
         conn.executescript(SCHEMA_SQL)
         _run_post_init_migrations(conn)
+    # Fuori dal `with get_db()`: questa migrazione ricrea la tabella `evaluations`
+    # (drop+rename), e ha bisogno di controllare da sé foreign_keys e transazione
+    # — get_db() le apre già entrambe forzate, lasciando poco margine di manovra.
+    _migrate_evaluations_to_multijudge()
 
 
 def _run_post_init_migrations(conn: sqlite3.Connection) -> None:
@@ -97,6 +106,205 @@ def _run_post_init_migrations(conn: sqlite3.Connection) -> None:
     ):
         if column not in eval_cols:
             conn.execute(f"ALTER TABLE evaluations ADD COLUMN {column} {ddl}")
+
+    # Indici su evaluations(result_id/evaluation_version_id): create qui solo se
+    # la colonna esiste già (DB nuovo, dove SCHEMA_SQL l'ha creata direttamente).
+    # Su un DB pre-esistente non ancora migrato la colonna non c'è: in quel caso
+    # è _migrate_evaluations_to_multijudge a creare gli stessi indici, a valle
+    # del rebuild della tabella.
+    if "evaluation_version_id" in eval_cols:
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_evaluations_result ON evaluations(result_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_evaluations_version ON evaluations(evaluation_version_id)")
+
+
+def _guess_provider_kind(evaluator_model: str) -> str:
+    """Deduce il provider da una stringa storica di `evaluator_model`.
+
+    Copre le due forme realmente presenti nel DB (`models/gemini-...` e nomi
+    Ollama tipo `tripolskypetr/...`); non serve altro perché la migrazione
+    guarda solo dati già esistenti, non input futuro.
+    """
+    m = (evaluator_model or "").lower()
+    if m.startswith("models/") or "gemini" in m:
+        return "google"
+    return "ollama"
+
+
+def _migrate_evaluations_to_multijudge() -> None:
+    """
+    Fase 3 (multi-giudice, vedi
+    ~/Documents/uni-repos/tesi-magistrale/doc/context/sperimentazione.md §7):
+    `evaluations.result_id` aveva `UNIQUE`, che impone una sola valutazione per
+    risposta. SQLite non toglie un vincolo UNIQUE con `ALTER TABLE`: l'unico modo
+    è ricreare la tabella (crea nuova → copia → verifica → drop → rename).
+
+    Ogni gruppo storico `(run_id, evaluator_model)` diventa una riga di
+    `evaluation_versions` — quello più vecchio per run è marcato `is_baseline=1`:
+    sono i punteggi già pubblicati nel Cap. 8, e questa funzione li ricopia
+    senza modificarli (nessun UPDATE su una riga esistente di `evaluations`,
+    mai). Guardia d'ingresso: se `evaluations` non ha ancora `evaluation_version_id`
+    la migrazione gira; se ce l'ha già (DB nuovo o già migrato), è un no-op.
+    """
+    if not DB_PATH.exists():
+        return
+
+    probe = sqlite3.connect(DB_PATH)
+    try:
+        cols = {r[1] for r in probe.execute("PRAGMA table_info(evaluations)").fetchall()}
+    finally:
+        probe.close()
+    if not cols or "evaluation_version_id" in cols:
+        return  # tabella assente (verrà creata già nella forma nuova) o già migrata
+
+    n_rows = sqlite3.connect(DB_PATH).execute("SELECT COUNT(*) FROM evaluations").fetchone()[0]
+    logger.info("Migrazione multi-giudice: %d righe in `evaluations` da riorganizzare.", n_rows)
+
+    # 1. Backup del file DB intero PRIMA di qualsiasi DDL. Se fallisce, la
+    #    migrazione non parte: meglio restare sullo schema vecchio che rischiare
+    #    dati sperimentali già pubblicati nella tesi.
+    backup_dir = DB_PATH.parent / "backup"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    backup_path = backup_dir / f"rag_tester.db.pre-multijudge-{ts}"
+    shutil.copy2(DB_PATH, backup_path)
+    logger.info("Backup pre-migrazione multi-giudice: %s", backup_path)
+
+    # isolation_level=None (autocommit): controllo esplicito di BEGIN/COMMIT/
+    # ROLLBACK, senza la gestione implicita delle transazioni di sqlite3.
+    conn = sqlite3.connect(DB_PATH, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            # 2. Un gruppo (run_id, evaluator_model) -> una evaluation_versions.
+            groups = conn.execute(
+                """SELECT rr.run_id AS run_id, e.evaluator_model AS evaluator_model,
+                          MIN(e.evaluated_at) AS first_eval, MAX(e.evaluated_at) AS last_eval,
+                          MAX(e.judge_temperature) AS judge_temperature,
+                          MAX(e.prompt_hash) AS prompt_hash
+                   FROM evaluations e
+                   JOIN run_results rr ON rr.id = e.result_id
+                   GROUP BY rr.run_id, e.evaluator_model
+                   ORDER BY rr.run_id, first_eval"""
+            ).fetchall()
+
+            # Baseline = il gruppo con il MIN(evaluated_at) più antico, per ogni run.
+            oldest_per_run: dict[int, tuple[str, str]] = {}
+            for g in groups:
+                key = g["run_id"]
+                candidate = (g["first_eval"], g["evaluator_model"])
+                if key not in oldest_per_run or candidate[0] < oldest_per_run[key][0]:
+                    oldest_per_run[key] = candidate
+
+            version_id_by_group: dict[tuple[int, str], int] = {}
+            for g in groups:
+                run_id = g["run_id"]
+                model = g["evaluator_model"]
+                is_baseline = 1 if oldest_per_run.get(run_id) == (g["first_eval"], model) else 0
+                temperature = g["judge_temperature"] if g["judge_temperature"] is not None else 0.2
+                cur = conn.execute(
+                    """INSERT INTO evaluation_versions
+                       (run_id, label, provider_id, provider_kind, judge_model,
+                        judge_temperature, prompt_hash, status, is_baseline,
+                        created_at, completed_at)
+                       VALUES (?, ?, NULL, ?, ?, ?, ?, 'done', ?, ?, ?)""",
+                    (
+                        run_id,
+                        f"Giudice storico — {model}",
+                        _guess_provider_kind(model),
+                        model,
+                        temperature,
+                        g["prompt_hash"],
+                        is_baseline,
+                        g["first_eval"],
+                        g["last_eval"],
+                    ),
+                )
+                version_id_by_group[(run_id, model)] = cur.lastrowid
+
+            # 3. Rebuild di `evaluations` nella nuova forma.
+            conn.execute(
+                """CREATE TABLE evaluations_new (
+                    id                     INTEGER PRIMARY KEY AUTOINCREMENT,
+                    evaluation_version_id  INTEGER NOT NULL
+                        REFERENCES evaluation_versions(id) ON DELETE CASCADE,
+                    result_id              INTEGER NOT NULL
+                        REFERENCES run_results(id) ON DELETE CASCADE,
+                    evaluator_model        TEXT NOT NULL,
+                    answer_correctness     INTEGER,
+                    context_relevance      INTEGER,
+                    faithfulness           INTEGER,
+                    answer_relevance       INTEGER,
+                    raw_response           TEXT,
+                    attempts               INTEGER DEFAULT 1,
+                    judge_temperature      REAL,
+                    prompt_hash            TEXT,
+                    evaluated_at           TEXT NOT NULL,
+                    UNIQUE(evaluation_version_id, result_id)
+                )"""
+            )
+
+            old_rows = conn.execute(
+                """SELECT e.*, rr.run_id AS run_id
+                   FROM evaluations e
+                   JOIN run_results rr ON rr.id = e.result_id"""
+            ).fetchall()
+
+            for row in old_rows:
+                version_id = version_id_by_group[(row["run_id"], row["evaluator_model"])]
+                conn.execute(
+                    """INSERT INTO evaluations_new
+                       (id, evaluation_version_id, result_id, evaluator_model,
+                        answer_correctness, context_relevance, faithfulness, answer_relevance,
+                        raw_response, attempts, judge_temperature, prompt_hash, evaluated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        row["id"], version_id, row["result_id"], row["evaluator_model"],
+                        row["answer_correctness"], row["context_relevance"],
+                        row["faithfulness"], row["answer_relevance"],
+                        row["raw_response"], row["attempts"], row["judge_temperature"],
+                        row["prompt_hash"], row["evaluated_at"],
+                    ),
+                )
+
+            # 4. Verifica DENTRO la stessa transazione, prima di rendere permanente
+            #    lo swap: stesso conteggio di righe e stessa somma dei 4 punteggi.
+            #    Qualunque riga persa o alterata fa fallire il confronto.
+            score_sum_expr = (
+                "COALESCE(SUM(COALESCE(answer_correctness,0) + COALESCE(context_relevance,0) "
+                "+ COALESCE(faithfulness,0) + COALESCE(answer_relevance,0)), 0)"
+            )
+            old_count, old_sum = conn.execute(
+                f"SELECT COUNT(*), {score_sum_expr} FROM evaluations"
+            ).fetchone()
+            new_count, new_sum = conn.execute(
+                f"SELECT COUNT(*), {score_sum_expr} FROM evaluations_new"
+            ).fetchone()
+            if old_count != new_count or old_sum != new_sum:
+                raise RuntimeError(
+                    f"Migrazione multi-giudice: verifica fallita "
+                    f"(righe {old_count}->{new_count}, somma punteggi {old_sum}->{new_sum}). "
+                    "Rollback, nessuna modifica applicata."
+                )
+
+            conn.execute("DROP TABLE evaluations")
+            conn.execute("ALTER TABLE evaluations_new RENAME TO evaluations")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_evaluations_result ON evaluations(result_id)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_evaluations_version ON evaluations(evaluation_version_id)")
+
+            conn.execute("COMMIT")
+            logger.info(
+                "Migrazione multi-giudice completata: %d evaluation_versions create, "
+                "%d valutazioni ricopiate (invariate).",
+                len(version_id_by_group), new_count,
+            )
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.close()
 
 
 # ---------------------------------------------------------------------------
@@ -180,23 +388,78 @@ CREATE TABLE IF NOT EXISTS run_results (
     answered_at         TEXT                -- quando è arrivata questa risposta
 );
 
+-- Registry dei provider LLM configurabili dalle Impostazioni (Fase 3, §7.3):
+-- affiancato a `llm_provider`/`ollama_*`/`google_*` in `settings`, non
+-- sostitutivo. Serve soprattutto al ruolo di giudice, per poter usare famiglie
+-- diverse da quella del RAG sotto test (self-enhancement bias).
+CREATE TABLE IF NOT EXISTS llm_providers (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL UNIQUE,
+    kind        TEXT NOT NULL,              -- 'openai_compatible' | 'ollama' | 'google'
+    base_url    TEXT,
+    api_key     TEXT,
+    models      TEXT,                       -- JSON array: cache scoperta o elenco manuale
+    notes       TEXT,
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+
+-- Una run può avere N valutazioni indipendenti e coesistenti, una per giudice
+-- (Fase 3, §7.2: la valutazione diventa entità di prima classe). I punteggi
+-- per singolo item appendono a QUESTA entità, non direttamente alla run.
+CREATE TABLE IF NOT EXISTS evaluation_versions (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id               INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    label                TEXT NOT NULL,
+    provider_id          INTEGER REFERENCES llm_providers(id) ON DELETE SET NULL,
+    provider_kind        TEXT NOT NULL,     -- snapshot: sopravvive alla cancellazione del provider
+    judge_model          TEXT NOT NULL,     -- stringa esatta, es. 'models/gemini-3.1-flash-lite-preview'
+    judge_temperature    REAL NOT NULL DEFAULT 0.2,
+    prompt_hash          TEXT,              -- NULL = sconosciuto (righe pre-tracciabilità C2)
+    status               TEXT NOT NULL DEFAULT 'pending',
+    is_baseline          INTEGER NOT NULL DEFAULT 0,
+    -- Consuntivo del job di valutazione, persistito qui e non solo nei log:
+    -- è l'affidabilità operativa del giudice (Blocco 5/6), un risultato di
+    -- prima classe per rispondere a "un SLM locale può fare da giudice?".
+    n_evaluated          INTEGER DEFAULT 0,
+    n_skipped            INTEGER DEFAULT 0,
+    n_failed_judgements  INTEGER DEFAULT 0,
+    n_second_opinions    INTEGER DEFAULT 0,
+    created_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    completed_at         TEXT
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_evaluation_versions_baseline
+    ON evaluation_versions(run_id) WHERE is_baseline = 1;
+CREATE INDEX IF NOT EXISTS idx_evaluation_versions_run ON evaluation_versions(run_id);
+
 CREATE TABLE IF NOT EXISTS evaluations (
-    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
-    result_id           INTEGER NOT NULL UNIQUE REFERENCES run_results(id) ON DELETE CASCADE,
-    evaluator_model     TEXT NOT NULL,
-    answer_correctness  INTEGER,
-    context_relevance   INTEGER,
-    faithfulness        INTEGER,
-    answer_relevance    INTEGER,
+    id                     INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- Fase 3: sostituisce il vecchio `result_id UNIQUE`, che permetteva una
+    -- sola valutazione per risposta. Ora l'unicità è per (versione, risultato):
+    -- la stessa risposta può avere N giudizi indipendenti.
+    evaluation_version_id  INTEGER NOT NULL REFERENCES evaluation_versions(id) ON DELETE CASCADE,
+    result_id              INTEGER NOT NULL REFERENCES run_results(id) ON DELETE CASCADE,
+    evaluator_model        TEXT NOT NULL,
+    answer_correctness     INTEGER,
+    context_relevance      INTEGER,
+    faithfulness           INTEGER,
+    answer_relevance       INTEGER,
     -- Traccia di come è stato prodotto il giudizio: senza questi campi un
     -- punteggio anomalo (o un -1) non è verificabile in alcun modo.
-    raw_response        TEXT,               -- output grezzo del giudice, così com'è
-    attempts            INTEGER DEFAULT 1,  -- chiamate LLM spese per questo item
-    judge_temperature   REAL,               -- temperatura effettivamente usata
-    prompt_hash         TEXT,               -- impronta di _EVAL_PROMPT: prova che
-                                            -- il prompt non è cambiato fra le run
-    evaluated_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+    raw_response           TEXT,               -- output grezzo del giudice, così com'è
+    attempts               INTEGER DEFAULT 1,  -- chiamate LLM spese per questo item
+    judge_temperature      REAL,               -- temperatura effettivamente usata
+    prompt_hash            TEXT,               -- impronta di _EVAL_PROMPT: prova che
+                                                -- il prompt non è cambiato fra le run
+    evaluated_at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    UNIQUE(evaluation_version_id, result_id)
 );
+-- Indici su evaluations(result_id/evaluation_version_id) creati in Python
+-- (vedi _run_post_init_migrations e _migrate_evaluations_to_multijudge), non
+-- qui: su un DB pre-esistente lo schema vecchio non ha ancora
+-- evaluation_version_id finché la migrazione non gira, e CREATE INDEX
+-- fallirebbe con "no such column" prima ancora di arrivarci.
 
 CREATE TABLE IF NOT EXISTS settings (
     key     TEXT PRIMARY KEY,
