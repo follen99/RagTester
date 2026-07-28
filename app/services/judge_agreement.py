@@ -226,6 +226,75 @@ def top_disagreements(
     return top
 
 
+def list_project_judges(conn: sqlite3.Connection, project_id: int) -> list[dict]:
+    """
+    Identità-giudice distinte (provider_kind + judge_model) usate nel progetto,
+    ciascuna con l'elenco delle run/versioni in cui è stata applicata e
+    l'affidabilità operativa aggregata su tutte. Condivisa fra la rotta
+    GET /judges/ e gli export (judge_export.py), per non duplicare la logica
+    di raggruppamento.
+    """
+    rows = conn.execute(
+        """SELECT ev.id as version_id, ev.run_id, ev.label, ev.judge_model,
+                  ev.provider_kind, ev.judge_temperature, ev.prompt_hash,
+                  ev.is_baseline, ev.status, ev.created_at,
+                  r.name as run_name, r.rag_model
+           FROM evaluation_versions ev
+           JOIN runs r ON r.id = ev.run_id
+           WHERE r.project_id = ?
+           ORDER BY ev.judge_model, ev.run_id, ev.created_at""",
+        (project_id,),
+    ).fetchall()
+
+    judges: dict[tuple, dict] = {}
+    for row in rows:
+        key = (row["provider_kind"], row["judge_model"])
+        if key not in judges:
+            judges[key] = {
+                "judge_model": row["judge_model"],
+                "provider_kind": row["provider_kind"],
+                "judge_temperature": row["judge_temperature"],
+                "prompt_hash": row["prompt_hash"],
+                "applications": [],
+            }
+        judges[key]["applications"].append({
+            "run_id": row["run_id"],
+            "run_name": row["run_name"],
+            "rag_model": row["rag_model"],
+            "version_id": row["version_id"],
+            "label": row["label"],
+            "is_baseline": bool(row["is_baseline"]),
+            "status": row["status"],
+            "created_at": row["created_at"],
+        })
+
+    for judge in judges.values():
+        version_ids = [a["version_id"] for a in judge["applications"]]
+        judge["reliability"] = aggregate_reliability(conn, version_ids)
+
+    return list(judges.values())
+
+
+def pairs_for_judge_models(
+    judges: list[dict], judge_a_model: str, judge_b_model: str
+) -> list[tuple[int, int, int]]:
+    """
+    Due giudici sono confrontabili solo run per run (ogni evaluation_versions
+    appartiene a UNA run): l'unione delle run in cui ENTRAMBI sono stati
+    applicati è il confronto sull'intero corpus. Stessa logica di
+    judges.js::_buildPairsForJudges, lato Python per gli export.
+    """
+    ja = next((j for j in judges if j["judge_model"] == judge_a_model), None)
+    jb = next((j for j in judges if j["judge_model"] == judge_b_model), None)
+    if not ja or not jb:
+        return []
+    runs_b = {a["run_id"]: a["version_id"] for a in jb["applications"]}
+    return [
+        (a["run_id"], a["version_id"], runs_b[a["run_id"]])
+        for a in ja["applications"] if a["run_id"] in runs_b
+    ]
+
+
 def version_reliability(conn: sqlite3.Connection, version_id: int) -> dict:
     """
     Affidabilità operativa di UNA evaluation_versions: un giudice che non

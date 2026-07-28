@@ -19,6 +19,7 @@ from ..services.evaluations import (
     delete_version,
 )
 from ..services.exporter import export_run_json
+from ..services.judge_export import export_run_multi_judge_json
 from ..services.job_manager import (
     create_job_if_none_active, update_job_progress, set_job_done, set_job_error,
     request_cancel, is_cancel_requested, set_job_cancelled, get_run_jobs,
@@ -1107,4 +1108,14 @@ def export_run(project_id: int, run_id: int):
     with_eval = request.args.get('with_eval', type=int, default=0)
     eval_id = request.args.get('eval_id', type=int)
     data = export_run_json(run_id, include_evaluations=bool(with_eval), evaluation_version_id=eval_id)
+    return jsonify(data)
+
+
+@bp.get("/<int:run_id>/export-multi-judge")
+def export_run_multi_judge(project_id: int, run_id: int):
+    """Fase 3: export con TUTTE le evaluation_versions della run, non solo la baseline."""
+    try:
+        data = export_run_multi_judge_json(run_id)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 404
     return jsonify(data)

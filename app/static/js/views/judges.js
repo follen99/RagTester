@@ -35,6 +35,22 @@ async function renderJudgesTab(pid) {
 
   view.innerHTML = `
     <div class="card" style="margin-bottom:16px">
+      <div class="panel-header">
+        <span class="panel-title">Export per analisi esterna</span>
+      </div>
+      <div class="text-muted" style="font-size:12px;margin-bottom:12px">
+        α di Krippendorff e κ pesato restano fuori dal tool (scelte metodologiche non banali):
+        questi export sono il formato per calcolarli con pandas/scipy/krippendorff fuori dall'app.
+      </div>
+      <div class="btn-row">
+        <button class="btn-secondary btn-sm" onclick="exportJudgeScoresCsv()">Punteggi per item (.csv)</button>
+        <button class="btn-secondary btn-sm" onclick="exportJudgeAgreementCsv()">Accordo fra coppie (.csv)</button>
+        <button class="btn-secondary btn-sm" onclick="exportJudgeReliabilityCsv()">Affidabilità (.csv)</button>
+        <button class="btn-secondary btn-sm" onclick="exportJudgeDigestMd()">Digest completo (.md)</button>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px">
       <div class="panel-header"><span class="panel-title">Affidabilità operativa</span></div>
       <div class="text-muted" style="font-size:12px;margin-bottom:12px">
         Un giudice che non produce un giudizio valido non è utilizzabile a prescindere da
@@ -234,4 +250,46 @@ function _renderDisagreementsTable(items) {
       </table>
     </div>
   `;
+}
+
+// ── Export (§7.5) ─────────────────────────────────────────────────────────────
+
+function _allJudgedRunIds() {
+  const ids = new Set();
+  _judgesViewState.judges.forEach(j => j.applications.forEach(a => ids.add(a.run_id)));
+  return Array.from(ids);
+}
+
+async function exportJudgeScoresCsv() {
+  const pid = _judgesViewState.pid;
+  const run_ids = _allJudgedRunIds();
+  if (!run_ids.length) { toast("Nessuna run valutata da esportare", "warning"); return; }
+  try {
+    await downloadJudgeExport(pid, "export-scores-csv", { run_ids }, `judge_scores_${pid}.csv`, "text/csv");
+    toast("Punteggi per item esportati", "success");
+  } catch (e) { toast(e.message, "error"); }
+}
+
+async function exportJudgeAgreementCsv() {
+  const pid = _judgesViewState.pid;
+  try {
+    await downloadJudgeExport(pid, "export-agreement-csv", {}, `judge_agreement_${pid}.csv`, "text/csv");
+    toast("Accordo fra coppie esportato", "success");
+  } catch (e) { toast(e.message, "error"); }
+}
+
+async function exportJudgeReliabilityCsv() {
+  const pid = _judgesViewState.pid;
+  try {
+    await downloadJudgeExport(pid, "export-reliability-csv", {}, `judge_reliability_${pid}.csv`, "text/csv");
+    toast("Affidabilità esportata", "success");
+  } catch (e) { toast(e.message, "error"); }
+}
+
+async function exportJudgeDigestMd() {
+  const pid = _judgesViewState.pid;
+  try {
+    await downloadJudgeExport(pid, "export-digest-md", {}, `judge_digest_${pid}.md`, "text/markdown");
+    toast("Digest esportato", "success");
+  } catch (e) { toast(e.message, "error"); }
 }

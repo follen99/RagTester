@@ -7,13 +7,19 @@ run del corpus, non solo una (vedi doc/context/sperimentazione.md §7).
 """
 from __future__ import annotations
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, request, Response
 
 from ..database import get_db
 from ..services.judge_agreement import (
     compute_agreement,
     top_disagreements,
-    aggregate_reliability,
+    list_project_judges,
+)
+from ..services.judge_export import (
+    export_judge_scores_csv,
+    export_judge_agreement_csv,
+    export_judge_reliability_csv,
+    export_judge_digest_md,
 )
 
 bp = Blueprint("judges", __name__, url_prefix="/api/projects/<int:pid>/judges")
@@ -27,45 +33,8 @@ def list_judges(pid: int):
     applicata e l'affidabilità operativa aggregata su tutte.
     """
     with get_db() as conn:
-        rows = conn.execute(
-            """SELECT ev.id as version_id, ev.run_id, ev.label, ev.judge_model,
-                      ev.provider_kind, ev.judge_temperature, ev.prompt_hash,
-                      ev.is_baseline, ev.status, ev.created_at,
-                      r.name as run_name, r.rag_model
-               FROM evaluation_versions ev
-               JOIN runs r ON r.id = ev.run_id
-               WHERE r.project_id = ?
-               ORDER BY ev.judge_model, ev.run_id, ev.created_at""",
-            (pid,),
-        ).fetchall()
-
-        judges: dict[tuple, dict] = {}
-        for row in rows:
-            key = (row["provider_kind"], row["judge_model"])
-            if key not in judges:
-                judges[key] = {
-                    "judge_model": row["judge_model"],
-                    "provider_kind": row["provider_kind"],
-                    "judge_temperature": row["judge_temperature"],
-                    "prompt_hash": row["prompt_hash"],
-                    "applications": [],
-                }
-            judges[key]["applications"].append({
-                "run_id": row["run_id"],
-                "run_name": row["run_name"],
-                "rag_model": row["rag_model"],
-                "version_id": row["version_id"],
-                "label": row["label"],
-                "is_baseline": bool(row["is_baseline"]),
-                "status": row["status"],
-                "created_at": row["created_at"],
-            })
-
-        for judge in judges.values():
-            version_ids = [a["version_id"] for a in judge["applications"]]
-            judge["reliability"] = aggregate_reliability(conn, version_ids)
-
-    return jsonify(list(judges.values()))
+        judges = list_project_judges(conn, pid)
+    return jsonify(judges)
 
 
 def _parse_pairs(data: dict) -> list[tuple[int, int, int]] | None:
@@ -128,3 +97,53 @@ def disagreements(pid: int):
         result = top_disagreements(conn, pairs, metric=metric, limit=limit)
 
     return jsonify(result)
+
+
+# ── Export (§7.5) — analisi di accordo fatta fuori dal tool ────────────────
+# Body comune: {"run_ids": [...], "judge_models": [...]?} — run_ids per lo
+# scores-csv (per-run), judge_models opzionale per limitare le coppie negli
+# altri tre (default: tutte le coppie di giudici del progetto).
+
+@bp.post("/export-scores-csv")
+def export_scores_csv(pid: int):
+    data = request.json or {}
+    run_ids = data.get("run_ids") or []
+    if not run_ids:
+        return jsonify({"error": "Seleziona almeno una run"}), 400
+
+    csv_data = export_judge_scores_csv(run_ids)
+    return Response(
+        csv_data, mimetype="text/csv",
+        headers={"Content-Disposition": f"attachment; filename=judge_scores_{pid}.csv"},
+    )
+
+
+@bp.post("/export-agreement-csv")
+def export_agreement_csv_route(pid: int):
+    data = request.json or {}
+    judge_models = data.get("judge_models") or None
+    csv_data = export_judge_agreement_csv(pid, judge_models)
+    return Response(
+        csv_data, mimetype="text/csv",
+        headers={"Content-Disposition": f"attachment; filename=judge_agreement_{pid}.csv"},
+    )
+
+
+@bp.post("/export-reliability-csv")
+def export_reliability_csv_route(pid: int):
+    csv_data = export_judge_reliability_csv(pid)
+    return Response(
+        csv_data, mimetype="text/csv",
+        headers={"Content-Disposition": f"attachment; filename=judge_reliability_{pid}.csv"},
+    )
+
+
+@bp.post("/export-digest-md")
+def export_digest_md_route(pid: int):
+    data = request.json or {}
+    judge_models = data.get("judge_models") or None
+    md = export_judge_digest_md(pid, judge_models)
+    return Response(
+        md, mimetype="text/markdown",
+        headers={"Content-Disposition": f"attachment; filename=judge_digest_{pid}.md"},
+    )

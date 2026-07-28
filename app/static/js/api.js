@@ -107,4 +107,33 @@ const API = {
   listProjectJudges: (pid) => API.get(`/api/projects/${pid}/judges/`),
   judgeAgreement: (pid, body) => API.post(`/api/projects/${pid}/judges/agreement`, body),
   judgeDisagreements: (pid, body) => API.post(`/api/projects/${pid}/judges/disagreements`, body),
+
+  // Export multi-giudice (Fase 3, §7.5) — testuali (CSV/MD), non passano da _req
+  // perché quella wrapper forza sempre res.json().
+  exportRunMultiJudge: (pid, rid) => API.get(`/api/projects/${pid}/runs/${rid}/export-multi-judge`),
 };
+
+// Download di un export testuale (CSV/MD) da una rotta POST sotto /judges/.
+// Non usa API._req perché quella forza sempre res.json(): qui la risposta è
+// testo grezzo con Content-Disposition, scaricato come file.
+async function downloadJudgeExport(pid, path, body, filename, mime) {
+  const res = await fetch(`/api/projects/${pid}/judges/${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body || {}),
+  });
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try { const j = await res.json(); msg = j.error || msg; } catch { }
+    throw new Error(msg);
+  }
+  const blob = new Blob([await res.text()], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}

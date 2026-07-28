@@ -959,6 +959,7 @@ async function openRunDetail(pid, rid, options = {}) {
           <button class="btn-secondary btn-sm" onclick="refreshRunQuestions(${pid}, ${rid})">Refresh Questions</button>
           <button class="btn-secondary btn-sm" id="export-btn-${rid}" onclick="exportRunData(${pid}, ${rid}, false)">Export Q&A</button>
           ${hasEvals ? `<button class="btn-secondary btn-sm" id="export-eval-btn-${rid}" onclick="exportRunData(${pid}, ${rid}, true)">Export evaluation</button>` : ""}
+          ${state.evalVersions.length > 1 ? `<button class="btn-secondary btn-sm" onclick="exportRunMultiJudge(${pid}, ${rid})">Export tutti i giudici</button>` : ""}
         </div>
       </div>
 
@@ -1711,6 +1712,24 @@ async function exportRunData(pid, rid, withEval) {
       btn.disabled = false;
       btn.textContent = originalText;
     }
+  }
+}
+
+async function exportRunMultiJudge(pid, rid) {
+  try {
+    const data = await API.exportRunMultiJudge(pid, rid);
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `run_${rid}_multi_judge_${Date.now()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast('Export multi-giudice completato', 'success');
+  } catch (e) {
+    toast(e.message || 'Errore durante l\'esportazione', 'error');
   }
 }
 
