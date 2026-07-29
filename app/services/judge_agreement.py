@@ -18,6 +18,7 @@ Nessuna chiamata LLM qui: solo calcolo su dati già in `evaluations`.
 from __future__ import annotations
 
 import sqlite3
+import statistics
 
 _METRICS = ("answer_correctness", "context_relevance", "faithfulness", "answer_relevance")
 _ALL_KEYS = _METRICS + ("avg_quality",)
@@ -35,6 +36,13 @@ def _clean(v):
 def _quality(row: dict, prefix: str) -> float | None:
     """Media delle metriche valide di un lato (a_ o b_) per un item — None se nessuna è valida."""
     vals = [_clean(row.get(f"{prefix}_{k}")) for k in _METRICS]
+    vals = [v for v in vals if v is not None]
+    return sum(vals) / len(vals) if vals else None
+
+
+def _row_quality(row: dict) -> float | None:
+    """Come _quality ma su una riga non prefissata (colonne dirette di `evaluations`)."""
+    vals = [_clean(row.get(k)) for k in _METRICS]
     vals = [v for v in vals if v is not None]
     return sum(vals) / len(vals) if vals else None
 
@@ -242,11 +250,15 @@ def list_project_judges(conn: sqlite3.Connection, project_id: int) -> list[dict]
            FROM evaluation_versions ev
            JOIN runs r ON r.id = ev.run_id
            WHERE r.project_id = ?
-           ORDER BY ev.judge_model, ev.run_id, ev.created_at""",
+           ORDER BY ev.judge_model, ev.run_id, ev.created_at, ev.id""",
         (project_id,),
     ).fetchall()
 
     judges: dict[tuple, dict] = {}
+    # Più valutazioni dello stesso giudice sulla STESSA run sono ripetizioni
+    # (test-retest): numerarle è ciò che permette di misurare quanto un giudice
+    # varia rivalutando gli stessi identici item — vedi compute_self_consistency.
+    repetition_counter: dict[tuple, int] = {}
     for row in rows:
         key = (row["provider_kind"], row["judge_model"])
         if key not in judges:
@@ -257,6 +269,8 @@ def list_project_judges(conn: sqlite3.Connection, project_id: int) -> list[dict]
                 "prompt_hash": row["prompt_hash"],
                 "applications": [],
             }
+        rep_key = (row["provider_kind"], row["judge_model"], row["run_id"])
+        repetition_counter[rep_key] = repetition_counter.get(rep_key, 0) + 1
         judges[key]["applications"].append({
             "run_id": row["run_id"],
             "run_name": row["run_name"],
@@ -266,13 +280,31 @@ def list_project_judges(conn: sqlite3.Connection, project_id: int) -> list[dict]
             "is_baseline": bool(row["is_baseline"]),
             "status": row["status"],
             "created_at": row["created_at"],
+            "repetition": repetition_counter[rep_key],
         })
 
     for judge in judges.values():
         version_ids = [a["version_id"] for a in judge["applications"]]
         judge["reliability"] = aggregate_reliability(conn, version_ids)
+        judge["max_repetitions"] = max((a["repetition"] for a in judge["applications"]), default=0)
+        judge["n_runs"] = len({a["run_id"] for a in judge["applications"]})
 
     return list(judges.values())
+
+
+def _first_repetition_by_run(judge: dict) -> dict[int, int]:
+    """
+    run_id -> version_id della PRIMA ripetizione del giudice su quella run.
+
+    Con più ripetizioni serve una scelta deterministica, altrimenti il
+    confronto fra due giudici cambierebbe a seconda di quale ripetizione
+    capita: si usa sempre la prima, e la variabilità fra ripetizioni si misura
+    separatamente con compute_self_consistency.
+    """
+    out: dict[int, int] = {}
+    for a in sorted(judge["applications"], key=lambda x: x.get("repetition", 1)):
+        out.setdefault(a["run_id"], a["version_id"])
+    return out
 
 
 def pairs_for_judge_models(
@@ -288,11 +320,158 @@ def pairs_for_judge_models(
     jb = next((j for j in judges if j["judge_model"] == judge_b_model), None)
     if not ja or not jb:
         return []
-    runs_b = {a["run_id"]: a["version_id"] for a in jb["applications"]}
+    runs_a = _first_repetition_by_run(ja)
+    runs_b = _first_repetition_by_run(jb)
     return [
-        (a["run_id"], a["version_id"], runs_b[a["run_id"]])
-        for a in ja["applications"] if a["run_id"] in runs_b
+        (run_id, version_a, runs_b[run_id])
+        for run_id, version_a in sorted(runs_a.items()) if run_id in runs_b
     ]
+
+
+def compute_self_consistency(
+    conn: sqlite3.Connection, project_id: int, judge_model: str, provider_kind: str | None = None
+) -> dict:
+    """
+    Stabilità test-retest di UN giudice: quanto varia rivalutando gli stessi
+    identici item (stessa run, stesse risposte, stesso prompt, stessa
+    temperatura). È il termine di paragone che manca all'accordo fra giudici
+    diversi: se il giudice A dissente da B con MAE 15 ma dissente da SÉ STESSO
+    con MAE 12, quasi tutto lo scarto è rumore, non differenza di giudizio.
+
+    Richiede almeno 2 valutazioni dello stesso giudice sulla stessa run.
+    """
+    judges = list_project_judges(conn, project_id)
+    judge = next(
+        (j for j in judges
+         if j["judge_model"] == judge_model
+         and (provider_kind is None or j["provider_kind"] == provider_kind)),
+        None,
+    )
+    empty = {
+        "judge_model": judge_model,
+        "provider_kind": provider_kind,
+        "n_runs_with_repetitions": 0,
+        "runs": [],
+        "overall": {},
+    }
+    if judge is None:
+        return empty
+
+    by_run: dict[int, list[dict]] = {}
+    for a in judge["applications"]:
+        by_run.setdefault(a["run_id"], []).append(a)
+    repeated = {rid: apps for rid, apps in by_run.items() if len(apps) >= 2}
+    if not repeated:
+        empty["provider_kind"] = judge["provider_kind"]
+        return empty
+
+    per_run = []
+    pooled_stdevs: dict[str, list[float]] = {m: [] for m in _ALL_KEYS}
+    pooled_aggregate_stdevs: list[float] = []
+
+    for run_id, apps in sorted(repeated.items()):
+        ordered = sorted(apps, key=lambda x: x["repetition"])
+        version_ids = [a["version_id"] for a in ordered]
+        placeholders = ",".join("?" for _ in version_ids)
+        rows = conn.execute(
+            f"""SELECT e.result_id, e.evaluation_version_id AS vid,
+                       e.answer_correctness, e.context_relevance,
+                       e.faithfulness, e.answer_relevance
+                FROM evaluations e
+                WHERE e.evaluation_version_id IN ({placeholders})""",
+            version_ids,
+        ).fetchall()
+
+        by_item: dict[int, dict[int, dict]] = {}
+        for r in rows:
+            by_item.setdefault(r["result_id"], {})[r["vid"]] = dict(r)
+
+        metric_stats = {}
+        for metric in _ALL_KEYS:
+            stdevs: list[float] = []
+            identical = 0
+            for per_version in by_item.values():
+                vals = []
+                for vid in version_ids:
+                    row = per_version.get(vid)
+                    if row is None:
+                        continue
+                    v = _row_quality(row) if metric == "avg_quality" else _clean(row.get(metric))
+                    if v is not None:
+                        vals.append(v)
+                # Serve almeno una coppia sullo STESSO item: un item valutato da
+                # una sola ripetizione non dice nulla sulla stabilità.
+                if len(vals) >= 2:
+                    sd = statistics.pstdev(vals)
+                    stdevs.append(sd)
+                    if sd == 0:
+                        identical += 1
+            metric_stats[metric] = {
+                "n_items": len(stdevs),
+                "mean_item_stdev": round(sum(stdevs) / len(stdevs), 3) if stdevs else None,
+                "max_item_stdev": round(max(stdevs), 3) if stdevs else None,
+                "pct_identical": round(identical / len(stdevs) * 100, 1) if stdevs else None,
+            }
+            pooled_stdevs[metric].extend(stdevs)
+
+        # Deviazione standard del punteggio AGGREGATO fra ripetizioni: è il
+        # numero che finisce nelle tabelle della tesi, quindi la sua variabilità
+        # dice direttamente quanto è riproducibile un risultato pubblicato.
+        quality_per_repetition = []
+        for vid in version_ids:
+            vals = [
+                _row_quality(per_version[vid])
+                for per_version in by_item.values() if vid in per_version
+            ]
+            vals = [v for v in vals if v is not None]
+            if vals:
+                quality_per_repetition.append(round(sum(vals) / len(vals), 3))
+
+        agg_stdev = (
+            round(statistics.pstdev(quality_per_repetition), 3)
+            if len(quality_per_repetition) >= 2 else None
+        )
+        if agg_stdev is not None:
+            pooled_aggregate_stdevs.append(agg_stdev)
+
+        per_run.append({
+            "run_id": run_id,
+            "run_name": ordered[0]["run_name"],
+            "rag_model": ordered[0]["rag_model"],
+            "n_repetitions": len(ordered),
+            "version_ids": version_ids,
+            "avg_quality_per_repetition": quality_per_repetition,
+            "avg_quality_stdev": agg_stdev,
+            "avg_quality_range": (
+                round(max(quality_per_repetition) - min(quality_per_repetition), 3)
+                if len(quality_per_repetition) >= 2 else None
+            ),
+            "metrics": metric_stats,
+        })
+
+    overall = {
+        metric: {
+            "n_items": len(vals),
+            "mean_item_stdev": round(sum(vals) / len(vals), 3) if vals else None,
+            "max_item_stdev": round(max(vals), 3) if vals else None,
+        }
+        for metric, vals in pooled_stdevs.items()
+    }
+    overall["aggregate"] = {
+        "mean_avg_quality_stdev": (
+            round(sum(pooled_aggregate_stdevs) / len(pooled_aggregate_stdevs), 3)
+            if pooled_aggregate_stdevs else None
+        ),
+        "max_avg_quality_stdev": round(max(pooled_aggregate_stdevs), 3) if pooled_aggregate_stdevs else None,
+    }
+
+    return {
+        "judge_model": judge_model,
+        "provider_kind": judge["provider_kind"],
+        "n_runs_with_repetitions": len(per_run),
+        "runs": per_run,
+        "overall": overall,
+    }
 
 
 def version_reliability(conn: sqlite3.Connection, version_id: int) -> dict:

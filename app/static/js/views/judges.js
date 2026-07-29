@@ -46,8 +46,21 @@ async function renderJudgesTab(pid) {
         <button class="btn-secondary btn-sm" onclick="exportJudgeScoresCsv()">Punteggi per item (.csv)</button>
         <button class="btn-secondary btn-sm" onclick="exportJudgeAgreementCsv()">Accordo fra coppie (.csv)</button>
         <button class="btn-secondary btn-sm" onclick="exportJudgeReliabilityCsv()">Affidabilità (.csv)</button>
+        <button class="btn-secondary btn-sm" onclick="exportJudgeStabilityCsv()">Stabilità test-retest (.csv)</button>
         <button class="btn-secondary btn-sm" onclick="exportJudgeDigestMd()">Digest completo (.md)</button>
       </div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px">
+      <div class="panel-header"><span class="panel-title">Stabilità del giudice (test-retest)</span></div>
+      <div class="text-muted" style="font-size:12px;margin-bottom:12px">
+        Quanto lo <b>stesso</b> giudice varia rivalutando gli stessi identici item. È il pavimento
+        di rumore contro cui va letto l'accordo fra giudici diversi: un disaccordo fra A e B più
+        piccolo della variabilità di A con sé stesso non è una differenza di giudizio, è rumore.
+        Per misurarla serve valutare due o più volte la stessa run con lo stesso giudice
+        («Valuta con un altro giudice» → riseleziona lo stesso modello: viene creata una ripetizione).
+      </div>
+      <div id="jc-stability-result"><div class="spinner"></div></div>
     </div>
 
     <div class="card" style="margin-bottom:16px">
@@ -94,6 +107,7 @@ async function renderJudgesTab(pid) {
   if (judges.length > 1) selB.value = judges[1].judge_model;
 
   await _onJudgePairChange();
+  await _renderStabilitySection(pid, judges);
 }
 
 function _renderJudgeReliabilityTable(judges) {
@@ -252,6 +266,84 @@ function _renderDisagreementsTable(items) {
   `;
 }
 
+// ── Stabilità test-retest ─────────────────────────────────────────────────────
+
+async function _renderStabilitySection(pid, judges) {
+  const el = document.getElementById("jc-stability-result");
+  if (!el) return;
+
+  const repeatable = judges.filter(j => (j.max_repetitions || 0) >= 2);
+  if (!repeatable.length) {
+    el.innerHTML = `<div class="empty-state">
+      Nessun giudice ha ancora ripetizioni. Per misurare la stabilità, valuta la stessa run
+      almeno due volte con lo stesso giudice.
+    </div>`;
+    return;
+  }
+
+  try {
+    const results = await Promise.all(
+      repeatable.map(j => API.judgeSelfConsistency(pid, {
+        judge_model: j.judge_model, provider_kind: j.provider_kind,
+      }))
+    );
+    el.innerHTML = results.map(_renderStabilityForJudge).join("");
+  } catch (e) {
+    el.innerHTML = `<div class="empty-state">Errore: ${esc(e.message)}</div>`;
+  }
+}
+
+function _renderStabilityForJudge(sc) {
+  if (!sc || !sc.n_runs_with_repetitions) return "";
+  const ov = sc.overall || {};
+  const agg = ov.aggregate || {};
+
+  const metricRows = Object.entries(_JUDGE_METRIC_LABELS).map(([key, label]) => {
+    const s = ov[key] || {};
+    return `<tr>
+      <td>${label}</td>
+      <td class="text-mono">${s.n_items || 0}</td>
+      <td class="text-mono">${_fmtJudgeStat(s.mean_item_stdev, 2)}</td>
+      <td class="text-mono">${_fmtJudgeStat(s.max_item_stdev, 2)}</td>
+    </tr>`;
+  }).join("");
+
+  const runRows = (sc.runs || []).map(r => `<tr>
+    <td>${esc(r.run_name || "—")}</td>
+    <td class="text-mono">${esc(r.rag_model || "—")}</td>
+    <td class="text-mono">${r.n_repetitions}</td>
+    <td class="text-mono">${(r.avg_quality_per_repetition || []).join(" · ")}</td>
+    <td class="text-mono">${_fmtJudgeStat(r.avg_quality_stdev, 3)}</td>
+    <td class="text-mono">${_fmtJudgeStat(r.avg_quality_range, 3)}</td>
+  </tr>`).join("");
+
+  return `
+    <div style="margin-bottom:20px">
+      <div style="font-weight:600;margin-bottom:6px;font-size:13px">
+        ${esc(sc.judge_model)} <span class="text-muted">— ${sc.n_runs_with_repetitions} run con ripetizioni</span>
+      </div>
+      <div class="text-muted" style="font-size:12px;margin-bottom:8px">
+        Dev.std dell'Avg Quality aggregata fra ripetizioni:
+        <b>${_fmtJudgeStat(agg.mean_avg_quality_stdev, 3)}</b>
+        (max ${_fmtJudgeStat(agg.max_avg_quality_stdev, 3)}) —
+        è la variabilità del numero che finisce nelle tabelle.
+      </div>
+      <div class="results-table-wrap" style="margin-bottom:10px">
+        <table class="data-table">
+          <thead><tr><th>Metrica</th><th>N item</th><th>Dev.std media per item</th><th>Dev.std max</th></tr></thead>
+          <tbody>${metricRows}</tbody>
+        </table>
+      </div>
+      <div class="results-table-wrap">
+        <table class="data-table">
+          <thead><tr><th>Run</th><th>Modello RAG</th><th>Rip.</th><th>Avg Quality per ripetizione</th><th>Dev.std</th><th>Escursione</th></tr></thead>
+          <tbody>${runRows}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
 // ── Export (§7.5) ─────────────────────────────────────────────────────────────
 
 function _allJudgedRunIds() {
@@ -283,6 +375,14 @@ async function exportJudgeReliabilityCsv() {
   try {
     await downloadJudgeExport(pid, "export-reliability-csv", {}, `judge_reliability_${pid}.csv`, "text/csv");
     toast("Affidabilità esportata", "success");
+  } catch (e) { toast(e.message, "error"); }
+}
+
+async function exportJudgeStabilityCsv() {
+  const pid = _judgesViewState.pid;
+  try {
+    await downloadJudgeExport(pid, "export-stability-csv", {}, `judge_stability_${pid}.csv`, "text/csv");
+    toast("Stabilità test-retest esportata", "success");
   } catch (e) { toast(e.message, "error"); }
 }
 

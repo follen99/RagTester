@@ -794,6 +794,8 @@ async function openNewJudgeModal(pid, rid) {
     <div class="modal-title">Valuta con un altro giudice</div>
     <p style="font-size:13px;margin-bottom:16px" class="text-muted">
       Crea una nuova valutazione indipendente: quelle esistenti non vengono toccate.
+      Riselezionando un giudice <b>già usato</b> su questa run crei una <b>ripetizione</b>,
+      che serve a misurarne la stabilità (deviazione standard) nel tab «Giudici».
     </p>
     <div class="form-group">
       <label>Provider</label>

@@ -109,6 +109,8 @@ const API = {
   listProjectJudges: (pid) => API.get(`/api/projects/${pid}/judges/`),
   judgeAgreement: (pid, body) => API.post(`/api/projects/${pid}/judges/agreement`, body),
   judgeDisagreements: (pid, body) => API.post(`/api/projects/${pid}/judges/disagreements`, body),
+  // Stabilità test-retest: richiede >= 2 valutazioni dello stesso giudice sulla stessa run
+  judgeSelfConsistency: (pid, body) => API.post(`/api/projects/${pid}/judges/self-consistency`, body),
 
   // Export multi-giudice (Fase 3, §7.5) — testuali (CSV/MD), non passano da _req
   // perché quella wrapper forza sempre res.json().

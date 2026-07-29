@@ -23,6 +23,7 @@ from .judge_agreement import (
     list_project_judges,
     pairs_for_judge_models,
     compute_agreement,
+    compute_self_consistency,
     version_reliability,
 )
 
@@ -133,7 +134,7 @@ def export_judge_scores_csv(run_ids: list[int]) -> str:
     """
     headers = [
         "run_id", "run_name", "rag_model", "project_id", "golden_item_id", "result_id",
-        "category", "evaluation_version_id", "judge_label", "judge_model",
+        "category", "evaluation_version_id", "judge_label", "judge_model", "repetition",
         "judge_temperature", "prompt_hash", "metric", "score", "failed", "attempts",
     ]
 
@@ -144,6 +145,15 @@ def export_judge_scores_csv(run_ids: list[int]) -> str:
             if not run:
                 continue
             versions = list_versions(conn, run_id)
+            # `repetition` distingue più valutazioni dello STESSO giudice sulla
+            # stessa run: senza, in pandas non si può separare la variabilità
+            # test-retest del giudice da quella fra giudici diversi.
+            repetition_by_version: dict[int, int] = {}
+            seen_per_judge: dict[str, int] = {}
+            for v in versions:  # già ordinate per created_at, id
+                seen_per_judge[v["judge_model"]] = seen_per_judge.get(v["judge_model"], 0) + 1
+                repetition_by_version[v["id"]] = seen_per_judge[v["judge_model"]]
+
             for v in versions:
                 evals = conn.execute(
                     """SELECT e.*, rr.golden_item_id, rr.category
@@ -160,7 +170,9 @@ def export_judge_scores_csv(run_ids: list[int]) -> str:
                             "project_id": run["project_id"], "golden_item_id": ev["golden_item_id"],
                             "result_id": ev["result_id"], "category": ev["category"],
                             "evaluation_version_id": v["id"], "judge_label": v["label"],
-                            "judge_model": v["judge_model"], "judge_temperature": v["judge_temperature"],
+                            "judge_model": v["judge_model"],
+                            "repetition": repetition_by_version[v["id"]],
+                            "judge_temperature": v["judge_temperature"],
                             "prompt_hash": v["prompt_hash"], "metric": metric,
                             "score": None if failed else score, "failed": failed,
                             "attempts": ev["attempts"],
@@ -255,6 +267,62 @@ def export_judge_reliability_csv(project_id: int) -> str:
     return output.getvalue()
 
 
+def export_judge_stability_csv(project_id: int) -> str:
+    """
+    Stabilità test-retest: una riga per (giudice × run × metrica), più una riga
+    `metric='__aggregate__'` con la deviazione standard dell'Avg Quality fra
+    ripetizioni — quest'ultima è la variabilità del numero che finisce nelle
+    tabelle della tesi. Solo per i giudici con ≥2 ripetizioni sulla stessa run.
+    """
+    headers = [
+        "project_id", "judge_model", "provider_kind", "run_id", "run_name", "rag_model",
+        "n_repetitions", "metric", "n_items", "mean_item_stdev", "max_item_stdev",
+        "pct_identical", "avg_quality_per_repetition", "avg_quality_stdev", "avg_quality_range",
+    ]
+
+    with get_db() as conn:
+        judges = list_project_judges(conn, project_id)
+        rows_out = []
+        for j in judges:
+            if j.get("max_repetitions", 0) < 2:
+                continue
+            sc = compute_self_consistency(conn, project_id, j["judge_model"], j["provider_kind"])
+            for run in sc.get("runs", []):
+                base = {
+                    "project_id": project_id, "judge_model": j["judge_model"],
+                    "provider_kind": j["provider_kind"], "run_id": run["run_id"],
+                    "run_name": run["run_name"], "rag_model": run["rag_model"],
+                    "n_repetitions": run["n_repetitions"],
+                }
+                for metric, stats in run["metrics"].items():
+                    rows_out.append({
+                        **base, "metric": metric,
+                        "n_items": stats["n_items"],
+                        "mean_item_stdev": stats["mean_item_stdev"],
+                        "max_item_stdev": stats["max_item_stdev"],
+                        "pct_identical": stats["pct_identical"],
+                        "avg_quality_per_repetition": None,
+                        "avg_quality_stdev": None, "avg_quality_range": None,
+                    })
+                rows_out.append({
+                    **base, "metric": "__aggregate__",
+                    "n_items": None, "mean_item_stdev": None,
+                    "max_item_stdev": None, "pct_identical": None,
+                    "avg_quality_per_repetition": " | ".join(
+                        str(v) for v in run["avg_quality_per_repetition"]
+                    ),
+                    "avg_quality_stdev": run["avg_quality_stdev"],
+                    "avg_quality_range": run["avg_quality_range"],
+                })
+
+    output = StringIO()
+    writer = csv.writer(output)
+    writer.writerow(headers)
+    for row in rows_out:
+        writer.writerow([row[h] if row[h] is not None else "" for h in headers])
+    return output.getvalue()
+
+
 def export_judge_digest_md(project_id: int, judge_models: list[str] | None = None) -> str:
     """
     Digest Markdown sul modello di exporter.export_ai_digest_md, con l'asse
@@ -294,6 +362,50 @@ def export_judge_digest_md(project_id: int, judge_models: list[str] | None = Non
             f"| {_fmt(r.get('mean_attempts'), 2)} |"
         )
     out.append("")
+
+    # ── Livello 1-bis: stabilità test-retest ──────────────────────────
+    # Va letta PRIMA dell'accordo fra giudici: è il pavimento di rumore contro
+    # cui interpretarlo. Un disaccordo fra A e B più piccolo della variabilità
+    # di A con sé stesso non è una differenza di giudizio, è rumore.
+    with get_db() as conn:
+        stability = [
+            (j, compute_self_consistency(conn, project_id, j["judge_model"], j["provider_kind"]))
+            for j in judges
+            if j["judge_model"] in models and j.get("max_repetitions", 0) >= 2
+        ]
+
+    out.append("## 1-bis. Stabilità test-retest (stesso giudice, stessi item)")
+    out.append("")
+    if not stability:
+        out.append("_Nessun giudice ha ripetizioni (≥2 valutazioni sulla stessa run): "
+                   "la variabilità interna al giudice non è misurabile._")
+        out.append("")
+    else:
+        out.append("| Giudice | Run con rip. | Dev.std media per item (Avg Quality) | Dev.std Avg Quality aggregata | Max |")
+        out.append("|---------|--------------|--------------------------------------|-------------------------------|-----|")
+        for j, sc in stability:
+            ov = sc.get("overall", {})
+            item_sd = ov.get("avg_quality", {}).get("mean_item_stdev")
+            agg = ov.get("aggregate", {})
+            out.append(
+                f"| {j['judge_model']} | {sc.get('n_runs_with_repetitions', 0)} "
+                f"| {_fmt(item_sd, 2)} | {_fmt(agg.get('mean_avg_quality_stdev'), 3)} "
+                f"| {_fmt(agg.get('max_avg_quality_stdev'), 3)} |"
+            )
+        out.append("")
+        for j, sc in stability:
+            out.append(f"### {j['judge_model']} — dettaglio per run")
+            out.append("")
+            out.append("| Run | Modello RAG | Rip. | Avg Quality per ripetizione | Dev.std | Escursione |")
+            out.append("|-----|-------------|------|------------------------------|---------|------------|")
+            for run in sc.get("runs", []):
+                per_rep = " · ".join(str(v) for v in run["avg_quality_per_repetition"])
+                out.append(
+                    f"| {run['run_name']} | {run['rag_model']} | {run['n_repetitions']} "
+                    f"| {per_rep} | {_fmt(run['avg_quality_stdev'], 3)} "
+                    f"| {_fmt(run['avg_quality_range'], 3)} |"
+                )
+            out.append("")
 
     # ── Livello 2: matrice di accordo (overall, per coppia) ────────────
     out.append("## 2. Accordo fra coppie di giudici (overall)")

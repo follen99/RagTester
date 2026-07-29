@@ -14,11 +14,13 @@ from ..services.judge_agreement import (
     compute_agreement,
     top_disagreements,
     list_project_judges,
+    compute_self_consistency,
 )
 from ..services.judge_export import (
     export_judge_scores_csv,
     export_judge_agreement_csv,
     export_judge_reliability_csv,
+    export_judge_stability_csv,
     export_judge_digest_md,
 )
 
@@ -99,6 +101,26 @@ def disagreements(pid: int):
     return jsonify(result)
 
 
+@bp.post("/self-consistency")
+def self_consistency(pid: int):
+    """
+    Body: {"judge_model": str, "provider_kind": str|null}
+    Stabilità test-retest di un giudice: richiede almeno 2 valutazioni dello
+    stesso giudice sulla stessa run (ripetizioni).
+    """
+    data = request.json or {}
+    judge_model = (data.get("judge_model") or "").strip()
+    if not judge_model:
+        return jsonify({"error": "judge_model è obbligatorio"}), 400
+
+    with get_db() as conn:
+        result = compute_self_consistency(
+            conn, pid, judge_model, data.get("provider_kind") or None
+        )
+
+    return jsonify(result)
+
+
 # ── Export (§7.5) — analisi di accordo fatta fuori dal tool ────────────────
 # Body comune: {"run_ids": [...], "judge_models": [...]?} — run_ids per lo
 # scores-csv (per-run), judge_models opzionale per limitare le coppie negli
@@ -135,6 +157,15 @@ def export_reliability_csv_route(pid: int):
     return Response(
         csv_data, mimetype="text/csv",
         headers={"Content-Disposition": f"attachment; filename=judge_reliability_{pid}.csv"},
+    )
+
+
+@bp.post("/export-stability-csv")
+def export_stability_csv_route(pid: int):
+    csv_data = export_judge_stability_csv(pid)
+    return Response(
+        csv_data, mimetype="text/csv",
+        headers={"Content-Disposition": f"attachment; filename=judge_stability_{pid}.csv"},
     )
 
 

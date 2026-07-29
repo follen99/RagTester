@@ -400,7 +400,20 @@ def evaluate(project_id: int, run_id: int):
             provider_id = data.get("provider_id")
             judge_model = (data.get("judge_model") or "").strip() or default_evaluator_model
             judge_temperature = float(data.get("judge_temperature") or default_eval_temperature)
-            label = (data.get("label") or "").strip() or f"Valutazione — {judge_model}"
+
+            # Rivalutare con un giudice GIÀ usato su questa run è una ripetizione
+            # (test-retest): l'etichetta di default la numera, altrimenti due
+            # versioni dello stesso giudice sarebbero indistinguibili nel selettore.
+            label = (data.get("label") or "").strip()
+            if not label:
+                same_judge = conn.execute(
+                    "SELECT COUNT(*) AS c FROM evaluation_versions WHERE run_id = ? AND judge_model = ?",
+                    (run_id, judge_model),
+                ).fetchone()["c"]
+                label = (
+                    f"Valutazione — {judge_model}" if same_judge == 0
+                    else f"Valutazione — {judge_model} (rip. {same_judge + 1})"
+                )
 
             provider_kind = default_provider
             if provider_id is not None:
