@@ -128,6 +128,17 @@ def _run_post_init_migrations(conn: sqlite3.Connection) -> None:
     if "pause_reason" not in campaign_cols:
         conn.execute("ALTER TABLE judge_campaigns ADD COLUMN pause_reason TEXT")
 
+    # Rotazione multi-chiave (agosto 2026): su un DB pre-esistente la colonna
+    # non c'è ancora. Nessun backfill necessario — NULL è già lo stato
+    # corretto per "nessuna chiave aggiuntiva, usa solo api_key" (vedi
+    # llm_client.py::_resolve_provider_keys).
+    provider_cols = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(llm_providers)").fetchall()
+    }
+    if "api_keys" not in provider_cols:
+        conn.execute("ALTER TABLE llm_providers ADD COLUMN api_keys TEXT")
+
     _migrate_global_rate_limits_to_scoped(conn)
 
 
@@ -508,9 +519,17 @@ CREATE TABLE IF NOT EXISTS llm_providers (
     name        TEXT NOT NULL UNIQUE,
     kind        TEXT NOT NULL,              -- 'openai_compatible' | 'ollama' | 'google'
     base_url    TEXT,
-    api_key     TEXT,
+    api_key     TEXT,                       -- prima chiave abilitata di api_keys — vedi sotto
     models      TEXT,                       -- JSON array: cache scoperta o elenco manuale
     notes       TEXT,
+    -- Rotazione multi-chiave (agosto 2026): JSON array
+    -- [{"label": str, "key": str, "enabled": bool}, ...]. `api_key` resta e
+    -- viene tenuta allineata alla prima chiave abilitata di questa lista, così
+    -- ogni percorso che legge ancora `provider["api_key"]` (probe di
+    -- connettività, provider con 0/1 chiave) funziona invariato senza doverlo
+    -- sapere. NULL/vuoto = nessuna rotazione, comportamento identico a prima
+    -- dell'introduzione di questa colonna.
+    api_keys    TEXT,
     created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );

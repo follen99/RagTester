@@ -6,6 +6,7 @@ Provider and model are resolved at call time from settings.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -188,6 +189,19 @@ class _GenerationCancelled(Exception):
     """Uso interno: la chiamata è stata annullata dallo stop_event."""
 
 
+# Frammenti che identificano un rifiuto per QUOTA esaurita (429 /
+# RESOURCE_EXHAUSTED), nei tre provider — nessuno dei client normalizza lo
+# status code in un campo comune, quindi si guarda il messaggio
+# dell'eccezione. Un falso negativo qui non è grave: la rotazione (B2) ricade
+# comunque sul comportamento odierno (consume() bloccante, poi
+# RateLimitTimeout) invece di provare la chiave successiva.
+_QUOTA_ERROR_HINTS = ("429", "resource_exhausted", "quota", "rate limit exceeded", "rate_limit_exceeded")
+
+
+def _is_quota_error(exc: Exception) -> bool:
+    return any(hint in str(exc).lower() for hint in _QUOTA_ERROR_HINTS)
+
+
 def _seconds_to_utc_midnight() -> float:
     """Seconds until the next UTC midnight, when a per-day quota really resets."""
     now = datetime.now(timezone.utc)
@@ -293,6 +307,11 @@ class RateLimiter:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._scopes: dict[str, _ScopeState] = {}
+        # Cursore round-robin per la rotazione multi-chiave, chiave = scope
+        # BASE (non della singola chiave): solo in memoria, un riavvio lo
+        # azzera a 0 — innocuo, la selezione salta comunque le chiavi senza
+        # budget (has_room), quindi non serve sopravviva al riavvio.
+        self._rotation_cursor: dict[str, int] = {}
 
     def _state(self, scope: str) -> _ScopeState:
         st = self._scopes.get(scope)
@@ -452,6 +471,65 @@ class RateLimiter:
             if st is not None:
                 st.day_requests = 0
                 st.day_tokens = 0
+
+    def has_room(self, scope: str, tpm_limit: int, rpm_limit: int, rpd_limit: int, tokens: int) -> bool:
+        """
+        Come consume(), ma NON consuma: usata dalla rotazione (B2) per
+        scegliere una chiave con budget libero prima di sapere quale verrà
+        davvero usata — impegnare il budget di una chiave che poi si scarta
+        sposterebbe il problema, non lo risolverebbe.
+        """
+        if not scope or (tpm_limit <= 0 and rpm_limit <= 0 and rpd_limit <= 0):
+            return True
+        if tpm_limit > 0 and tokens > tpm_limit:
+            # Stesso bypass di consume(): un prompt più grande dell'intero
+            # budget TPM non è un problema che la rotazione possa risolvere
+            # scegliendo un'altra chiave, quindi non conta come "senza spazio".
+            tpm_limit = 0
+        with self._lock:
+            st = self._state(scope)
+            self._reset_if_needed(scope, st, time.monotonic())
+            if tpm_limit > 0 and st.minute_tokens + tokens > tpm_limit:
+                return False
+            if rpm_limit > 0 and st.minute_requests + 1 > rpm_limit:
+                return False
+            if rpd_limit > 0 and st.day_requests + 1 > rpd_limit:
+                return False
+            return True
+
+    def mark_exhausted(self, scope: str, rpd_limit: int) -> None:
+        """
+        Porta il contatore giornaliero di uno scope al limite e lo persiste:
+        usata quando è il PROVIDER (non il nostro contatore) a rifiutare per
+        quota — il contatore locale e quello reale possono divergere (consumo
+        fatto fuori da questa app, azzeramento manuale lato provider). Senza
+        persistere, un riavvio dimenticherebbe l'esaurimento e la chiave
+        tornerebbe a essere tentata subito.
+        """
+        if not scope:
+            return
+        target = max(rpd_limit, 1)
+        persist_args = None
+        with self._lock:
+            st = self._state(scope)
+            self._reset_if_needed(scope, st, time.monotonic())
+            if st.day_requests < target:
+                delta = target - st.day_requests
+                st.day_requests = target
+                persist_args = (scope, st.day_key, delta, 0)
+        if persist_args is not None:
+            _persist_day_usage(*persist_args)
+
+    def next_key_index(self, base_scope: str, n_keys: int) -> int:
+        """Prossimo indice del round-robin per lo scope BASE (condiviso da
+        tutte le chiavi dello stesso provider/modello, non dalla singola
+        chiave) — è ciò che fa alternare le chiamate successive fra chiavi
+        diverse invece di martellarne sempre una."""
+        n_keys = max(1, n_keys)
+        with self._lock:
+            idx = self._rotation_cursor.get(base_scope, 0) % n_keys
+            self._rotation_cursor[base_scope] = (idx + 1) % n_keys
+            return idx
 
 
 _rate_limiter = RateLimiter()
@@ -636,14 +714,22 @@ class GeminiClient:
         """
         from google import genai
         from google.genai import types as genai_types
-        import os
-        os.environ["GOOGLE_API_KEY"] = self.api_key
 
         outcome: dict = {}
+        # self.api_key letta ORA, non catturata prima del thread: con la
+        # rotazione multi-chiave (generate_with_limits) il chiamante può
+        # riassegnare client.api_key fra una generate() e la successiva sullo
+        # STESSO oggetto client, e qui deve valere quella corrente.
+        api_key = self.api_key
 
         def _call():
             try:
-                client = genai.Client()
+                # Passata esplicitamente, non via os.environ["GOOGLE_API_KEY"]:
+                # quella variabile è globale al PROCESSO, quindi due chiamate
+                # concorrenti con chiavi diverse (rotazione multi-chiave) si
+                # sovrascriverebbero a vicenda — prima non si vedeva perché la
+                # campagna esegue una cella per volta.
+                client = genai.Client(api_key=api_key)
                 resp = client.models.generate_content(
                     model=self.model,
                     contents=prompt,
@@ -876,6 +962,43 @@ def _validate_model_name(model: str, kind: str) -> None:
         )
 
 
+def _key_fingerprint(key: str) -> str:
+    """Impronta stabile di una chiave, per identificarla nello scope di
+    consumo senza esporla. Deliberatamente NON la posizione nell'array
+    `api_keys`: cancellare una chiave di mezzo farebbe scorrere gli indici e
+    attribuirebbe a torto i consumi già registrati alla chiave sbagliata."""
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:8]
+
+
+def _resolve_provider_keys(provider: dict) -> list[dict]:
+    """
+    Elenco delle chiavi ABILITATE di un provider (rotazione multi-chiave,
+    agosto 2026), ciascuna con `label`, `key` e `fingerprint`.
+
+    Ricade sul singolo `api_key` legacy quando `api_keys` è assente o vuoto —
+    comportamento identico a prima dell'introduzione della rotazione: un
+    provider con 0/1 chiave non entra mai nel percorso di rotazione di
+    generate_with_limits().
+    """
+    raw = provider.get("api_keys")
+    keys: list[dict] = []
+    if raw:
+        try:
+            parsed = json.loads(raw) if isinstance(raw, str) else raw
+        except (TypeError, ValueError):
+            parsed = []
+        for entry in parsed or []:
+            key = (entry.get("key") or "").strip()
+            if not key or not entry.get("enabled", True):
+                continue
+            keys.append({"label": entry.get("label") or "", "key": key, "fingerprint": _key_fingerprint(key)})
+    if not keys:
+        fallback = (provider.get("api_key") or "").strip()
+        if fallback:
+            keys.append({"label": "", "key": fallback, "fingerprint": _key_fingerprint(fallback)})
+    return keys
+
+
 def _build_client(
     kind: str | None, model: str, settings: dict[str, str], provider: dict | None = None
 ) -> OllamaClient | GeminiClient | OpenAICompatibleClient:
@@ -924,6 +1047,12 @@ def _build_client(
     # get_llm_client/get_llm_client_for_version non devono ripetere questa logica.
     provider_id = provider.get("id")
     client.rate_scope = f"p{provider_id}::{model}" if provider_id else f"default:{kind}::{model}"
+
+    # Chiavi disponibili per la rotazione (solo provider con credenziali —
+    # Ollama locale non ne ha). Con 0 o 1 chiave la lista serve solo a
+    # confermare "nessuna rotazione da fare": generate_with_limits() la
+    # legge e ricade sul percorso odierno, immutato.
+    client.rotation_keys = _resolve_provider_keys(provider) if kind in ("google", "openai_compatible") else []
     return client
 
 
@@ -1013,10 +1142,9 @@ def generate_with_limits(
     # Lo scope (provider, modello) è attaccato dall'unico punto di costruzione
     # dei client, _build_client(): un client costruito altrove (es. i probe di
     # test in routes/providers.py) semplicemente non ha limiti da applicare.
-    scope = getattr(client, "rate_scope", None)
-    tpm, rpm, rpd = resolve_limits_for_scope(scope)
+    base_scope = getattr(client, "rate_scope", None)
+    tpm, rpm, rpd = resolve_limits_for_scope(base_scope)
     prompt_tokens = _estimate_tokens(prompt)
-    _rate_limiter.consume(scope, tpm, rpm, rpd, prompt_tokens, stop_event=stop_event)
 
     # Both clients accept timeout/stop_event uniformly, so Stop and hang
     # protection behave the same regardless of provider.
@@ -1026,6 +1154,61 @@ def generate_with_limits(
     if max_output_tokens is not None:
         kwargs["max_output_tokens"] = max_output_tokens
 
+    rotation_keys = getattr(client, "rotation_keys", None) or []
+    if len(rotation_keys) <= 1:
+        # 0 o 1 chiave: nessuna rotazione da fare. Percorso INVARIATO rispetto
+        # a prima dell'introduzione della rotazione multi-chiave.
+        _rate_limiter.consume(base_scope, tpm, rpm, rpd, prompt_tokens, stop_event=stop_event)
+        response = client.generate(prompt, temperature=temperature, **kwargs)
+        _rate_limiter.add_output_tokens(base_scope, _estimate_tokens(response))
+        return response
+
+    # Rotazione fra più chiavi dello stesso provider (B2): round-robin fra
+    # quelle con budget libero PRIMA di consumare, così una chiamata che
+    # sforerebbe il budget di k0 prova k1 invece di aspettare — è ciò per cui
+    # esiste questa funzione: con un solo giudice cloud a 500 richieste/giorno
+    # e un substrato di 700 item, una ripetizione basta a fermare l'intera
+    # campagna a metà con RateLimitTimeout (services/judge_campaign.py).
+    n = len(rotation_keys)
+    start_idx = _rate_limiter.next_key_index(base_scope, n)
+    for offset in range(n):
+        key_info = rotation_keys[(start_idx + offset) % n]
+        key_scope = f"{base_scope}#{key_info['fingerprint']}"
+        if not _rate_limiter.has_room(key_scope, tpm, rpm, rpd, prompt_tokens):
+            continue
+        client.api_key = key_info["key"]
+        _rate_limiter.consume(key_scope, tpm, rpm, rpd, prompt_tokens, stop_event=stop_event)
+        try:
+            response = client.generate(prompt, temperature=temperature, **kwargs)
+        except Exception as exc:
+            if not _is_quota_error(exc):
+                raise
+            # Il PROVIDER (non il nostro contatore) ha respinto per quota: il
+            # caso in cui il consumo reale e quello locale sono diversi (fatto
+            # da fuori questa app, azzerato lato provider). Si marca la chiave
+            # esaurita e si prova la successiva, invece di sprecare il resto
+            # del giro aspettando che si sblocchi da sola.
+            logger.warning(
+                "Chiave '%s' (scope '%s') respinta per quota: marcata esaurita, provo la successiva.",
+                key_info["label"] or key_info["fingerprint"], key_scope,
+            )
+            _rate_limiter.mark_exhausted(key_scope, rpd)
+            continue
+        _rate_limiter.add_output_tokens(key_scope, _estimate_tokens(response))
+        return response
+
+    # Nessuna chiave aveva budget libero (o tutte respinte per quota in questo
+    # giro): ricade sul comportamento di sempre — bloccante sulla chiave meno
+    # carica, che attende ed eventualmente solleva RateLimitTimeout, esattamente
+    # come un provider a chiave singola. È il caso "tutte le chiavi esaurite",
+    # non un errore di programmazione: la campagna va in pausa, non in crash.
+    fallback = min(
+        rotation_keys,
+        key=lambda k: _rate_limiter.snapshot(f"{base_scope}#{k['fingerprint']}").get("day_requests", 0),
+    )
+    key_scope = f"{base_scope}#{fallback['fingerprint']}"
+    client.api_key = fallback["key"]
+    _rate_limiter.consume(key_scope, tpm, rpm, rpd, prompt_tokens, stop_event=stop_event)
     response = client.generate(prompt, temperature=temperature, **kwargs)
-    _rate_limiter.add_output_tokens(scope, _estimate_tokens(response))
+    _rate_limiter.add_output_tokens(key_scope, _estimate_tokens(response))
     return response
