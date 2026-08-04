@@ -114,19 +114,26 @@ function _renderProvidersTable(providers) {
       <table class="data-table">
         <thead><tr><th>Nome</th><th>Tipo</th><th>Base URL</th><th>API Key</th><th></th></tr></thead>
         <tbody>
-          ${providers.map(p => `
+          ${providers.map(p => {
+            // n_keys > 1 => rotazione attiva (vedi generate_with_limits in
+            // llm_client.py): il "+N" segnala a colpo d'occhio quali provider
+            // stanno moltiplicando i rate limit, senza dover aprire Edit.
+            const nKeys = (p.api_keys || []).length;
+            const keyLabel = p.api_key ? esc(p.api_key) + (nKeys > 1 ? ` <span class="text-muted">(+${nKeys - 1})</span>` : "") : "—";
+            return `
             <tr>
               <td>${esc(p.name)}</td>
               <td>${esc(PROVIDER_KIND_LABELS[p.kind] || p.kind)}</td>
               <td class="col-mono truncate" style="max-width:220px">${esc(p.base_url || "—")}</td>
-              <td class="col-mono">${p.api_key ? esc(p.api_key) : "—"}</td>
+              <td class="col-mono">${keyLabel}</td>
               <td class="btn-row" style="justify-content:flex-end">
                 <button class="btn-secondary btn-sm" onclick="testProviderConnection(${p.id})">Test</button>
                 <button class="btn-secondary btn-sm" onclick="openEditProviderModal(${p.id})">Edit</button>
                 <button class="btn-danger btn-sm" onclick="deleteProviderConfirm(${p.id}, '${esc(p.name)}')">Delete</button>
               </td>
             </tr>
-          `).join("")}
+          `;
+          }).join("")}
         </tbody>
       </table>
     </div>
@@ -234,6 +241,43 @@ function _providerRoleOptions(providers, current) {
   return opts.join("");
 }
 
+// ── Editor chiavi API (rotazione multi-chiave) ──────────────────────────────
+// Stato locale del modale provider, riletto da/scritto su ogni input al
+// volo (stesso pattern usato per _newCampaignSpecs in judges_campaign.js):
+// {label, key, enabled}[]. `key` parte già mascherato per una chiave
+// esistente non toccata dall'utente — il backend riconosce un valore
+// mascherato ('*' presente) e non sovrascrive quello salvato a quella
+// posizione (routes/providers.py::_merge_api_keys).
+let _pfApiKeys = [];
+
+function _renderApiKeysEditor() {
+  const el = document.getElementById("pf-api-keys-editor");
+  if (!el) return;
+  el.innerHTML = _pfApiKeys.length
+    ? _pfApiKeys.map((k, i) => `
+        <div style="display:flex;gap:6px;align-items:center;margin-bottom:6px">
+          <input type="checkbox" ${k.enabled ? "checked" : ""} title="Abilitata"
+                 onchange="_pfApiKeys[${i}].enabled = this.checked" />
+          <input class="form-control" style="flex:0 0 110px" placeholder="etichetta" value="${esc(k.label)}"
+                 oninput="_pfApiKeys[${i}].label = this.value" />
+          <input type="password" class="form-control" style="flex:1" value="${esc(k.key)}"
+                 placeholder="chiave" oninput="_pfApiKeys[${i}].key = this.value" />
+          <button class="btn-danger btn-sm" onclick="_removePfApiKey(${i})" title="Rimuovi">✕</button>
+        </div>
+      `).join("")
+    : `<div class="text-muted" style="font-size:11px;margin-bottom:6px">Nessuna chiave configurata.</div>`;
+}
+
+function _addPfApiKey() {
+  _pfApiKeys.push({ label: "", key: "", enabled: true });
+  _renderApiKeysEditor();
+}
+
+function _removePfApiKey(i) {
+  _pfApiKeys.splice(i, 1);
+  _renderApiKeysEditor();
+}
+
 function _providerFormHtml(p) {
   const editing = !!p;
   return `
@@ -254,8 +298,14 @@ function _providerFormHtml(p) {
       </div>
     </div>
     <div class="form-group">
-      <label>API Key</label>
-      <input id="pf-api-key" type="password" class="form-control" value="${editing && p.api_key ? esc(p.api_key) : ""}" placeholder="${editing && p.api_key ? "••••••••" : "Lascia vuoto se non richiesta"}" />
+      <label>Chiavi API</label>
+      <div id="pf-api-keys-editor"></div>
+      <button class="btn-secondary btn-sm" onclick="_addPfApiKey()">+ Aggiungi chiave</button>
+      <div class="text-muted" style="font-size:11px;margin-top:4px">
+        Più chiavi abilitate ruotano automaticamente (round-robin) fra loro, moltiplicando anche i
+        rate limit configurati sotto — utile per superare il tetto giornaliero di un singolo account
+        gratuito. Lascia vuoto se il provider non richiede una chiave.
+      </div>
     </div>
     <div class="form-group">
       <label>Modelli (uno per riga)</label>
@@ -279,7 +329,9 @@ function _onProviderKindChange() {
 }
 
 function openAddProviderModal() {
+  _pfApiKeys = [];
   openModal(_providerFormHtml(null));
+  _renderApiKeysEditor();
 }
 
 async function openEditProviderModal(id) {
@@ -287,7 +339,12 @@ async function openEditProviderModal(id) {
     const providers = await API.listProviders();
     const p = providers.find(x => x.id === id);
     if (!p) { toast("Provider non trovato", "error"); return; }
+    // `key` parte dal valore MASCHERATO: se l'utente non lo tocca, il
+    // backend lo riconosce ('*' presente) e preserva la chiave reale a
+    // quella posizione — vedi _merge_api_keys.
+    _pfApiKeys = (p.api_keys || []).map(k => ({ label: k.label, key: k.masked, enabled: k.enabled }));
     openModal(_providerFormHtml(p));
+    _renderApiKeysEditor();
   } catch (e) {
     toast(e.message, "error");
   }
@@ -297,11 +354,12 @@ async function saveNewProvider() {
   const name = document.getElementById("pf-name").value.trim();
   const kind = document.getElementById("pf-kind").value;
   const base_url = document.getElementById("pf-base-url").value.trim();
-  const api_key = document.getElementById("pf-api-key").value;
   const models = document.getElementById("pf-models").value.split("\n").map(s => s.trim()).filter(Boolean);
   if (!name) { toast("Il nome è obbligatorio", "error"); return; }
   try {
-    await API.createProvider({ name, kind, base_url, api_key, models });
+    const payload = { name, kind, base_url, models };
+    if (_pfApiKeys.length) payload.api_keys = _pfApiKeys;
+    await API.createProvider(payload);
     closeModal();
     toast("Provider creato", "success");
     // I modelli appena dichiarati partono sempre senza rate limits (nessuna
@@ -319,13 +377,13 @@ async function saveProviderEdit(id) {
   const name = document.getElementById("pf-name").value.trim();
   const kind = document.getElementById("pf-kind").value;
   const base_url = document.getElementById("pf-base-url").value.trim();
-  const api_key = document.getElementById("pf-api-key").value;
   const models = document.getElementById("pf-models").value.split("\n").map(s => s.trim()).filter(Boolean);
   if (!name) { toast("Il nome è obbligatorio", "error"); return; }
   try {
-    // api_key mascherata (contiene '*') -> non sovrascrivere, stesso trattamento di google_api_key.
-    const payload = { name, kind, base_url, models };
-    if (api_key && !api_key.includes("*")) payload.api_key = api_key;
+    // Sempre inviato (anche vuoto = tutte le chiavi rimosse): il backend
+    // fonde posizione per posizione, preservando ogni valore ancora
+    // mascherato — vedi _merge_api_keys.
+    const payload = { name, kind, base_url, models, api_keys: _pfApiKeys };
     await API.updateProvider(id, payload);
     closeModal();
     toast("Provider aggiornato", "success");
@@ -675,7 +733,15 @@ function _formatRateLimits(r) {
   if (r.tpm > 0) parts.push(`${r.tpm.toLocaleString()} tpm`);
   if (r.rpm > 0) parts.push(`${r.rpm} rpm`);
   if (r.rpd > 0) parts.push(`${r.rpd} rpd`);
-  return parts.join(" · ");
+  let text = parts.join(" · ");
+  // Con la rotazione multi-chiave attiva (n_keys >= 2) il valore configurato
+  // resta PER CHIAVE — l'aggregato effettivo è ×n_keys, calcolato lato
+  // backend (list_rate_limits). Senza questo indicatore, "500 rpd" in
+  // tabella non spiegherebbe perché la campagna ne sta consentendo 1500.
+  if (r.n_keys >= 2) {
+    text += ` <span class="text-muted" title="Limite per chiave — effettivo ×${r.n_keys}">(×${r.n_keys} chiavi)</span>`;
+  }
+  return text;
 }
 
 // I risultati arrivano già ordinati per provider_label dal backend
@@ -720,7 +786,7 @@ function _renderRateLimitsSection(rows) {
                 <tr>
                   <td class="col-mono"><span class="truncate" style="display:block;max-width:200px" title="${esc(r.model)}">${esc(r.model)}</span></td>
                   <td style="font-size:12px;white-space:nowrap">${_formatRateLimits(r)}</td>
-                  <td class="text-mono" style="font-size:11px;white-space:nowrap">${r.usage.requests}${r.rpd > 0 ? `/${r.rpd}` : ""} req</td>
+                  <td class="text-mono" style="font-size:11px;white-space:nowrap">${r.usage.requests}${(r.effective_rpd ?? r.rpd) > 0 ? `/${r.effective_rpd ?? r.rpd}` : ""} req</td>
                   <td><button class="btn-secondary btn-sm" onclick="openRateLimitsModal('${esc(r.scope_key)}')" title="Configura rate limits">⚙</button></td>
                 </tr>
               `).join("")}
@@ -743,6 +809,29 @@ async function openRateLimitsModal(scopeKey) {
     return;
   }
 
+  const isMultiKey = row.n_keys >= 2;
+  // Con la rotazione attiva il valore che si configura qui resta quello PER
+  // CHIAVE (model_rate_limits non cambia significato — vedi
+  // generate_with_limits in llm_client.py): alzarlo a mano per ottenere
+  // l'aggregato farebbe perdere la contabilità per chiave che il provider
+  // stesso applica. L'aggregato e il dettaglio per chiave sono qui solo
+  // mostrati, calcolati lato backend.
+  const multiKeyInfo = isMultiKey ? `
+    <div class="text-muted" style="font-size:12px;margin:4px 0 12px">
+      <b>${row.n_keys} chiavi attive</b> — i valori qui sotto sono PER CHIAVE.
+      Effettivo: ${[
+        row.effective_tpm > 0 ? `${row.effective_tpm.toLocaleString()} tpm` : "",
+        row.effective_rpm > 0 ? `${row.effective_rpm} rpm` : "",
+        row.effective_rpd > 0 ? `${row.effective_rpd} rpd` : "",
+      ].filter(Boolean).join(" · ") || "nessun limite"}.
+      <div style="margin-top:6px">
+        ${(row.per_key_usage || []).map(k => `
+          <div>${esc(k.label || "(senza etichetta)")}: ${k.requests} richieste · ${(k.tokens || 0).toLocaleString()} token</div>
+        `).join("")}
+      </div>
+    </div>
+  ` : "";
+
   openModal(`
     <div class="modal-title">Rate limits</div>
     <div style="font-size:13px;margin-bottom:16px">
@@ -751,6 +840,7 @@ async function openRateLimitsModal(scopeKey) {
     <div class="text-muted" style="font-size:12px;margin-bottom:12px">
       0 = nessun limite. Un modello senza limiti configurati è illimitato.
     </div>
+    ${multiKeyInfo}
     <div class="form-group">
       <label>Preset</label>
       <select id="rl-preset-select" class="form-control" onchange="_applyRatePresetToModal(this.value)">
@@ -758,15 +848,15 @@ async function openRateLimitsModal(scopeKey) {
       </select>
     </div>
     <div class="form-group">
-      <label>TPM</label>
+      <label>TPM${isMultiKey ? " (per chiave)" : ""}</label>
       <input id="rl-tpm" type="number" min="0" class="form-control" value="${row.tpm || 0}" />
     </div>
     <div class="form-group">
-      <label>RPM</label>
+      <label>RPM${isMultiKey ? " (per chiave)" : ""}</label>
       <input id="rl-rpm" type="number" min="0" class="form-control" value="${row.rpm || 0}" />
     </div>
     <div class="form-group">
-      <label>RPD</label>
+      <label>RPD${isMultiKey ? " (per chiave)" : ""}</label>
       <input id="rl-rpd" type="number" min="0" class="form-control" value="${row.rpd || 0}" />
     </div>
     <div class="text-muted" style="font-size:12px;margin:8px 0 16px">
