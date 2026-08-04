@@ -18,6 +18,7 @@ from .llm_client import (
     get_llm_client_for_version,
     generate_with_limits,
     rate_limiter_snapshot,
+    resolve_limits_for_scope,
     RateLimitTimeout,
 )
 
@@ -321,13 +322,18 @@ def _evaluate_single(
 
 def evaluate_run(
     run_id: int, version_id: int, settings: dict[str, str],
-    progress_callback=None, stop_event=None,
+    progress_callback=None, stop_event=None, result_ids: list[int] | None = None,
 ) -> dict:
     """
     Evaluate all un-evaluated successful results for a run, within a single
     evaluation_versions (Fase 3, §7.2: una run può avere N valutazioni
     indipendenti — questa funzione ne popola esattamente una).
     Inserts rows into `evaluations` table.
+
+    result_ids: se dato, restringe il substrato a QUESTI item invece che a
+    "tutti i selezionati" (services/judge_campaign.py: la campagna congela
+    l'insieme degli item all'avvio, così il reticolo giudice × generatore
+    resta bilanciato anche se in seguito qualcuno deseleziona una riga).
 
     stop_event: threading.Event — when set, the current LLM call is abandoned
     as soon as possible (within poll_interval, default 0.5s).
@@ -337,13 +343,27 @@ def evaluate_run(
         if version_row is None:
             raise ValueError(f"evaluation_versions {version_id} not found")
 
-        pending = conn.execute(
-            """SELECT rr.* FROM run_results rr
-               LEFT JOIN evaluations e
-                 ON e.result_id = rr.id AND e.evaluation_version_id = ?
-               WHERE rr.run_id = ? AND rr.is_selected = 1 AND rr.status = 'success' AND e.id IS NULL""",
-            (version_id, run_id),
-        ).fetchall()
+        if result_ids is not None:
+            if not result_ids:
+                pending = []
+            else:
+                placeholders = ",".join("?" for _ in result_ids)
+                pending = conn.execute(
+                    f"""SELECT rr.* FROM run_results rr
+                       LEFT JOIN evaluations e
+                         ON e.result_id = rr.id AND e.evaluation_version_id = ?
+                       WHERE rr.run_id = ? AND rr.status = 'success' AND e.id IS NULL
+                         AND rr.id IN ({placeholders})""",
+                    (version_id, run_id, *result_ids),
+                ).fetchall()
+        else:
+            pending = conn.execute(
+                """SELECT rr.* FROM run_results rr
+                   LEFT JOIN evaluations e
+                     ON e.result_id = rr.id AND e.evaluation_version_id = ?
+                   WHERE rr.run_id = ? AND rr.is_selected = 1 AND rr.status = 'success' AND e.id IS NULL""",
+                (version_id, run_id),
+            ).fetchall()
 
         # Client e temperatura si leggono dalla RIGA della versione, non dalle
         # impostazioni globali: ogni versione è un giudice indipendente, che
@@ -372,11 +392,14 @@ def evaluate_run(
         run_id, version_id, len(pending), provider, evaluator_model,
     )
     # Stato del budget in apertura: se il job poi si ferma, il terminale mostra
-    # subito quanto margine c'era invece di lasciare l'utente al buio.
+    # subito quanto margine c'era invece di lasciare l'utente al buio. Risolto
+    # per lo SCOPE di questo giudice (Impostazioni → Rate Limits), non più dal
+    # vecchio budget globale — ogni giudice ha i suoi limiti indipendenti.
+    rate_scope = getattr(client, "rate_scope", None)
+    tpm_limit, rpm_limit, rpd_limit = resolve_limits_for_scope(rate_scope)
     logger.info(
-        "Rate limiter: %s | limiti tpm=%s rpm=%s rpd=%s",
-        rate_limiter_snapshot(),
-        settings.get("llm_tpm", "0"), settings.get("llm_rpm", "0"), settings.get("llm_rpd", "0"),
+        "Rate limiter (scope '%s'): %s | limiti tpm=%s rpm=%s rpd=%s",
+        rate_scope, rate_limiter_snapshot(rate_scope), tpm_limit, rpm_limit, rpd_limit,
     )
 
     total = len(pending)

@@ -1,0 +1,877 @@
+"""
+Orchestrazione della campagna di meta-valutazione (Cap. 4 Parte II della
+tesi): un reticolo completo giudice x generatore sulle risposte già
+archiviate. Il substrato viene CONGELATO all'avvio (judge_campaign_items),
+così il bilanciamento — tutti i giudici sugli stessi identici item — è
+garantito per costruzione e non da disciplina manuale: una deselezione fatta
+a campagna avviata non lo altera più.
+
+Ogni cella (giudice x run x ripetizione) riusa evaluate_run() esistente
+senza toccarne il prompt/gli invarianti — l'unica differenza è restringere
+il substrato agli item congelati (parametro result_ids).
+"""
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+
+from ..database import get_db
+from .evaluations import create_version, get_version, update_version_stats
+from .evaluator import evaluate_run, _PROMPT_HASH as _EVAL_PROMPT_HASH
+from .llm_client import get_llm_client_for_version, RateLimitTimeout
+from .job_manager import (
+    create_job_if_none_active, update_job_progress,
+    set_job_done, set_job_error, set_job_cancelled,
+)
+from . import model_identity
+
+logger = logging.getLogger(__name__)
+
+
+# Mirror di routes/runs.py::_version_status_from_stats — duplicata qui (poche
+# righe) per non introdurre una dipendenza incrociata fra routes/ e services/
+# solo per una funzione pura.
+def _version_status_from_stats(stats: dict | None, cancelled: bool) -> str:
+    if cancelled:
+        return "cancelled"
+    stats = stats or {}
+    if stats.get("evaluated", 0) == 0 and stats.get("skipped", 0) > 0:
+        return "error"
+    return "done"
+
+
+def _version_counts(conn: sqlite3.Connection, version_id: int) -> dict:
+    """
+    Conteggio VERO dalla tabella `evaluations`, non il delta restituito
+    dall'ultima chiamata a evaluate_run(): una cella ripresa più volte (dopo
+    un cancel, un errore, una pausa per rate limit) processa a ogni chiamata
+    SOLO gli item ancora privi di valutazione, quindi fidarsi del solo
+    `cell_stats` di quella chiamata sottostima il totale — è il bug per cui
+    una cella arrivata a 40/100 mostrava "3" dopo un'interruzione seguita da
+    ripresa: 3 era quanto aveva fatto SOLO l'ultima chiamata, non il totale.
+    """
+    row = conn.execute(
+        """SELECT COUNT(*) as n_scored,
+                  SUM(CASE WHEN answer_correctness < 0 OR context_relevance < 0
+                           OR faithfulness < 0 OR answer_relevance < 0 THEN 1 ELSE 0 END) as n_failed
+           FROM evaluations WHERE evaluation_version_id = ?""",
+        (version_id,),
+    ).fetchone()
+    return {"n_scored": row["n_scored"] or 0, "n_failed": row["n_failed"] or 0}
+
+
+# ── Preflight ────────────────────────────────────────────────────────────
+
+# Frammenti che identificano un errore DEFINITIVO del provider (il modello non
+# esiste, le credenziali non valgono): riprovare più tardi non cambierebbe
+# nulla, quindi vale come bloccante. Tutto il resto (timeout, connessione
+# rifiutata, 5xx) è transitorio — un modello locale grosso può semplicemente
+# metterci più del timeout del probe a caricarsi la prima volta — e diventa
+# un avviso, non un blocco.
+_FATAL_PROBE_HINTS = (
+    "404", "not found", "401", "403", "unauthorized", "permission denied",
+    "invalid api key", "api key not valid", "unexpected model name",
+)
+
+
+def _probe_judge(conn: sqlite3.Connection, spec: dict, settings: dict[str, str]) -> tuple[bool, str, bool]:
+    """
+    Interroga DAVVERO il giudice con una generate() minima, esattamente come
+    farebbe una cella: è l'unico modo di sapere che quel (provider, modello)
+    risponde. Ritorna (ok, errore, fatale).
+
+    Esiste perché un nome di modello sbagliato non si vedeva prima di aver
+    avviato la campagna: ogni cella di quel giudice bruciava 3 tentativi per
+    item e finiva in 'error', una per una, mentre tutti gli altri giudici
+    andavano a buon fine (caso reale: 'ollama/<modello>' invece di '<modello>').
+    """
+    version_row = {
+        "judge_model": spec.get("judge_model", ""),
+        "provider_kind": spec.get("provider_kind"),
+        "provider_id": spec.get("provider_id"),
+    }
+    try:
+        client = get_llm_client_for_version(conn, version_row, settings)
+    except Exception as exc:
+        # Configurazione inutilizzabile (modello vuoto/malformato, provider
+        # openai_compatible cancellato...): fatale per definizione.
+        return False, str(exc), True
+    try:
+        client.generate("ping", temperature=0.0, timeout=_PROBE_TIMEOUT_SEC)
+        return True, "", False
+    except Exception as exc:
+        msg = str(exc)
+        fatal = any(hint in msg.lower() for hint in _FATAL_PROBE_HINTS)
+        return False, msg, fatal
+
+
+_PROBE_TIMEOUT_SEC = 60
+
+
+def preflight(
+    conn: sqlite3.Connection, project_id: int, run_ids: list[int], judge_specs: list[dict],
+    settings: dict[str, str] | None = None, probe: bool = True,
+) -> dict:
+    """
+    Non modifica nulla: calcola cosa la campagna FAREBBE, con bloccanti (che
+    impediscono l'avvio) e avvisi (che non lo impediscono). Include la
+    matrice delle affinità derivate — è il punto in cui correggere
+    un'euristica sbagliata con un override PRIMA che conti per davvero.
+
+    Con `probe=True` ogni giudice viene anche interrogato per davvero (vedi
+    _probe_judge): costa qualche secondo a giudice, ma è l'unica verifica che
+    intercetta un (provider, modello) non funzionante PRIMA che la campagna
+    parta, invece di scoprirlo cella per cella a valutazione avviata.
+    """
+    blockers: list[str] = []
+    warnings: list[str] = []
+    runs: list[dict] = []
+
+    for run_id in run_ids:
+        row = conn.execute(
+            "SELECT id, name, rag_model, project_id FROM runs WHERE id = ?", (run_id,)
+        ).fetchone()
+        if row is None or row["project_id"] != project_id:
+            blockers.append(f"Run {run_id} non trovata in questo progetto")
+            continue
+        n_eligible = conn.execute(
+            "SELECT COUNT(*) FROM run_results WHERE run_id = ? AND is_selected = 1 AND status = 'success'",
+            (run_id,),
+        ).fetchone()[0]
+        if n_eligible == 0:
+            blockers.append(f"Run '{row['name']}' non ha item selezionati e riusciti")
+        runs.append({"run_id": run_id, "name": row["name"], "rag_model": row["rag_model"], "n_eligible": n_eligible})
+
+        baseline = conn.execute(
+            "SELECT id FROM evaluation_versions WHERE run_id = ? AND is_baseline = 1", (run_id,)
+        ).fetchone()
+        if baseline:
+            n_sentinel = conn.execute(
+                """SELECT COUNT(*) FROM evaluations
+                   WHERE evaluation_version_id = ?
+                     AND (answer_correctness < 0 OR context_relevance < 0
+                          OR faithfulness < 0 OR answer_relevance < 0)""",
+                (baseline["id"],),
+            ).fetchone()[0]
+            if n_sentinel:
+                warnings.append(f"Run '{row['name']}': {n_sentinel} valutazioni con sentinella -1 nella baseline (escluse a coppie)")
+
+    if not judge_specs:
+        blockers.append("Nessun giudice specificato")
+
+    if probe and settings is None:
+        settings = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings").fetchall()}
+
+    seen = set()
+    judge_probes: list[dict] = []
+    for spec in judge_specs:
+        if not (spec.get("judge_model") or "").strip():
+            blockers.append("Un giudice non ha un modello specificato")
+            continue
+        key = (spec.get("provider_kind"), spec.get("judge_model"))
+        if key in seen:
+            blockers.append(f"Giudice duplicato: {spec.get('judge_model')}")
+        seen.add(key)
+
+        if not probe:
+            continue
+        ok, error, fatal = _probe_judge(conn, spec, settings or {})
+        judge_probes.append({
+            "judge_model": spec["judge_model"], "provider_kind": spec.get("provider_kind"),
+            "provider_id": spec.get("provider_id"), "ok": ok, "error": error, "fatal": fatal,
+        })
+        if ok:
+            continue
+        label = f"Giudice '{spec['judge_model']}' ({spec.get('provider_kind')})"
+        if fatal:
+            blockers.append(f"{label} non risponde: {error}")
+        else:
+            warnings.append(
+                f"{label}: nessuna risposta entro {_PROBE_TIMEOUT_SEC}s ({error}). "
+                "Può essere solo un caricamento lento del modello — se invece è irraggiungibile, "
+                "tutte le sue celle finiranno in errore."
+            )
+
+    aliases = model_identity._load_aliases(conn)
+    rag_models = sorted({r["rag_model"] for r in runs if r["rag_model"]})
+    affinity_matrix = []
+    for spec in judge_specs:
+        judge_model = spec.get("judge_model", "")
+        cells = [
+            {"rag_model": rag_model, "affinity": model_identity.affinity(judge_model, rag_model, conn, aliases)}
+            for rag_model in rag_models
+        ]
+        affinity_matrix.append({"judge_model": judge_model, "cells": cells})
+
+    n_self = sum(1 for r in affinity_matrix for c in r["cells"] if c["affinity"] == "self")
+    n_family = sum(1 for r in affinity_matrix for c in r["cells"] if c["affinity"] == "family")
+    # L'assenza di 'self' è normale in un preflight parziale (es. un pilota con
+    # un solo giudice esterno, deliberatamente diverso da ogni generatore):
+    # non ha senso avvisare se NESSUNA coppia è nemmeno 'family', perché lì
+    # l'eterogeneità è voluta e attesa, non un sintomo di euristica sbagliata.
+    # Il segnale sospetto è la combinazione opposta: l'euristica DIMOSTRA di
+    # saper riconoscere parentele (n_family>0) eppure non trova mai lo stesso
+    # modello — è lì che vale la pena controllare i nomi o un override.
+    if n_self == 0 and n_family > 0:
+        warnings.append(
+            "Nessuna cella 'self' rilevata, pur essendoci coppie 'family': se un giudice doveva "
+            "coincidere con un generatore, verifica i nomi dei modelli o aggiungi un override "
+            "in Impostazioni → Identità modelli."
+        )
+
+    return {
+        "blockers": blockers,
+        "warnings": warnings,
+        "runs": runs,
+        "rag_models": rag_models,
+        "affinity_matrix": affinity_matrix,
+        "judge_probes": judge_probes,
+        "n_cells_first_repetition": len(judge_specs) * len(runs),
+        "can_start": not blockers,
+    }
+
+
+# ── Creazione campagna (congelamento del substrato) ────────────────────────
+
+def create_campaign(
+    conn: sqlite3.Connection, project_id: int, name: str,
+    run_ids: list[int], judge_specs: list[dict], repetitions: int = 1,
+) -> int:
+    """
+    Congela il substrato e genera le celle giudice x run x ripetizione con
+    l'affinità già calcolata e persistita: da qui in poi run_campaign()
+    valuta SEMPRE questi identici item, qualunque cosa accada dopo alla
+    selezione delle righe.
+    """
+    params = {"run_ids": run_ids, "judge_specs": judge_specs, "repetitions": repetitions}
+    cur = conn.execute(
+        """INSERT INTO judge_campaigns (project_id, name, status, params, frozen_at)
+           VALUES (?, ?, 'draft', ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))""",
+        (project_id, name, json.dumps(params, ensure_ascii=False)),
+    )
+    campaign_id = cur.lastrowid
+
+    rag_model_by_run: dict[int, str] = {}
+    for run_id in run_ids:
+        row = conn.execute("SELECT rag_model FROM runs WHERE id = ?", (run_id,)).fetchone()
+        rag_model_by_run[run_id] = row["rag_model"] if row else ""
+
+        item_rows = conn.execute(
+            "SELECT id FROM run_results WHERE run_id = ? AND is_selected = 1 AND status = 'success'",
+            (run_id,),
+        ).fetchall()
+        conn.executemany(
+            "INSERT OR IGNORE INTO judge_campaign_items (campaign_id, run_id, result_id) VALUES (?, ?, ?)",
+            [(campaign_id, run_id, r["id"]) for r in item_rows],
+        )
+
+    aliases = model_identity._load_aliases(conn)
+    for run_id in run_ids:
+        rag_model = rag_model_by_run[run_id]
+        for spec in judge_specs:
+            aff = model_identity.affinity(spec["judge_model"], rag_model, conn, aliases)
+            for rep in range(1, max(1, repetitions) + 1):
+                conn.execute(
+                    """INSERT OR IGNORE INTO judge_campaign_cells
+                       (campaign_id, run_id, judge_model, provider_kind, provider_id, repetition, affinity, status)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')""",
+                    (campaign_id, run_id, spec["judge_model"], spec["provider_kind"],
+                     spec.get("provider_id"), rep, aff),
+                )
+
+    return campaign_id
+
+
+# ── Esecuzione ───────────────────────────────────────────────────────────
+
+def run_campaign(campaign_id: int, settings: dict[str, str], stop_event=None) -> dict:
+    """
+    Processa le celle 'pending' in ordine, UNA ALLA VOLTA — mai in parallelo:
+    con giudici locali via Ollama la concorrenza non farebbe che accodarsi
+    comunque sullo stesso motore di inferenza, e per i giudici cloud
+    eviterebbe di saturare due volte più in fretta lo stesso rate limit.
+    L'ordine è quello di creazione delle celle (services/judge_campaign.py
+    ::create_campaign: per ogni run, tutti i suoi giudici) — quindi la
+    campagna esaurisce una run su tutti i giudici prima di passare alla
+    successiva, non un giudice su tutte le run.
+
+    Riprendibile per costruzione: una cella che si ferma a metà (cancel,
+    errore, rate limit) mantiene il suo evaluation_version_id, e riprenderla
+    riusa la STESSA versione — evaluate_run salta gli item già valutati sotto
+    quella versione, quindi nessun lavoro già fatto va perso o duplicato.
+    """
+    with get_db() as conn:
+        campaign = conn.execute("SELECT * FROM judge_campaigns WHERE id = ?", (campaign_id,)).fetchone()
+        if campaign is None:
+            raise ValueError(f"judge_campaign {campaign_id} not found")
+        project_id = campaign["project_id"]
+        conn.execute(
+            "UPDATE judge_campaigns SET status = 'running', pause_reason = NULL WHERE id = ?",
+            (campaign_id,),
+        )
+
+    stats = {"cells_done": 0, "cells_error": 0, "cancelled": False, "rate_limited": False}
+
+    while True:
+        if stop_event and stop_event.is_set():
+            stats["cancelled"] = True
+            break
+
+        with get_db() as conn:
+            cell = conn.execute(
+                """SELECT * FROM judge_campaign_cells
+                   WHERE campaign_id = ? AND status = 'pending' ORDER BY id LIMIT 1""",
+                (campaign_id,),
+            ).fetchone()
+        if cell is None:
+            break
+        cell = dict(cell)
+
+        with get_db() as conn:
+            item_rows = conn.execute(
+                "SELECT result_id FROM judge_campaign_items WHERE campaign_id = ? AND run_id = ?",
+                (campaign_id, cell["run_id"]),
+            ).fetchall()
+            result_ids = [r["result_id"] for r in item_rows]
+
+            # Riprendere una cella già iniziata riusa la SUA evaluation_version:
+            # è quello che rende reale la ripresa (§ docstring sopra). Solo una
+            # cella mai toccata prima ne crea una nuova.
+            existing_version_id = cell.get("evaluation_version_id")
+            if existing_version_id is not None:
+                version_id = existing_version_id
+            else:
+                label = f"Campagna #{campaign_id} — {cell['judge_model']}"
+                if cell["repetition"] > 1:
+                    label += f" (rip. {cell['repetition']})"
+                version_id = create_version(
+                    conn, cell["run_id"], label=label, judge_model=cell["judge_model"],
+                    provider_kind=cell["provider_kind"], provider_id=cell["provider_id"],
+                    judge_temperature=float(settings.get("eval_temperature", "0.2")),
+                    prompt_hash=_EVAL_PROMPT_HASH,
+                )
+            conn.execute(
+                "UPDATE judge_campaign_cells SET status = 'running', evaluation_version_id = ?, error = NULL WHERE id = ?",
+                (version_id, cell["id"]),
+            )
+            version_row = get_version(conn, version_id)
+            client_error = None
+            try:
+                get_llm_client_for_version(conn, version_row, settings)
+            except Exception as exc:
+                client_error = str(exc)
+
+        if client_error is not None:
+            # Config del giudice inutilizzabile (provider cancellato, modello
+            # non valido...): non transitorio, non ha senso ripartire da solo
+            # — resta 'error' finché l'utente non corregge la configurazione
+            # e non lo riaccoda esplicitamente (pulsante «Riprova» in UI).
+            with get_db() as conn:
+                # Conteggio vero: se questa cella aveva già item valutati da
+                # una passata precedente (config del provider rotta DOPO un
+                # parziale successo), non vanno persi dal riepilogo.
+                counts = _version_counts(conn, version_id)
+                conn.execute(
+                    "UPDATE judge_campaign_cells SET status = 'error', error = ?, n_done = ?, n_failed = ? WHERE id = ?",
+                    (client_error, counts["n_scored"], counts["n_failed"], cell["id"]),
+                )
+                update_version_stats(conn, version_id, status="error", n_evaluated=counts["n_scored"], n_failed_judgements=counts["n_failed"])
+            stats["cells_error"] += 1
+            logger.error("Cella campagna %d/run %d giudice %s: %s", campaign_id, cell["run_id"], cell["judge_model"], client_error)
+            continue
+
+        # Job "cosmetico" a livello di run: registrarlo in async_jobs fa
+        # comparire l'animazione di elaborazione nella vista Run — stesso
+        # meccanismo di un Evaluate manuale, riusato invece di duplicato.
+        # È solo best-effort: se una valutazione manuale sta già girando su
+        # questa run (job_key=None), la cella procede comunque — la
+        # correttezza della campagna non dipende da questa riga, solo il
+        # feedback visivo nella vista Run.
+        job_key = create_job_if_none_active(
+            "evaluation", project_id, cell["run_id"], total=len(result_ids),
+            params={
+                "source": "judge_campaign", "campaign_id": campaign_id,
+                "cell_id": cell["id"], "evaluator_model": cell["judge_model"],
+            },
+        )
+
+        def _progress(done, total, query):
+            if job_key:
+                update_job_progress(job_key, done, total, query[:100] if query else "")
+            return not (stop_event and stop_event.is_set())
+
+        try:
+            cell_stats = evaluate_run(
+                cell["run_id"], version_id, settings,
+                progress_callback=_progress, stop_event=stop_event, result_ids=result_ids,
+            )
+        except RateLimitTimeout as exc:
+            # Budget saturo per QUESTO giudice: non è un errore della cella, è
+            # un limite di velocità che si scioglie da solo (al reset RPD/RPM)
+            # o alzando il limite in Impostazioni. Ritentare subito sbatterebbe
+            # di nuovo contro lo stesso muro, quindi la cella resta 'pending'
+            # (riprenderà dallo stesso punto) e l'INTERA campagna va in pausa,
+            # non solo questa cella — altre celle dello stesso giudice
+            # incontrerebbero verosimilmente lo stesso limite.
+            with get_db() as conn:
+                conn.execute("UPDATE judge_campaign_cells SET status = 'pending' WHERE id = ?", (cell["id"],))
+                conn.execute(
+                    "UPDATE judge_campaigns SET pause_reason = ? WHERE id = ?",
+                    (str(exc), campaign_id),
+                )
+            if job_key:
+                set_job_error(job_key, str(exc))
+            stats["rate_limited"] = True
+            logger.warning("Campagna %d in pausa per rate limit (giudice %s): %s", campaign_id, cell["judge_model"], exc)
+            break
+        except Exception as exc:
+            # Errore genuino e persistente su questa cella (dopo i tentativi
+            # già previsti da evaluate_run/_evaluate_single): isolato alla
+            # cella, le altre proseguono. Gli item eventualmente già valutati
+            # PRIMA del fallimento restano acquisiti sotto la stessa versione,
+            # quindi un «Riprova» riparte da lì, non da zero.
+            with get_db() as conn:
+                counts = _version_counts(conn, version_id)
+                conn.execute(
+                    "UPDATE judge_campaign_cells SET status = 'error', error = ?, n_done = ?, n_failed = ? WHERE id = ?",
+                    (str(exc), counts["n_scored"], counts["n_failed"], cell["id"]),
+                )
+                update_version_stats(conn, version_id, status="error", n_evaluated=counts["n_scored"], n_failed_judgements=counts["n_failed"])
+            if job_key:
+                set_job_error(job_key, str(exc))
+            stats["cells_error"] += 1
+            logger.error("Cella campagna %d/run %d giudice %s fallita: %s", campaign_id, cell["run_id"], cell["judge_model"], exc)
+            continue
+
+        cancelled = cell_stats.get("cancelled", False)
+        cell_status = "pending" if cancelled else "done"  # cella interrotta: resta pending, riprenderà dalla stessa versione
+        with get_db() as conn:
+            # Conteggio vero (vedi _version_counts): cell_stats riflette solo
+            # quanto ha fatto QUESTA chiamata a evaluate_run, non il totale
+            # cumulato della cella attraverso eventuali riprese precedenti.
+            counts = _version_counts(conn, version_id)
+            update_version_stats(
+                conn, version_id,
+                status=_version_status_from_stats(cell_stats, cancelled),
+                n_evaluated=counts["n_scored"],
+                n_skipped=cell_stats.get("skipped", 0),
+                n_failed_judgements=counts["n_failed"],
+                n_second_opinions=cell_stats.get("second_opinions", 0),
+            )
+            conn.execute(
+                """UPDATE judge_campaign_cells SET status = ?, n_done = ?, n_failed = ?,
+                   completed_at = CASE WHEN ? = 'done' THEN strftime('%Y-%m-%dT%H:%M:%SZ','now') ELSE completed_at END
+                   WHERE id = ?""",
+                (cell_status, counts["n_scored"], counts["n_failed"], cell_status, cell["id"]),
+            )
+        if job_key:
+            if cancelled:
+                set_job_cancelled(job_key)
+            else:
+                set_job_done(job_key, {"run_id": cell["run_id"], "evaluation_version_id": version_id, **cell_stats})
+        if cell_status == "done":
+            stats["cells_done"] += 1
+        if cancelled:
+            stats["cancelled"] = True
+            break
+
+    with get_db() as conn:
+        remaining = conn.execute(
+            "SELECT COUNT(*) FROM judge_campaign_cells WHERE campaign_id = ? AND status IN ('pending', 'running')",
+            (campaign_id,),
+        ).fetchone()[0]
+        fully_done = not stats["cancelled"] and not stats["rate_limited"] and remaining == 0
+        final_status = "done" if fully_done else "paused"
+        if fully_done:
+            conn.execute(
+                "UPDATE judge_campaigns SET status = 'done', completed_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
+                (campaign_id,),
+            )
+        else:
+            # pause_reason resta quello scritto sopra (rate limit) se è quello
+            # il motivo; altrimenti (cancel manuale) non va sovrascritto con
+            # NULL qui: lo start successivo lo azzera comunque in apertura.
+            conn.execute("UPDATE judge_campaigns SET status = 'paused' WHERE id = ?", (campaign_id,))
+    return stats
+
+
+# ── Lettura ─────────────────────────────────────────────────────────────
+
+def list_campaigns(conn: sqlite3.Connection, project_id: int) -> list[dict]:
+    rows = conn.execute(
+        """SELECT id, name, status, created_at, completed_at FROM judge_campaigns
+           WHERE project_id = ? ORDER BY created_at DESC""",
+        (project_id,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_campaign(conn: sqlite3.Connection, campaign_id: int) -> dict | None:
+    row = conn.execute("SELECT * FROM judge_campaigns WHERE id = ?", (campaign_id,)).fetchone()
+    if row is None:
+        return None
+    campaign = dict(row)
+    campaign["params"] = json.loads(campaign["params"]) if campaign["params"] else {}
+
+    cells = conn.execute(
+        """SELECT c.*, r.name AS run_name, r.rag_model
+           FROM judge_campaign_cells c JOIN runs r ON r.id = c.run_id
+           WHERE c.campaign_id = ? ORDER BY c.id""",
+        (campaign_id,),
+    ).fetchall()
+    cells = [dict(c) for c in cells]
+
+    running = next((c for c in cells if c["status"] == "running"), None)
+    if running and running.get("evaluation_version_id"):
+        n_items = conn.execute(
+            "SELECT COUNT(*) FROM judge_campaign_items WHERE campaign_id = ? AND run_id = ?",
+            (campaign_id, running["run_id"]),
+        ).fetchone()[0]
+        n_scored = conn.execute(
+            "SELECT COUNT(*) FROM evaluations WHERE evaluation_version_id = ?",
+            (running["evaluation_version_id"],),
+        ).fetchone()[0]
+        running["n_items"] = n_items
+        running["n_scored_live"] = n_scored
+
+    campaign["cells"] = cells
+    campaign["progress"] = {
+        "n_cells_total": len(cells),
+        "n_cells_done": sum(1 for c in cells if c["status"] == "done"),
+        "n_cells_error": sum(1 for c in cells if c["status"] == "error"),
+        "n_cells_pending": sum(1 for c in cells if c["status"] in ("pending", "running")),
+        "running_cell_id": running["id"] if running else None,
+    }
+    return campaign
+
+
+# ── Diagnostica ripetizioni (L2) ────────────────────────────────────────────
+
+def repetition_diagnostics(conn: sqlite3.Connection, campaign_id: int) -> list[dict]:
+    """
+    Per ogni (giudice, run) della campagna: quante ripetizioni 'done'
+    esistono. Con meno di 2, la stabilità test-retest (L2) non è stimabile
+    (§4.9.2) — segnalato, non colmato in automatico: l'utente decide se e
+    quando avviare la ripetizione mancante con queue_repetitions().
+    """
+    rows = conn.execute(
+        """SELECT c.judge_model, c.provider_kind, c.provider_id, c.run_id, r.name AS run_name,
+                  r.rag_model, COUNT(*) AS n_done_repetitions
+           FROM judge_campaign_cells c JOIN runs r ON r.id = c.run_id
+           WHERE c.campaign_id = ? AND c.status = 'done'
+           GROUP BY c.judge_model, c.provider_kind, c.run_id
+           ORDER BY c.judge_model, r.name""",
+        (campaign_id,),
+    ).fetchall()
+    out = []
+    for row in rows:
+        d = dict(row)
+        d["l2_estimable"] = d["n_done_repetitions"] >= 2
+        out.append(d)
+    return out
+
+
+def queue_repetitions(
+    conn: sqlite3.Connection, campaign_id: int, judge_model: str, provider_kind: str,
+    provider_id: int | None = None, run_ids: list[int] | None = None,
+) -> int:
+    """Accoda una ripetizione aggiuntiva per (giudice, run) sullo STESSO substrato congelato. Ritorna quante celle sono state create."""
+    existing_runs = conn.execute(
+        """SELECT DISTINCT run_id FROM judge_campaign_cells
+           WHERE campaign_id = ? AND judge_model = ? AND provider_kind = ?""",
+        (campaign_id, judge_model, provider_kind),
+    ).fetchall()
+    target_runs = [r["run_id"] for r in existing_runs if run_ids is None or r["run_id"] in run_ids]
+
+    created = 0
+    for run_id in target_runs:
+        max_rep = conn.execute(
+            """SELECT MAX(repetition) AS m FROM judge_campaign_cells
+               WHERE campaign_id = ? AND run_id = ? AND judge_model = ? AND provider_kind = ?""",
+            (campaign_id, run_id, judge_model, provider_kind),
+        ).fetchone()["m"] or 0
+        aff_row = conn.execute(
+            """SELECT affinity FROM judge_campaign_cells
+               WHERE campaign_id = ? AND run_id = ? AND judge_model = ? AND provider_kind = ? LIMIT 1""",
+            (campaign_id, run_id, judge_model, provider_kind),
+        ).fetchone()
+        conn.execute(
+            """INSERT INTO judge_campaign_cells
+               (campaign_id, run_id, judge_model, provider_kind, provider_id, repetition, affinity, status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')""",
+            (campaign_id, run_id, judge_model, provider_kind, provider_id, max_rep + 1,
+             aff_row["affinity"] if aff_row else "hetero"),
+        )
+        created += 1
+    if created:
+        conn.execute("UPDATE judge_campaigns SET status = 'draft' WHERE id = ? AND status = 'done'", (campaign_id,))
+    return created
+
+
+# ── Estensione del substrato congelato ──────────────────────────────────────
+
+def _substrate_rows(conn: sqlite3.Connection, campaign_id: int, run_id: int) -> dict:
+    """
+    Confronto fra la fotografia congelata di una run e ciò che oggi sarebbe
+    eleggibile. Solo lettura: `to_add` sono gli item eleggibili ORA e non
+    ancora congelati, `stale` quelli congelati che oggi non lo sarebbero più
+    (deselezionati, o non più 'success').
+
+    `stale` esiste per essere RIPORTATO, mai rimosso: toglierli restringerebbe
+    a posteriori un substrato su cui esistono già valutazioni, cioè
+    esattamente ciò che il congelamento serve a impedire.
+    """
+    frozen = {
+        r["result_id"] for r in conn.execute(
+            "SELECT result_id FROM judge_campaign_items WHERE campaign_id = ? AND run_id = ?",
+            (campaign_id, run_id),
+        )
+    }
+    eligible = {
+        r["id"] for r in conn.execute(
+            "SELECT id FROM run_results WHERE run_id = ? AND is_selected = 1 AND status = 'success'",
+            (run_id,),
+        )
+    }
+    return {"frozen": frozen, "eligible": eligible,
+            "to_add": sorted(eligible - frozen), "stale": sorted(frozen - eligible)}
+
+
+def substrate_preview(
+    conn: sqlite3.Connection, campaign_id: int, run_ids: list[int] | None = None,
+) -> dict:
+    """
+    Calcola cosa farebbe extend_substrate() senza scrivere nulla: quanti item
+    verrebbero aggiunti per run, quante celle verrebbero rimesse in coda (su
+    TUTTE le ripetizioni) e cosa lo impedisce.
+
+    Il preview e l'esecuzione condividono questa funzione, così non possono
+    divergere: extend_substrate() la richiama e si rifiuta di procedere se
+    trova bloccanti.
+    """
+    campaign = conn.execute("SELECT * FROM judge_campaigns WHERE id = ?", (campaign_id,)).fetchone()
+    if campaign is None:
+        raise ValueError(f"judge_campaign {campaign_id} not found")
+
+    campaign_runs = [
+        r["run_id"] for r in conn.execute(
+            "SELECT DISTINCT run_id FROM judge_campaign_cells WHERE campaign_id = ? ORDER BY run_id",
+            (campaign_id,),
+        )
+    ]
+    blockers: list[str] = []
+    warnings: list[str] = []
+
+    # Estendere il substrato mentre la campagna gira significherebbe cambiare
+    # l'insieme degli item sotto i piedi di una cella già in esecuzione: la
+    # cella in corso userebbe la lista vecchia, quelle successive la nuova, e
+    # il reticolo risulterebbe sbilanciato in modo non tracciabile.
+    if campaign["status"] == "running":
+        blockers.append("La campagna è in esecuzione: fermala (Interrompi) prima di estendere il substrato.")
+    n_running_cells = conn.execute(
+        "SELECT COUNT(*) FROM judge_campaign_cells WHERE campaign_id = ? AND status = 'running'",
+        (campaign_id,),
+    ).fetchone()[0]
+    if n_running_cells:
+        blockers.append(f"{n_running_cells} celle risultano ancora 'running': attendi o interrompi la campagna.")
+
+    targets = campaign_runs if run_ids is None else list(dict.fromkeys(run_ids))
+    for run_id in targets:
+        if run_id not in campaign_runs:
+            blockers.append(f"La run {run_id} non fa parte di questa campagna")
+    targets = [r for r in targets if r in campaign_runs]
+
+    runs_out: list[dict] = []
+    n_add_total = 0
+    n_cells_total = 0
+    for run_id in targets:
+        row = conn.execute("SELECT name, rag_model FROM runs WHERE id = ?", (run_id,)).fetchone()
+        diff = _substrate_rows(conn, campaign_id, run_id)
+        n_to_add = len(diff["to_add"])
+
+        # Ogni ripetizione è una misura a sé e deve insistere sullo STESSO
+        # substrato: un item aggiunto va somministrato anche alle ripetizioni
+        # già concluse, altrimenti L2 confronterebbe insiemi diversi.
+        rep_rows = conn.execute(
+            """SELECT repetition, status, COUNT(*) AS n
+               FROM judge_campaign_cells WHERE campaign_id = ? AND run_id = ?
+               GROUP BY repetition, status ORDER BY repetition""",
+            (campaign_id, run_id),
+        ).fetchall()
+        repetitions: dict[int, dict] = {}
+        for rr in rep_rows:
+            slot = repetitions.setdefault(rr["repetition"], {"repetition": rr["repetition"], "n_cells": 0, "n_to_requeue": 0})
+            slot["n_cells"] += rr["n"]
+            if rr["status"] in ("done", "error"):
+                slot["n_to_requeue"] += rr["n"]
+        n_requeue = sum(s["n_to_requeue"] for s in repetitions.values()) if n_to_add else 0
+
+        if diff["stale"]:
+            warnings.append(
+                f"Run '{row['name'] if row else run_id}': {len(diff['stale'])} item congelati oggi non sarebbero "
+                "più eleggibili (deselezionati o non più 'success'). Restano nel substrato: rimuoverli "
+                "invaliderebbe le valutazioni già acquisite."
+            )
+        n_error = conn.execute(
+            "SELECT COUNT(*) FROM judge_campaign_cells WHERE campaign_id = ? AND run_id = ? AND status = 'error'",
+            (campaign_id, run_id),
+        ).fetchone()[0]
+        if n_to_add and n_error:
+            warnings.append(
+                f"Run '{row['name'] if row else run_id}': {n_error} celle in errore verranno rimesse in coda "
+                "insieme alle altre — se la causa dell'errore persiste torneranno in errore."
+            )
+
+        runs_out.append({
+            "run_id": run_id, "run_name": row["name"] if row else str(run_id),
+            "rag_model": row["rag_model"] if row else "",
+            "n_frozen": len(diff["frozen"]), "n_eligible_now": len(diff["eligible"]),
+            "n_to_add": n_to_add, "n_stale": len(diff["stale"]),
+            "n_cells_to_requeue": n_requeue,
+            "repetitions": sorted(repetitions.values(), key=lambda s: s["repetition"]),
+        })
+        n_add_total += n_to_add
+        n_cells_total += n_requeue
+
+    # Il bilanciamento è per colonna (tutti i giudici sugli stessi item di una
+    # run), quindi conteggi diversi fra run non sono un errore; ma se il motivo
+    # dell'estensione è proprio pareggiarli, vale la pena dirlo.
+    if n_add_total:
+        sizes = {}
+        for run_id in campaign_runs:
+            n_after = conn.execute(
+                "SELECT COUNT(*) FROM judge_campaign_items WHERE campaign_id = ? AND run_id = ?",
+                (campaign_id, run_id),
+            ).fetchone()[0]
+            added = next((r["n_to_add"] for r in runs_out if r["run_id"] == run_id), 0)
+            sizes[run_id] = n_after + added
+        if len(set(sizes.values())) > 1:
+            warnings.append(
+                "Dopo l'estensione le run avranno ancora numerosità diverse ("
+                + ", ".join(f"run {k}: {v}" for k, v in sizes.items())
+                + "): dichiarala accanto alle statistiche che le confrontano."
+            )
+
+    if not blockers and n_add_total == 0:
+        warnings.append("Nessun item da aggiungere: il substrato è già allineato alla selezione corrente.")
+
+    return {
+        "campaign_id": campaign_id, "campaign_status": campaign["status"],
+        "runs": runs_out, "n_to_add_total": n_add_total, "n_cells_to_requeue": n_cells_total,
+        "blockers": blockers, "warnings": warnings,
+        "can_extend": not blockers and n_add_total > 0,
+    }
+
+
+def extend_substrate(
+    conn: sqlite3.Connection, campaign_id: int, run_ids: list[int] | None = None,
+) -> dict:
+    """
+    Aggiunge al substrato congelato gli item oggi eleggibili e non ancora
+    presenti, e rimette in coda le celle interessate — su TUTTE le ripetizioni.
+
+    È additivo per costruzione: nessun item viene mai tolto e nessuna
+    valutazione già acquisita viene persa. Le celle rimesse in coda
+    mantengono la loro `evaluation_version_id`, quindi evaluate_run() elabora
+    SOLO gli item ancora privi di valutazione sotto quella versione: il costo
+    è quello dei soli item nuovi.
+
+    L'operazione viene registrata in `judge_campaigns.params` (chiave
+    `substrate_extensions`): un substrato modificato dopo l'avvio va
+    dichiarato in sede di rendicontazione, e la traccia deve stare nel dato,
+    non nella memoria di chi ha premuto il pulsante.
+    """
+    preview = substrate_preview(conn, campaign_id, run_ids)
+    if preview["blockers"]:
+        raise ValueError("; ".join(preview["blockers"]))
+    if preview["n_to_add_total"] == 0:
+        return {**preview, "applied": False, "n_added": 0, "n_cells_requeued": 0}
+
+    n_added = 0
+    n_cells_requeued = 0
+    touched: list[dict] = []
+    for run in preview["runs"]:
+        run_id = run["run_id"]
+        diff = _substrate_rows(conn, campaign_id, run_id)
+        if not diff["to_add"]:
+            continue
+        conn.executemany(
+            "INSERT OR IGNORE INTO judge_campaign_items (campaign_id, run_id, result_id) VALUES (?, ?, ?)",
+            [(campaign_id, run_id, rid) for rid in diff["to_add"]],
+        )
+        n_added += len(diff["to_add"])
+
+        # Nessun filtro sulla ripetizione: una cella conclusa di QUALSIASI
+        # ripetizione ha valutato il vecchio insieme e va riaperta sul nuovo.
+        cells = conn.execute(
+            """SELECT id, evaluation_version_id FROM judge_campaign_cells
+               WHERE campaign_id = ? AND run_id = ? AND status IN ('done', 'error')""",
+            (campaign_id, run_id),
+        ).fetchall()
+        for cell in cells:
+            conn.execute(
+                """UPDATE judge_campaign_cells
+                   SET status = 'pending', error = NULL, completed_at = NULL WHERE id = ?""",
+                (cell["id"],),
+            )
+        n_cells_requeued += len(cells)
+
+        # Ogni cella ora pendente di questa run — comprese quelle che lo erano
+        # già — deve avere una versione che si legge come pendente: una
+        # 'done'/'error'/'cancelled' su un substrato che non è più quello
+        # farebbe leggere come conclusa una misura che non lo è.
+        conn.execute(
+            """UPDATE evaluation_versions SET status = 'pending', completed_at = NULL
+               WHERE id IN (SELECT evaluation_version_id FROM judge_campaign_cells
+                            WHERE campaign_id = ? AND run_id = ? AND status = 'pending'
+                              AND evaluation_version_id IS NOT NULL)""",
+            (campaign_id, run_id),
+        )
+        touched.append({"run_id": run_id, "n_added": len(diff["to_add"]), "n_cells_requeued": len(cells)})
+
+    row = conn.execute("SELECT params, status FROM judge_campaigns WHERE id = ?", (campaign_id,)).fetchone()
+    try:
+        params = json.loads(row["params"]) if row["params"] else {}
+    except ValueError:
+        params = {}
+    if not isinstance(params, dict):
+        params = {"_legacy_params": params}
+    params.setdefault("substrate_extensions", []).append({
+        "at": conn.execute("SELECT strftime('%Y-%m-%dT%H:%M:%SZ','now')").fetchone()[0],
+        "runs": touched, "n_added": n_added, "n_cells_requeued": n_cells_requeued,
+    })
+    conn.execute(
+        "UPDATE judge_campaigns SET params = ? WHERE id = ?",
+        (json.dumps(params, ensure_ascii=False), campaign_id),
+    )
+    # Una campagna 'done' con celle di nuovo pendenti non è più conclusa:
+    # 'paused' è lo stato da cui il pulsante «Riprendi» è disponibile.
+    conn.execute(
+        """UPDATE judge_campaigns SET status = 'paused', completed_at = NULL
+           WHERE id = ? AND status IN ('done', 'error')""",
+        (campaign_id,),
+    )
+
+    logger.info(
+        "Campagna %d: substrato esteso di %d item, %d celle rimesse in coda (%s)",
+        campaign_id, n_added, n_cells_requeued, touched,
+    )
+    return {**preview, "applied": True, "n_added": n_added,
+            "n_cells_requeued": n_cells_requeued, "touched_runs": touched}
+
+
+def requeue_cell(conn: sqlite3.Connection, campaign_id: int, cell_id: int) -> bool:
+    """
+    Rimette in 'pending' una cella 'error', per un retry esplicito
+    dall'utente (es. dopo aver corretto la configurazione del provider).
+    Non tocca evaluation_version_id: se la cella aveva già alcuni item
+    valutati prima di fallire, run_campaign() li ritrova e riparte da lì,
+    non da zero — stessa logica della ripresa dopo un'interruzione.
+    """
+    cur = conn.execute(
+        """UPDATE judge_campaign_cells SET status = 'pending', error = NULL
+           WHERE id = ? AND campaign_id = ? AND status = 'error'""",
+        (cell_id, campaign_id),
+    )
+    return cur.rowcount > 0

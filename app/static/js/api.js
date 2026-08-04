@@ -62,7 +62,14 @@ const API = {
   updateRunSelection: (pid, rid, data) => API.put(`/api/projects/${pid}/runs/${rid}/selection`, data),
   selectRunUnprocessed: (pid, rid) => API.post(`/api/projects/${pid}/runs/${rid}/selection/select-unprocessed`),
   getRunSummary: (pid, rid, evalId) => API.get(`/api/projects/${pid}/runs/${rid}/summary${evalId ? `?eval_id=${evalId}` : ""}`),
-  getRunProgress: (pid, rid, evalId) => API.get(`/api/projects/${pid}/runs/${rid}/progress${evalId ? `?eval_id=${evalId}` : ""}`),
+  getRunProgress: (pid, rid, evalId, slim) => {
+    const params = new URLSearchParams();
+    if (evalId) params.set("eval_id", evalId);
+    if (slim) params.set("slim", "1");
+    const qs = params.toString();
+    return API.get(`/api/projects/${pid}/runs/${rid}/progress${qs ? `?${qs}` : ""}`);
+  },
+  getRunResult: (pid, rid, resultId, evalId) => API.get(`/api/projects/${pid}/runs/${rid}/results/${resultId}${evalId ? `?eval_id=${evalId}` : ""}`),
   resetRunJobs: (pid, rid) => API.post(`/api/projects/${pid}/runs/${rid}/jobs/reset`),
   cancelRunJob: (pid, rid, type) => API.post(
     `/api/projects/${pid}/runs/${rid}/${type === 'run' ? 'execute' : 'evaluate'}/cancel`),
@@ -99,6 +106,12 @@ const API = {
   // Testa il modello ESATTO che verrà usato come giudice: {provider_id: int|null, model: str}
   testJudgeModel: (body) => API.post("/api/settings/providers/test-model", body),
 
+  // Rate limits per modello-giudice (Fase 3): un limite per (provider, modello),
+  // non più un unico budget globale — vedi Impostazioni → Rate Limits.
+  listRateLimits: () => API.get("/api/settings/rate-limits/"),
+  saveRateLimits: (scopeKey, data) => API.put(`/api/settings/rate-limits/${scopeKey}`, data),
+  resetRateLimitUsage: (scopeKey) => API.post(`/api/settings/rate-limits/${scopeKey}/reset-usage`),
+
   // Categories
   getCategories: () => API.get("/api/settings/categories"),
   createCategory: (data) => API.post("/api/settings/categories", data),
@@ -115,6 +128,31 @@ const API = {
   // Export multi-giudice (Fase 3, §7.5) — testuali (CSV/MD), non passano da _req
   // perché quella wrapper forza sempre res.json().
   exportRunMultiJudge: (pid, rid) => API.get(`/api/projects/${pid}/runs/${rid}/export-multi-judge`),
+
+  // Campagna di meta-valutazione (Cap. 4 Parte II della tesi): reticolo
+  // giudice × generatore su substrato congelato — services/judge_campaign.py
+  campaignPreflight: (pid, body) => API.post(`/api/projects/${pid}/judges/campaign/preflight`, body),
+  createCampaign: (pid, body) => API.post(`/api/projects/${pid}/judges/campaign`, body),
+  listJudgeCampaigns: (pid) => API.get(`/api/projects/${pid}/judges/campaign`),
+  getCampaign: (pid, cid) => API.get(`/api/projects/${pid}/judges/campaign/${cid}`),
+  startCampaign: (pid, cid) => API.post(`/api/projects/${pid}/judges/campaign/${cid}/start`),
+  cancelCampaign: (pid, cid) => API.post(`/api/projects/${pid}/judges/campaign/${cid}/cancel`),
+  retryCampaignCell: (pid, cid, cellId) => API.post(`/api/projects/${pid}/judges/campaign/${cid}/cells/${cellId}/retry`),
+  campaignSubstratePreview: (pid, cid, body) => API.post(`/api/projects/${pid}/judges/campaign/${cid}/substrate/preview`, body || {}),
+  campaignSubstrateExtend: (pid, cid, body) => API.post(`/api/projects/${pid}/judges/campaign/${cid}/substrate/extend`, body || {}),
+  campaignRepetitionDiagnostics: (pid, cid) => API.get(`/api/projects/${pid}/judges/campaign/${cid}/repetition-diagnostics`),
+  queueCampaignRepetitions: (pid, cid, body) => API.post(`/api/projects/${pid}/judges/campaign/${cid}/repetitions`, body),
+  campaignStats: (pid, cid, metric, repetition) =>
+    API.get(`/api/projects/${pid}/judges/campaign/${cid}/stats?metric=${encodeURIComponent(metric)}&repetition=${repetition}`),
+  campaignNoiseFloor: (pid, cid, judgeModel, metric) =>
+    API.get(`/api/projects/${pid}/judges/campaign/${cid}/noise-floor?judge_model=${encodeURIComponent(judgeModel)}&metric=${encodeURIComponent(metric)}`),
+  campaignBootstrap: (pid, cid, body) => API.post(`/api/projects/${pid}/judges/campaign/${cid}/bootstrap`, body),
+
+  // Identità dei modelli (override manuale famiglia/base_id) — globale, come i provider
+  listModelAliases: () => API.get("/api/settings/model-aliases"),
+  upsertModelAlias: (rawName, body) => API.put(`/api/settings/model-aliases/${encodeURIComponent(rawName)}`, body),
+  deleteModelAlias: (rawName) => API.delete(`/api/settings/model-aliases/${encodeURIComponent(rawName)}`),
+  previewModelIdentity: (names) => API.post("/api/settings/model-aliases/preview", { names }),
 };
 
 // Download di un export testuale (CSV/MD) da una rotta POST sotto /judges/.

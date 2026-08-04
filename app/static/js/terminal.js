@@ -35,6 +35,11 @@
     let _autoScroll = true;
     let _filter = "ALL";  // ALL | INFO | WARNING | ERROR
 
+    // Contatori incrementali per _updateCount(): evitano due querySelectorAll
+    // sull'intero body ad ogni append (fino a 300 righe, ad ogni tick di poll).
+    let _totalLines = 0;
+    const _countsByLevel = { DEBUG: 0, INFO: 0, WARNING: 0, ERROR: 0, CRITICAL: 0 };
+
     // ── DOM refs (populated in _mount) ────────────────────────────────────────
     let _fab, _badge, _panel, _body, _filterBtns, _clearBtn, _closeBtn, _scrollLockBtn;
 
@@ -277,8 +282,15 @@
       }
       #rt-count { flex: 1; }
 
-      /* hide filtered lines */
-      .rt-line.rt-hidden { display: none; }
+      /* ── Filtro via CSS: una sola classe sul contenitore invece di un
+         classList.toggle per riga ad ogni append (O(1) invece di O(n),
+         importante col volume di log alto durante un Evaluate). ── */
+      #rt-body.rt-filter-info [data-level="DEBUG"] { display: none; }
+      #rt-body.rt-filter-warning [data-level="DEBUG"],
+      #rt-body.rt-filter-warning [data-level="INFO"] { display: none; }
+      #rt-body.rt-filter-error [data-level="DEBUG"],
+      #rt-body.rt-filter-error [data-level="INFO"],
+      #rt-body.rt-filter-error [data-level="WARNING"] { display: none; }
     `;
         document.head.appendChild(s);
     }
@@ -429,6 +441,8 @@
         for (const e of entries) {
             const line = _buildLine(e);
             frag.appendChild(line);
+            _totalLines++;
+            _countsByLevel[e.level] = (_countsByLevel[e.level] || 0) + 1;
 
             // Badge for errors/warnings while closed
             if (!_open && BADGE_LEVELS.has(e.level)) {
@@ -440,11 +454,16 @@
 
         // Trim old lines to avoid unbounded DOM growth
         while (_body.children.length > MAX_DOM_LINES) {
-            _body.removeChild(_body.firstChild);
+            const removed = _body.firstChild;
+            const level = removed.dataset.level;
+            if (level && _countsByLevel[level] > 0) _countsByLevel[level]--;
+            _totalLines--;
+            _body.removeChild(removed);
         }
 
+        // Visibilità già gestita dal CSS via la classe rt-filter-* sul body
+        // (vedi _applyFilter): non serve toccare le righe appena aggiunte.
         _body.appendChild(frag);
-        _applyFilter();
         _updateCount();
 
         if (_open && _autoScroll) _scrollToBottom();
@@ -469,23 +488,28 @@
     }
 
     function _applyFilter() {
-        _body.querySelectorAll(".rt-line").forEach(line => {
-            const level = line.dataset.level || "INFO";
-            let visible = false;
-            if (_filter === "ALL") visible = true;
-            else if (_filter === "ERROR") visible = ["ERROR", "CRITICAL"].includes(level);
-            else if (_filter === "WARNING") visible = ["WARNING", "ERROR", "CRITICAL"].includes(level);
-            else if (_filter === "INFO") visible = ["INFO", "WARNING", "ERROR", "CRITICAL"].includes(level);
-            line.classList.toggle("rt-hidden", !visible);
-        });
+        // Una sola classe sul contenitore: la regola CSS iniettata da
+        // _injectStyles() nasconde le righe pertinenti, comprese quelle
+        // aggiunte DOPO questo cambio filtro — niente da toccare per riga.
+        _body.classList.remove("rt-filter-info", "rt-filter-warning", "rt-filter-error");
+        if (_filter === "INFO") _body.classList.add("rt-filter-info");
+        else if (_filter === "WARNING") _body.classList.add("rt-filter-warning");
+        else if (_filter === "ERROR") _body.classList.add("rt-filter-error");
         _updateCount();
+    }
+
+    function _visibleCountForFilter() {
+        if (_filter === "INFO") return _totalLines - _countsByLevel.DEBUG;
+        if (_filter === "WARNING") return _totalLines - _countsByLevel.DEBUG - _countsByLevel.INFO;
+        if (_filter === "ERROR") return _countsByLevel.ERROR + _countsByLevel.CRITICAL;
+        return _totalLines;
     }
 
     function _updateCount() {
         const el = _panel.querySelector("#rt-count");
         if (!el) return;
-        const total = _body.querySelectorAll(".rt-line").length;
-        const visible = _body.querySelectorAll(".rt-line:not(.rt-hidden)").length;
+        const total = _totalLines;
+        const visible = _visibleCountForFilter();
         el.textContent = total === visible ? `${total} righe` : `${visible}/${total} righe`;
     }
 
@@ -500,6 +524,8 @@
         Terminale pulito
       </div>
     `;
+        _totalLines = 0;
+        Object.keys(_countsByLevel).forEach(k => { _countsByLevel[k] = 0; });
         _updateCount();
     }
 

@@ -5,6 +5,7 @@ import httpx
 
 from ..database import get_db
 from ..services.llm_client import OllamaClient
+from ..services import model_identity
 
 bp = Blueprint("settings", __name__, url_prefix="/api/settings")
 
@@ -204,3 +205,47 @@ def delete_category(name: str):
 
         conn.execute("DELETE FROM question_categories WHERE name = ?", (name,))
     return jsonify({"ok": True})
+
+
+# ---------------------------------------------------------------------------
+# Identità dei modelli (services/model_identity.py) — override manuali per i
+# casi in cui l'euristica di normalizzazione sbaglia famiglia/base_id. Globale
+# come llm_providers/model_rate_limits, non per-progetto: un modello ha la
+# stessa identità ovunque compaia.
+# ---------------------------------------------------------------------------
+
+@bp.get("/model-aliases")
+def list_model_aliases():
+    with get_db() as conn:
+        rows = conn.execute("SELECT * FROM model_aliases ORDER BY raw_name").fetchall()
+    return jsonify([dict(r) for r in rows])
+
+
+@bp.put("/model-aliases/<path:raw_name>")
+def upsert_model_alias(raw_name: str):
+    data = request.json or {}
+    family = (data.get("family") or "").strip()
+    base_id = (data.get("base_id") or "").strip()
+    if not family or not base_id:
+        return jsonify({"error": "family e base_id sono obbligatori"}), 400
+    with get_db() as conn:
+        model_identity.set_alias(
+            conn, raw_name, family, base_id,
+            variant=(data.get("variant") or "").strip() or None,
+            notes=(data.get("notes") or "").strip() or None,
+        )
+    return jsonify({"ok": True})
+
+
+@bp.delete("/model-aliases/<path:raw_name>")
+def remove_model_alias(raw_name: str):
+    with get_db() as conn:
+        model_identity.delete_alias(conn, raw_name)
+    return jsonify({"ok": True})
+
+
+@bp.post("/model-aliases/preview")
+def preview_model_identity():
+    """Body: {"names": [...]}. Anteprima dell'identità derivata (senza override) — usata dal preflight della campagna per spiegare cosa l'euristica ha capito."""
+    names = (request.json or {}).get("names") or []
+    return jsonify({name: model_identity.normalize(name) for name in names})

@@ -34,6 +34,24 @@ logger = logging.getLogger(__name__)
 
 bp = Blueprint("runs", __name__, url_prefix="/api/projects/<int:project_id>/runs")
 
+
+def _parse_json_field(val):
+    if isinstance(val, str):
+        try:
+            return json.loads(val)
+        except Exception:
+            return []
+    return val or []
+
+
+def _parse_raw_response(val):
+    if isinstance(val, str):
+        try:
+            return json.loads(val)
+        except Exception:
+            return val
+    return val
+
 # Stop-event registry (register/unregister/signal) lives in job_manager.py,
 # shared with dataset.py's question-generation job — see the comment there
 # for how stop_event is threaded through runner.py / evaluator.py / llm_client.py.
@@ -611,39 +629,51 @@ def run_progress(project_id: int, run_id: int):
     # Fase 3: ?eval_id= sceglie quale evaluation_versions leggere; default
     # baseline (o la più vecchia se la run non ha baseline storica).
     requested_version_id = request.args.get("eval_id", type=int)
+    # ?slim=1: il poller di progress lo chiama ogni 1.5-1.8s — includere risposte
+    # generate/contesti recuperati per TUTTE le righe ad ogni tick è il payload
+    # dominante (e il JSON.parse lato client) durante una campagna con molti item.
+    # Il poller non ha bisogno di questi campi per aggiornare barra di progresso,
+    # stato riga e punteggi: li richiede a parte (GET /results/<id>) solo quando
+    # l'utente apre davvero il dettaglio di una riga.
+    slim = request.args.get("slim") in ("1", "true", "yes")
 
-    # Include lightweight results snapshot so the poller needs only ONE request
-    # per tick — avoids the second GET /runs/{id} that caused a race condition
-    # where openRunDetail saw status="pending" and skipped starting the poller.
     with get_db() as conn:
         version_id = resolve_version_id(conn, run_id, requested_version_id)
-        rows = conn.execute(
-            """SELECT rr.id, rr.status, rr.is_selected, rr.category, rr.query,
-                      rr.generated_answer, rr.expected_answer, rr.latency_sec,
-                      rr.retrieved_contexts, rr.retrieval_scores,
-                      e.answer_correctness, e.context_relevance,
-                      e.faithfulness, e.answer_relevance
-               FROM run_results rr
-               LEFT JOIN evaluations e
-                 ON e.result_id = rr.id AND e.evaluation_version_id = ?
-               WHERE rr.run_id = ? ORDER BY rr.id""",
-            (version_id, run_id),
-        ).fetchall()
-
-    def _parse_json_field(val):
-        if isinstance(val, str):
-            try:
-                return json.loads(val)
-            except Exception:
-                return []
-        return val or []
-
-    results = []
-    for r in rows:
-        it = dict(r)
-        it["retrieved_contexts"] = _parse_json_field(it.get("retrieved_contexts"))
-        it["retrieval_scores"] = _parse_json_field(it.get("retrieval_scores"))
-        results.append(it)
+        if slim:
+            rows = conn.execute(
+                """SELECT rr.id, rr.status, rr.is_selected, rr.category, rr.query,
+                          rr.latency_sec,
+                          e.answer_correctness, e.context_relevance,
+                          e.faithfulness, e.answer_relevance
+                   FROM run_results rr
+                   LEFT JOIN evaluations e
+                     ON e.result_id = rr.id AND e.evaluation_version_id = ?
+                   WHERE rr.run_id = ? ORDER BY rr.id""",
+                (version_id, run_id),
+            ).fetchall()
+            results = [dict(r) for r in rows]
+        else:
+            # Include lightweight results snapshot so the poller needs only ONE request
+            # per tick — avoids the second GET /runs/{id} that caused a race condition
+            # where openRunDetail saw status="pending" and skipped starting the poller.
+            rows = conn.execute(
+                """SELECT rr.id, rr.status, rr.is_selected, rr.category, rr.query,
+                          rr.generated_answer, rr.expected_answer, rr.latency_sec,
+                          rr.retrieved_contexts, rr.retrieval_scores,
+                          e.answer_correctness, e.context_relevance,
+                          e.faithfulness, e.answer_relevance
+                   FROM run_results rr
+                   LEFT JOIN evaluations e
+                     ON e.result_id = rr.id AND e.evaluation_version_id = ?
+                   WHERE rr.run_id = ? ORDER BY rr.id""",
+                (version_id, run_id),
+            ).fetchall()
+            results = []
+            for r in rows:
+                it = dict(r)
+                it["retrieved_contexts"] = _parse_json_field(it.get("retrieved_contexts"))
+                it["retrieval_scores"] = _parse_json_field(it.get("retrieval_scores"))
+                results.append(it)
 
     return jsonify({
         "run": fmt_job(run_p_raw),
@@ -677,22 +707,6 @@ def get_run(project_id: int, run_id: int):
         ).fetchall()
         eval_versions = list_versions(conn, run_id)
 
-    def _parse_json_field(val):
-        if isinstance(val, str):
-            try:
-                return json.loads(val)
-            except Exception:
-                return []
-        return val or []
-
-    def _parse_raw_response(val):
-        if isinstance(val, str):
-            try:
-                return json.loads(val)
-            except Exception:
-                return val
-        return val
-
     items = []
     for r in results:
         it = dict(r)
@@ -707,6 +721,42 @@ def get_run(project_id: int, run_id: int):
         "eval_version_id": version_id,
         "eval_versions": eval_versions,
     })
+
+
+@bp.get("/<int:run_id>/results/<int:result_id>")
+def get_run_result(project_id: int, run_id: int, result_id: int):
+    """
+    Riga completa (risposta generata, contesti recuperati, raw_response del
+    giudice...) di un singolo risultato. Il poller di /progress usa `slim=1`
+    e non porta questi campi ad ogni tick (vedi run_progress): quando l'utente
+    apre il dettaglio di una riga il cui contenuto pesante non è mai stato
+    scaricato (item completato mentre il poller era in modalità slim), il
+    frontend richiede la riga qui invece di aspettare il prossimo fetch pieno.
+    """
+    requested_version_id = request.args.get("eval_id", type=int)
+    with get_db() as conn:
+        version_id = resolve_version_id(conn, run_id, requested_version_id)
+        row = conn.execute(
+            """SELECT rr.*, e.answer_correctness, e.context_relevance,
+                      e.faithfulness, e.answer_relevance, e.evaluator_model,
+                      e.raw_response AS judge_raw_response, e.attempts AS judge_attempts,
+                      e.judge_temperature, e.prompt_hash AS judge_prompt_hash,
+                      e.evaluated_at
+               FROM run_results rr
+               LEFT JOIN evaluations e
+                 ON e.result_id = rr.id AND e.evaluation_version_id = ?
+               WHERE rr.id = ? AND rr.run_id = ?""",
+            (version_id, result_id, run_id),
+        ).fetchone()
+
+    if not row:
+        return jsonify({"error": "Not found"}), 404
+
+    it = dict(row)
+    it["retrieved_contexts"] = _parse_json_field(it.get("retrieved_contexts"))
+    it["retrieval_scores"] = _parse_json_field(it.get("retrieval_scores"))
+    it["raw_response"] = _parse_raw_response(it.get("raw_response"))
+    return jsonify(it)
 
 
 @bp.put("/<int:run_id>")

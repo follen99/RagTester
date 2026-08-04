@@ -34,6 +34,8 @@ async function renderJudgesTab(pid) {
   ).join("");
 
   view.innerHTML = `
+    <div class="card" style="margin-bottom:16px" id="jc-campaign-section"></div>
+
     <div class="card" style="margin-bottom:16px">
       <div class="panel-header">
         <span class="panel-title">Export per analisi esterna</span>
@@ -108,6 +110,7 @@ async function renderJudgesTab(pid) {
 
   await _onJudgePairChange();
   await _renderStabilitySection(pid, judges);
+  await renderCampaignSection(pid); // views/judges_campaign.js
 }
 
 function _renderJudgeReliabilityTable(judges) {

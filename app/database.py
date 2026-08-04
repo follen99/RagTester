@@ -4,6 +4,7 @@ All schema migrations live in SCHEMA_SQL at the bottom of this file.
 """
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 import sqlite3
@@ -115,6 +116,116 @@ def _run_post_init_migrations(conn: sqlite3.Connection) -> None:
     if "evaluation_version_id" in eval_cols:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_evaluations_result ON evaluations(result_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_evaluations_version ON evaluations(evaluation_version_id)")
+
+    # `pause_reason` è stato aggiunto dopo la prima versione di judge_campaigns:
+    # su un DB dove la tabella esiste già senza questa colonna (campagne create
+    # prima di questa modifica), va aggiunta qui — altrimenti ogni UPDATE che la
+    # referenzia fallirebbe con "no such column" sulle installazioni esistenti.
+    campaign_cols = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(judge_campaigns)").fetchall()
+    }
+    if "pause_reason" not in campaign_cols:
+        conn.execute("ALTER TABLE judge_campaigns ADD COLUMN pause_reason TEXT")
+
+    _migrate_global_rate_limits_to_scoped(conn)
+
+
+def _resolve_role_scope(conn: sqlite3.Connection, settings: dict[str, str], role: str) -> str | None:
+    """
+    Stessa risoluzione di `get_llm_client`/`_build_client` in llm_client.py, ma
+    duplicata qui (senza importare llm_client, per non introdurre un ciclo:
+    llm_client importerà `get_db` da questo modulo) — serve solo a calcolare lo
+    scope_key del giudice/generatore CORRENTE per la migrazione one-shot dei
+    vecchi limiti globali.
+    """
+    provider_id_raw = (settings.get(f"{role}_provider_id") or "").strip()
+    role_model = (settings.get(f"{role}_model") or "").strip()
+
+    if provider_id_raw:
+        try:
+            provider_id = int(provider_id_raw)
+        except ValueError:
+            provider_id = None
+        if provider_id:
+            row = conn.execute(
+                "SELECT models FROM llm_providers WHERE id = ?", (provider_id,)
+            ).fetchone()
+            if row is not None:
+                model = role_model
+                if not model:
+                    try:
+                        models = json.loads(row["models"]) if row["models"] else []
+                        model = models[0] if models else ""
+                    except (TypeError, ValueError, IndexError):
+                        model = ""
+                if model:
+                    return f"p{provider_id}::{model}"
+                return None
+
+    kind = settings.get("llm_provider", "ollama")
+    if kind == "google":
+        model = role_model or settings.get("google_model", "gemini-2.0-flash")
+    else:
+        kind = "ollama"
+        model = role_model or settings.get("ollama_model", "llama3.2")
+    if not model:
+        return None
+    return f"default:{kind}::{model}"
+
+
+def _migrate_global_rate_limits_to_scoped(conn: sqlite3.Connection) -> None:
+    """
+    I vecchi `llm_tpm`/`llm_rpm`/`llm_rpd` in `settings` erano un budget unico
+    condiviso da OGNI chiamata LLM — non tenevano conto del fatto che con più
+    giudici (Fase 3) provider diversi hanno quote diverse. Diventano inerti
+    (il limitatore ora legge solo `model_rate_limits`, per scope), ma un
+    utente che li aveva già configurati non deve ritrovarsi silenziosamente
+    senza alcun limite: si copiano UNA VOLA SOLA, alla prima transizione, nei
+    modelli che stavano effettivamente usando quel budget (giudice e
+    generatore di dataset correnti). Se `model_rate_limits` non è vuota questa
+    funzione è già stata eseguita (o l'utente ha già configurato scope
+    specifici) — non fare nulla, per non sovrascrivere scelte già fatte.
+    """
+    has_rows = conn.execute("SELECT 1 FROM model_rate_limits LIMIT 1").fetchone()
+    if has_rows:
+        return
+
+    settings_rows = conn.execute(
+        "SELECT key, value FROM settings WHERE key IN "
+        "('llm_tpm','llm_rpm','llm_rpd','llm_provider','ollama_model','google_model',"
+        "'evaluator_model','question_gen_model','judge_provider_id','question_gen_provider_id')"
+    ).fetchall()
+    settings = {r["key"]: r["value"] for r in settings_rows}
+
+    tpm = int(float(settings.get("llm_tpm") or 0))
+    rpm = int(float(settings.get("llm_rpm") or 0))
+    rpd = int(float(settings.get("llm_rpd") or 0))
+    if tpm <= 0 and rpm <= 0 and rpd <= 0:
+        return  # niente da migrare: i vecchi limiti erano già "nessun limite"
+
+    for role in ("evaluator", "question_gen"):
+        scope_key = _resolve_role_scope(conn, settings, role)
+        if not scope_key:
+            continue
+        prefix, model = scope_key.split("::", 1)
+        provider_id = None
+        if prefix.startswith("p"):
+            provider_id = int(prefix[1:])
+            row = conn.execute("SELECT kind FROM llm_providers WHERE id = ?", (provider_id,)).fetchone()
+            provider_kind = row["kind"] if row else "openai_compatible"
+        else:
+            provider_kind = prefix.split(":", 1)[1]  # "default:<kind>" -> "<kind>"
+        conn.execute(
+            """INSERT OR IGNORE INTO model_rate_limits
+               (scope_key, provider_id, provider_kind, model, tpm, rpm, rpd)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (scope_key, provider_id, provider_kind, model, tpm, rpm, rpd),
+        )
+    logger.info(
+        "Migrazione rate limits: budget globale (tpm=%s rpm=%s rpd=%s) copiato "
+        "sugli scope del giudice/generatore correnti.", tpm, rpm, rpd,
+    )
 
 
 def _guess_provider_kind(evaluator_model: str) -> str:
@@ -404,6 +515,36 @@ CREATE TABLE IF NOT EXISTS llm_providers (
     updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
 
+-- Rate limits per singolo modello-giudice (provider, modello), non più un
+-- unico budget globale (`llm_tpm`/`llm_rpm`/`llm_rpd` in `settings`, ora
+-- inerti — vedi migrazione one-shot in _run_post_init_migrations). Nessuna
+-- riga per uno scope = quel modello è illimitato: così un giudice appena
+-- aggiunto parte senza limiti finché l'utente non li imposta esplicitamente.
+CREATE TABLE IF NOT EXISTS model_rate_limits (
+    scope_key     TEXT PRIMARY KEY,   -- 'p3::gemma-4-31b-it' o 'default:google::gemini-2.0-flash'
+    provider_id   INTEGER REFERENCES llm_providers(id) ON DELETE CASCADE,
+    provider_kind TEXT NOT NULL,
+    model         TEXT NOT NULL,
+    tpm           INTEGER NOT NULL DEFAULT 0,
+    rpm           INTEGER NOT NULL DEFAULT 0,
+    rpd           INTEGER NOT NULL DEFAULT 0,
+    updated_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+
+-- Consumo giornaliero per scope, per giorno di calendario UTC: è questa
+-- tabella che rende i contatori RPD/TPM resistenti al riavvio dell'app (prima
+-- vivevano solo in un'istanza di processo di RateLimiter, azzerata ad ogni
+-- restart). La finestra al minuto (RPM/TPM istantanei) resta invece solo in
+-- memoria: 60s non ha senso persisterli.
+CREATE TABLE IF NOT EXISTS model_rate_usage (
+    scope_key  TEXT NOT NULL,
+    day_key    TEXT NOT NULL,          -- 'YYYY-MM-DD' UTC
+    requests   INTEGER NOT NULL DEFAULT 0,
+    tokens     INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    PRIMARY KEY (scope_key, day_key)
+);
+
 -- Una run può avere N valutazioni indipendenti e coesistenti, una per giudice
 -- (Fase 3, §7.2: la valutazione diventa entità di prima classe). I punteggi
 -- per singolo item appendono a QUESTA entità, non direttamente alla run.
@@ -460,6 +601,78 @@ CREATE TABLE IF NOT EXISTS evaluations (
 -- qui: su un DB pre-esistente lo schema vecchio non ha ancora
 -- evaluation_version_id finché la migrazione non gira, e CREATE INDEX
 -- fallirebbe con "no such column" prima ancora di arrivarci.
+
+-- Override manuale dell'identità di un modello (services/model_identity.py),
+-- per i casi in cui l'euristica di normalizzazione del nome sbaglia famiglia/
+-- base_id. Il default è sempre l'auto-derivazione: questa tabella esiste
+-- solo per le eccezioni che l'utente corregge dal preflight della campagna.
+CREATE TABLE IF NOT EXISTS model_aliases (
+    raw_name    TEXT PRIMARY KEY,   -- nome esatto così come appare in rag_model/judge_model
+    family      TEXT NOT NULL,
+    base_id     TEXT NOT NULL,      -- famiglia+taglia, es. 'llama3.2-3b' — usato per l'affinità 'self'
+    variant     TEXT,               -- es. 'uncensored', per lignaggi derivati dalla community
+    notes       TEXT,
+    updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+
+-- Campagna di meta-valutazione (Cap. 4 Parte II della tesi): un reticolo
+-- completo giudice × generatore su un substrato di risposte CONGELATO
+-- all'avvio, così il bilanciamento (tutti i giudici sugli stessi identici
+-- item) è garantito per costruzione e non da disciplina manuale — una
+-- deselezione fatta a campagna avviata non altera più nulla.
+CREATE TABLE IF NOT EXISTS judge_campaigns (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id    INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name          TEXT NOT NULL,
+    status        TEXT NOT NULL DEFAULT 'draft',  -- draft, running, paused, done, error
+    params        TEXT,             -- JSON: judge_specs, run_ids, epsilon, opzioni preflight accettate
+    frozen_at     TEXT,             -- NULL finché il substrato non è stato congelato
+    -- Perché la campagna è in pausa (es. rate limit saturo su un giudice):
+    -- NULL quando 'running'/'done'. Distinto da judge_campaign_cells.error,
+    -- che è per singola cella — questo è il motivo per cui l'INTERA campagna
+    -- si è fermata, non solo una cella.
+    pause_reason  TEXT,
+    created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    completed_at  TEXT
+);
+
+-- Il substrato congelato: esattamente i result_id ammissibili al momento del
+-- congelamento, per run coinvolta nella campagna. Ogni cella della campagna
+-- valuta solo questi item, indipendentemente da is_selected/status successivi.
+CREATE TABLE IF NOT EXISTS judge_campaign_items (
+    campaign_id  INTEGER NOT NULL REFERENCES judge_campaigns(id) ON DELETE CASCADE,
+    run_id       INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    result_id    INTEGER NOT NULL REFERENCES run_results(id) ON DELETE CASCADE,
+    PRIMARY KEY (campaign_id, result_id)
+);
+CREATE INDEX IF NOT EXISTS idx_judge_campaign_items_run
+    ON judge_campaign_items(campaign_id, run_id);
+
+-- Una cella = un giudice applicato a una run (con eventuale ripetizione),
+-- dentro una campagna. L'affinità (self/family/hetero, services/model_identity.py)
+-- è calcolata e congelata alla creazione della cella: è la base con cui il
+-- resto del sistema esclude automaticamente la diagonale dalle statistiche di
+-- accordo e dalla stima del modello additivo, senza flag manuali.
+CREATE TABLE IF NOT EXISTS judge_campaign_cells (
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id             INTEGER NOT NULL REFERENCES judge_campaigns(id) ON DELETE CASCADE,
+    run_id                  INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    judge_model             TEXT NOT NULL,
+    provider_kind           TEXT NOT NULL,
+    provider_id             INTEGER REFERENCES llm_providers(id) ON DELETE SET NULL,
+    repetition              INTEGER NOT NULL DEFAULT 1,
+    affinity                TEXT NOT NULL,  -- 'self' | 'family' | 'hetero'
+    evaluation_version_id   INTEGER REFERENCES evaluation_versions(id) ON DELETE SET NULL,
+    status                  TEXT NOT NULL DEFAULT 'pending',  -- pending, running, done, error
+    n_done                  INTEGER DEFAULT 0,
+    n_failed                INTEGER DEFAULT 0,
+    error                   TEXT,
+    created_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    completed_at            TEXT,
+    UNIQUE(campaign_id, run_id, judge_model, provider_kind, repetition)
+);
+CREATE INDEX IF NOT EXISTS idx_judge_campaign_cells_campaign
+    ON judge_campaign_cells(campaign_id, status);
 
 CREATE TABLE IF NOT EXISTS settings (
     key     TEXT PRIMARY KEY,

@@ -32,9 +32,39 @@ function _getRunViewState(rid) {
       // disponibili per il selettore giudice.
       evalVersionId: null,
       evalVersions: [],
+      // Id dei risultati con il dettaglio aperto: il dettaglio è renderizzato
+      // pigramente (solo alla prima apertura, vedi toggleResultDetail), quindi
+      // dopo un re-render della tabella va ripopolato SOLO per questi id.
+      expandedIds: new Set(),
+      // Firma dell'ultimo render della tabella risultati: evita di ricostruire
+      // l'intero innerHTML ad ogni tick del poller quando nulla di visibile è
+      // realmente cambiato (vedi _resultsSignature).
+      lastSignature: null,
     });
   }
   return _runViewState.get(rid);
+}
+
+// Stringa compatta che cattura tutto ciò che la tabella risultati mostra
+// visivamente: due render con la stessa firma produrrebbero lo stesso HTML,
+// quindi ricostruirlo è solo lavoro sprecato sul thread principale.
+function _resultsSignature(results, currentAskQuery, currentEvalQuery) {
+  const rows = results.map(r =>
+    `${r.id}|${r.status}|${r.is_selected}|${r.answer_correctness ?? ""}|${r.context_relevance ?? ""}|${r.faithfulness ?? ""}|${r.answer_relevance ?? ""}|${r.latency_sec ?? ""}`
+  ).join(";");
+  return `${rows}::${currentAskQuery || ""}::${currentEvalQuery || ""}`;
+}
+
+// Fonde righe "slim" (poller di progress, senza risposta generata/contesti)
+// dentro i risultati già in cache, preservando i campi pesanti già scaricati:
+// durante Evaluate risposte e contesti non cambiano, quindi restano quelli
+// scaricati dal fetch pieno iniziale (openRunDetail) senza bisogno di rifetch.
+function _mergeSlimResults(existing, slimRows) {
+  const byId = new Map(existing.map(r => [r.id, r]));
+  return slimRows.map(s => {
+    const prev = byId.get(s.id);
+    return prev ? { ...prev, ...s } : s;
+  });
 }
 
 // Icona animata che indica la domanda correntemente in elaborazione. Colore
@@ -777,6 +807,42 @@ function _resolveDefaultJudgeModel(settings) {
     : (settings.ollama_model || "");
 }
 
+// Data un'identità-giudice (provider_kind + judge_model) di API.listProjectJudges,
+// risale al provider REGISTRATO che la userebbe di nuovo (stesso kind, modello
+// fra quelli dichiarati) — null se nessun match, cioè era il provider builtin
+// di default (Ollama/Google) da Impostazioni.
+function _resolveProviderIdForJudge(judge) {
+  const match = _newJudgeProviders.find(
+    p => p.kind === judge.provider_kind && (p.models || []).includes(judge.judge_model)
+  );
+  return match ? match.id : null;
+}
+
+// Applica ai due select del modale un giudice già usato altrove nel progetto,
+// così valutare più run con lo STESSO giudice (per poi confrontarle nel tab
+// «Giudici») non richiede di ricordare a memoria provider+modello esatti.
+function _selectQuickJudge(providerId, model) {
+  const provSel = document.getElementById("nj-provider");
+  const modelSel = document.getElementById("nj-model");
+  if (!provSel || !modelSel) return;
+  provSel.value = providerId != null ? String(providerId) : "";
+  _onNewJudgeProviderChange();
+  // Il modello è REALMENTE già stato usato in questo progetto (non testo libero
+  // digitato a mano): se il provider nel frattempo ha cambiato il suo elenco
+  // modelli, lo si aggiunge comunque come opzione extra invece di lasciare la
+  // select bloccata su "nessun modello disponibile".
+  if (![...modelSel.options].some(o => o.value === model)) {
+    const opt = document.createElement("option");
+    opt.value = model;
+    opt.textContent = model;
+    modelSel.appendChild(opt);
+    modelSel.disabled = false;
+    const startBtn = document.getElementById("nj-start-btn");
+    if (startBtn) startBtn.disabled = false;
+  }
+  modelSel.value = model;
+}
+
 async function openNewJudgeModal(pid, rid) {
   let providers = [];
   let settings = {};
@@ -785,10 +851,35 @@ async function openNewJudgeModal(pid, rid) {
   } catch (_) { /* registro vuoto o non raggiungibile */ }
   _newJudgeProviders = providers || [];
   _newJudgeDefaultModel = _resolveDefaultJudgeModel(settings || {});
+
+  // Giudici già usati altrove nel progetto (quick-select): non essenziale al
+  // funzionamento del modale, un fallimento qui non deve bloccarlo.
+  let projectJudges = [];
+  try {
+    projectJudges = await API.listProjectJudges(pid);
+  } catch (_) { /* tab Giudici vuoto o non raggiungibile */ }
+
   const kindLabel = { openai_compatible: "OpenAI-compatible", ollama: "Ollama", google: "Google Gemini" };
   const providerOptions = providers.map(p =>
     `<option value="${p.id}">${esc(p.name)} (${esc(kindLabel[p.kind] || p.kind)})</option>`
   ).join("");
+
+  const quickJudgesHtml = projectJudges.length ? `
+    <div class="form-group">
+      <label>Giudici già usati in questo progetto</label>
+      <div class="btn-row" style="flex-wrap:wrap;gap:6px">
+        ${projectJudges.map(j => {
+    const providerId = _resolveProviderIdForJudge(j);
+    const provArg = providerId != null ? providerId : "null";
+    return `<button type="button" class="btn-secondary btn-sm" title="${esc(kindLabel[j.provider_kind] || j.provider_kind)} — usato su ${j.n_runs} run"
+              onclick="_selectQuickJudge(${provArg}, '${esc(j.judge_model)}')">${esc(j.judge_model)} <span class="text-muted">(${j.n_runs})</span></button>`;
+  }).join("")}
+      </div>
+      <div class="text-muted" style="font-size:11px;margin-top:4px">
+        Click per riusare lo stesso giudice su questa run — utile per confrontarle poi nel tab «Giudici».
+      </div>
+    </div>
+  ` : "";
 
   openModal(`
     <div class="modal-title">Valuta con un altro giudice</div>
@@ -797,6 +888,7 @@ async function openNewJudgeModal(pid, rid) {
       Riselezionando un giudice <b>già usato</b> su questa run crei una <b>ripetizione</b>,
       che serve a misurarne la stabilità (deviazione standard) nel tab «Giudici».
     </p>
+    ${quickJudgesHtml}
     <div class="form-group">
       <label>Provider</label>
       <select id="nj-provider" class="form-control" onchange="_onNewJudgeProviderChange()">
@@ -876,6 +968,21 @@ async function testNewJudgeModel() {
   }
 }
 
+// Un modello-giudice appena selezionato parte SEMPRE senza rate limits (nessuna
+// riga in model_rate_limits finché l'utente non li configura): avviso
+// best-effort, non deve bloccare né ritardare l'avvio della valutazione.
+async function _warnIfJudgeUnlimited(providerId, judgeModel) {
+  try {
+    const [settings, rows] = await Promise.all([API.getSettings(), API.listRateLimits()]);
+    const kind = settings.llm_provider === "google" ? "google" : "ollama";
+    const scopeKey = providerId ? `p${providerId}::${judgeModel}` : `default:${kind}::${judgeModel}`;
+    const row = rows.find(r => r.scope_key === scopeKey);
+    if (!row || !row.has_limits) {
+      toast(`Il giudice "${judgeModel}" non ha rate limits: puoi impostarli in Impostazioni → Rate Limits`, "info", 6000);
+    }
+  } catch (_) { /* avviso non essenziale */ }
+}
+
 async function confirmNewJudgeEvaluation(pid, rid) {
   const providerId = document.getElementById("nj-provider").value;
   const judgeModel = document.getElementById("nj-model").value.trim();
@@ -885,6 +992,7 @@ async function confirmNewJudgeEvaluation(pid, rid) {
     return;
   }
   closeModal();
+  _warnIfJudgeUnlimited(providerId ? Number(providerId) : null, judgeModel);
   const judgeOverride = { provider_id: providerId ? Number(providerId) : null, judge_model: judgeModel };
   if (label) judgeOverride.label = label;
   await startEvaluation(pid, rid, 'new', judgeOverride);
@@ -908,20 +1016,23 @@ function _startRunPolling(pid, rid) {
   if (_runPollHandle) _runPollHandle.stop();
   _runPollHandle = poll(async () => {
     try {
-      const prog = await API.getRunProgress(pid, rid, _getRunViewState(rid).evalVersionId);
+      const state = _getRunViewState(rid);
+      const prog = await API.getRunProgress(pid, rid, state.evalVersionId, true);
       const rp = prog.run || {};
-      console.log("[runPoller] tick — run.status:", rp.status, "done:", rp.done, "/", rp.total, "results:", prog.results?.length);
       _updateProgressUI(rid, rp, "run");
 
-      const state = _getRunViewState(rid);
       state.currentAskQuery = rp.status === "running" ? (rp.current_query || null) : null;
 
       if (Array.isArray(prog.results)) {
-        state.results = prog.results;
-        state.hasEvals = prog.results.some(r => r.answer_correctness != null);
-        _refreshRunListRowFromResults(rid, prog.results);
+        state.results = _mergeSlimResults(state.results, prog.results);
+        state.hasEvals = state.results.some(r => r.answer_correctness != null);
+        _refreshRunListRowFromResults(rid, state.results);
       }
-      try { _renderResultsSectionInto(pid, rid); } catch (_) { }
+      const signature = _resultsSignature(state.results, state.currentAskQuery, state.currentEvalQuery);
+      if (signature !== state.lastSignature) {
+        state.lastSignature = signature;
+        try { _renderResultsSectionInto(pid, rid); } catch (_) { }
+      }
 
       if (rp.status === "done" || rp.status === "error" || rp.status === "cancelled") {
         _runPollHandle = null;
@@ -945,20 +1056,25 @@ function _startEvalPolling(pid, rid) {
   if (_evalPollHandle) _evalPollHandle.stop();
   _evalPollHandle = poll(async () => {
     try {
-      const prog = await API.getRunProgress(pid, rid, _getRunViewState(rid).evalVersionId);
+      const state = _getRunViewState(rid);
+      const prog = await API.getRunProgress(pid, rid, state.evalVersionId, true);
       const ep = prog.eval || {};
       _updateProgressUI(rid, ep, "eval");
 
-      const state = _getRunViewState(rid);
       state.currentEvalQuery = ep.status === "running" ? (ep.current_query || null) : null;
 
       if (Array.isArray(prog.results)) {
-        state.results = prog.results;
-        state.hasEvals = prog.results.some(r => r.answer_correctness != null);
-        _refreshRunListRowFromResults(rid, prog.results);
+        state.results = _mergeSlimResults(state.results, prog.results);
+        state.hasEvals = state.results.some(r => r.answer_correctness != null);
+        _refreshRunListRowFromResults(rid, state.results);
       }
-      try { _renderResultsSectionInto(pid, rid); } catch (_) { }
-      try { _updateSummaryMetrics(rid); } catch (_) { }
+      const signature = _resultsSignature(state.results, state.currentAskQuery, state.currentEvalQuery);
+      if (signature !== state.lastSignature) {
+        state.lastSignature = signature;
+        // _renderResultsSectionInto aggiorna anche le summary metrics: niente
+        // bisogno di chiamarla separatamente qui (era una doppia innerHTML per tick).
+        try { _renderResultsSectionInto(pid, rid); } catch (_) { }
+      }
 
       if (ep.status === "done" || ep.status === "error" || ep.status === "cancelled") {
         _evalPollHandle = null;
@@ -1141,6 +1257,9 @@ async function openRunDetail(pid, rid, options = {}) {
   `;
 
   _renderResultsSectionInto(pid, rid);
+  // Firma coerente con quanto appena renderizzato: evita un re-render
+  // identico e sprecato al primo tick del poller subito dopo questo caricamento.
+  state.lastSignature = _resultsSignature(state.results, state.currentAskQuery, state.currentEvalQuery);
 
   // Riaggancia i poller dei job effettivamente attivi. skipPollerStart evita di
   // rilanciarli quando questa funzione è chiamata da dentro un tick del poller.
@@ -1155,14 +1274,6 @@ function _renderResultsSectionInto(pid, rid) {
   const target = document.getElementById(`results-section-${rid}`);
   if (!target) return;
 
-  // Snapshot which detail rows are currently open so we can restore them
-  const expandedIds = new Set();
-  target.querySelectorAll('tr[id^="detail-"]').forEach(row => {
-    if (row.style.display !== "none") {
-      expandedIds.add(row.id.replace("detail-", ""));
-    }
-  });
-
   try {
     target.innerHTML = _renderResultsSection(pid, rid, state.results, state.hasEvals, state.filter, state.sort, state.categoryFilter, state.currentAskQuery, state.currentEvalQuery);
   } catch (err) {
@@ -1170,10 +1281,15 @@ function _renderResultsSectionInto(pid, rid) {
     return; // don't wipe expanded state on error
   }
 
-  // Restore previously expanded rows
-  expandedIds.forEach(id => {
+  // Il dettaglio è renderizzato pigramente (vedi toggleResultDetail): ogni riga
+  // detail-N nasce vuota. Qui si ripopolano e riapronono SOLO quelle tracciate
+  // come espanse in state.expandedIds — non tutte, e non via query sul DOM
+  // precedente (che qui non esiste già più, essendo stato appena sovrascritto).
+  state.expandedIds.forEach(id => {
     const row = document.getElementById(`detail-${id}`);
-    if (row) row.style.display = "table-row";
+    if (!row) return;
+    if (row.dataset.detailPending) _populateResultDetail(pid, rid, id, row);
+    row.style.display = "table-row";
   });
 
   _updateSummaryMetrics(rid);
@@ -1215,7 +1331,7 @@ function _renderResultsSection(pid, rid, results, hasEvals, filter, sort, catego
         </select>
       </div>
     </div>
-    ${_renderResultsTable(pid, rid, visible, hasEvals, allSelected, currentAskQuery, currentEvalQuery)}
+    ${_renderResultsTable(pid, rid, visible, allSelected, currentAskQuery, currentEvalQuery)}
   `;
 }
 
@@ -1318,7 +1434,7 @@ function _updateSummaryMetrics(rid) {
 
 // ── Results table ─────────────────────────────────────────────────────────────
 
-function _renderResultsTable(pid, rid, results, hasEvals, allSelected, currentAskQuery, currentEvalQuery) {
+function _renderResultsTable(pid, rid, results, allSelected, currentAskQuery, currentEvalQuery) {
   if (!results.length) return '<div class="empty-state">No results yet</div>';
 
   // Responsive: on small screens collapse some columns
@@ -1365,13 +1481,11 @@ function _renderResultsTable(pid, rid, results, hasEvals, allSelected, currentAs
               <td class="col-hide-sm">${getIcon(r.answer_correctness != null ? 'success' : 'pending', 'eval')}</td>
               <td class="col-hide-sm text-mono">${r.latency_sec != null ? r.latency_sec.toFixed(2) + "s" : "—"}</td>
               <td>
-                <button class="btn-secondary btn-sm" onclick="toggleResultDetail(${r.id})">Detail</button>
+                <button class="btn-secondary btn-sm" onclick="toggleResultDetail(${pid}, ${rid}, ${r.id})">Detail</button>
               </td>
             </tr>
-            <tr id="detail-${r.id}" style="display:none">
-              <td colspan="8" style="padding:0">
-                ${_renderResultDetail(pid, rid, r, hasEvals)}
-              </td>
+            <tr id="detail-${r.id}" style="display:none" data-detail-pending="1">
+              <td colspan="8" style="padding:0"></td>
             </tr>
           `;
   }).join("")}
@@ -1801,10 +1915,50 @@ function _renderResultDetail(pid, rid, r, hasEvals) {
   `;
 }
 
-function toggleResultDetail(resultId) {
+async function toggleResultDetail(pid, rid, resultId) {
   const row = document.getElementById(`detail-${resultId}`);
   if (!row) return;
-  row.style.display = row.style.display === "none" ? "table-row" : "none";
+  const state = _getRunViewState(rid);
+
+  if (row.style.display === "none") {
+    row.style.display = "table-row";
+    state.expandedIds.add(resultId);
+    if (row.dataset.detailPending) await _populateResultDetail(pid, rid, resultId, row);
+  } else {
+    row.style.display = "none";
+    state.expandedIds.delete(resultId);
+  }
+}
+
+// Popola pigramente il contenuto (finora vuoto) di una riga di dettaglio. Se
+// la riga in cache non ha mai avuto risposta/contesti — item completato
+// mentre il poller era in modalità slim, vedi _mergeSlimResults — li recupera
+// con una singola GET prima di renderizzare, invece di aspettare il prossimo
+// fetch pieno (che con Evaluate in corso può non arrivare mai).
+async function _populateResultDetail(pid, rid, resultId, row) {
+  const state = _getRunViewState(rid);
+  const idx = state.results.findIndex(x => Number(x.id) === Number(resultId));
+  if (idx === -1) return;
+  let r = state.results[idx];
+
+  if (r.status === "success" && r.generated_answer == null) {
+    const td = row.querySelector("td");
+    td.innerHTML = '<div class="text-muted" style="padding:10px 14px;font-size:12px">Caricamento dettaglio…</div>';
+    try {
+      const full = await API.getRunResult(pid, rid, resultId, state.evalVersionId);
+      // Ricalcola l'indice: un tick del poller può aver sostituito state.results
+      // mentre questa fetch era in volo.
+      const idx2 = state.results.findIndex(x => Number(x.id) === Number(resultId));
+      r = { ...(idx2 !== -1 ? state.results[idx2] : r), ...full };
+      if (idx2 !== -1) state.results[idx2] = r;
+    } catch (err) {
+      td.innerHTML = '<div class="text-muted" style="padding:10px 14px;font-size:12px">Impossibile caricare il dettaglio.</div>';
+      return;
+    }
+  }
+
+  row.querySelector("td").innerHTML = _renderResultDetail(pid, rid, r, state.hasEvals);
+  delete row.dataset.detailPending;
 }
 
 async function emergencyResetJobs(pid, rid) {

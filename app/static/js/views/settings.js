@@ -43,16 +43,22 @@ function _renderRatePresetOptions(presets, current) {
   return opts.join("");
 }
 
+// Select usato SOLO dal menu "Manage" della libreria preset (Add/Edit/Remove),
+// non per applicare valori a nessun campo: quello lo fa il select dentro il
+// modale di un singolo modello-giudice (vedi _applyRatePresetToModal).
 function _syncRatePresetSelect(current) {
-  const select = document.getElementById("s-llm-rate-preset");
+  const select = document.getElementById("rl-manage-preset-select");
   if (!select) return;
   select.innerHTML = _renderRatePresetOptions(_ratePresets, current || RATE_PRESET_NONE);
 }
 
-function applyRatePreset(name) {
-  const tpm = document.getElementById("s-llm-tpm");
-  const rpm = document.getElementById("s-llm-rpm");
-  const rpd = document.getElementById("s-llm-rpd");
+// Applica un preset ai tre campi del modale «Rate limits» di un singolo
+// modello-giudice (vedi openRateLimitsModal) — unico punto che scrive
+// tpm/rpm/rpd, dato che ora non esiste più un set di campi globali.
+function _applyRatePresetToModal(name) {
+  const tpm = document.getElementById("rl-tpm");
+  const rpm = document.getElementById("rl-rpm");
+  const rpd = document.getElementById("rl-rpd");
   if (!tpm || !rpm || !rpd) return;
   if (!name || name === RATE_PRESET_NONE) {
     tpm.value = 0;
@@ -125,6 +131,99 @@ function _renderProvidersTable(providers) {
       </table>
     </div>
   `;
+}
+
+function _renderModelAliasesTable(aliases) {
+  if (!aliases.length) {
+    return `<div class="text-muted" style="font-size:12px;margin-bottom:12px">Nessun override: tutte le identità sono derivate automaticamente dal nome.</div>`;
+  }
+  return `
+    <div class="results-table-wrap" style="margin-bottom:12px">
+      <table class="data-table">
+        <thead><tr><th>Nome grezzo</th><th>Famiglia</th><th>Base ID</th><th>Variante</th><th></th></tr></thead>
+        <tbody>
+          ${aliases.map(a => `
+            <tr>
+              <td class="text-mono">${esc(a.raw_name)}</td>
+              <td class="text-mono">${esc(a.family)}</td>
+              <td class="text-mono">${esc(a.base_id)}</td>
+              <td class="text-mono">${esc(a.variant || "—")}</td>
+              <td class="btn-row" style="justify-content:flex-end">
+                <button class="btn-danger btn-sm" onclick="deleteModelAliasConfirm('${esc(a.raw_name)}')">Delete</button>
+              </td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+async function openAddModelAliasModal() {
+  openModal(`
+    <div class="modal-title">Correggi identità modello</div>
+    <div class="form-group">
+      <label>Nome esatto (come compare in rag_model/judge_model)</label>
+      <input id="ma-raw" class="form-control" placeholder="es. tripolskypetr/gemma4-uncensored-aggressive:latest" />
+    </div>
+    <div class="btn-row" style="margin-bottom:12px">
+      <button class="btn-secondary btn-sm" onclick="_previewModelAlias()">Anteprima derivazione automatica</button>
+    </div>
+    <div id="ma-preview" class="text-muted" style="font-size:12px;margin-bottom:12px"></div>
+    <div class="form-group">
+      <label>Famiglia (lignaggio — usata per l'affinità 'family')</label>
+      <input id="ma-family" class="form-control" placeholder="es. gemma4" />
+    </div>
+    <div class="form-group">
+      <label>Base ID (famiglia+taglia+variante — usato per l'affinità 'self')</label>
+      <input id="ma-base-id" class="form-control" placeholder="es. gemma4-na-uncensored" />
+    </div>
+    <div class="form-group">
+      <label>Variante (opzionale)</label>
+      <input id="ma-variant" class="form-control" placeholder="es. uncensored" />
+    </div>
+    <div class="btn-row">
+      <button class="btn-primary" onclick="confirmAddModelAlias()">Salva</button>
+      <button class="btn-secondary" onclick="closeModal()">Annulla</button>
+    </div>
+  `);
+}
+
+async function _previewModelAlias() {
+  const raw = document.getElementById("ma-raw").value.trim();
+  const el = document.getElementById("ma-preview");
+  if (!raw) return;
+  try {
+    const res = await API.previewModelIdentity([raw]);
+    const d = res[raw];
+    el.innerHTML = `Derivato: famiglia=<b>${esc(d.family)}</b>, base_id=<b>${esc(d.base_id)}</b>, taglia=${d.size_b ?? "—"}, quant=${esc(d.quant || "—")}, variante=${esc(d.variant || "—")}`;
+  } catch (e) { el.innerHTML = `Errore: ${esc(e.message)}`; }
+}
+
+async function confirmAddModelAlias() {
+  const raw = document.getElementById("ma-raw").value.trim();
+  const family = document.getElementById("ma-family").value.trim();
+  const base_id = document.getElementById("ma-base-id").value.trim();
+  const variant = document.getElementById("ma-variant").value.trim();
+  if (!raw || !family || !base_id) {
+    toast("Nome, famiglia e base ID sono obbligatori", "warning");
+    return;
+  }
+  try {
+    await API.upsertModelAlias(raw, { family, base_id, variant });
+    toast("Identità salvata", "success");
+    closeModal();
+    await renderSettingsView();
+  } catch (e) { toast(e.message, "error"); }
+}
+
+async function deleteModelAliasConfirm(rawName) {
+  if (!window.confirm(`Rimuovere l'override per "${rawName}"? Tornerà alla derivazione automatica.`)) return;
+  try {
+    await API.deleteModelAlias(rawName);
+    toast("Override rimosso", "info");
+    await renderSettingsView();
+  } catch (e) { toast(e.message, "error"); }
 }
 
 function _providerRoleOptions(providers, current) {
@@ -205,6 +304,11 @@ async function saveNewProvider() {
     await API.createProvider({ name, kind, base_url, api_key, models });
     closeModal();
     toast("Provider creato", "success");
+    // I modelli appena dichiarati partono sempre senza rate limits (nessuna
+    // riga in model_rate_limits finché non li si configura esplicitamente).
+    if (models.length) {
+      toast("I nuovi modelli non hanno rate limits: puoi impostarli in Impostazioni → Rate Limits", "info", 6000);
+    }
     renderSettingsView();
   } catch (e) {
     toast(e.message, "error");
@@ -225,6 +329,9 @@ async function saveProviderEdit(id) {
     await API.updateProvider(id, payload);
     closeModal();
     toast("Provider aggiornato", "success");
+    if (models.length) {
+      toast("Ricorda: i modelli senza rate limits configurati sono illimitati (Impostazioni → Rate Limits)", "info", 6000);
+    }
     renderSettingsView();
   } catch (e) {
     toast(e.message, "error");
@@ -305,9 +412,10 @@ async function renderSettingsView() {
   showView("view-settings");
   document.querySelectorAll(".nav-project").forEach(el => el.classList.remove("active"));
 
-  const [settings, providers] = await Promise.all([
+  const [settings, providers, modelAliases] = await Promise.all([
     API.getSettings(),
     API.listProviders().catch(() => []),
+    API.listModelAliases().catch(() => []),
   ]);
   const view = document.getElementById("view-settings");
   const knownKeys = new Set([
@@ -333,7 +441,6 @@ async function renderSettingsView() {
   const extraSettings = Object.entries(settings).filter(([k]) => !knownKeys.has(k));
 
   _ratePresets = _parseRatePresets(settings.llm_rate_presets);
-  const currentPreset = settings.llm_rate_preset || RATE_PRESET_NONE;
 
   view.innerHTML = `
     <div class="settings-layout">
@@ -437,6 +544,23 @@ async function renderSettingsView() {
         </div>
       </div>
 
+      <!-- Identità dei modelli (services/model_identity.py) — override per la
+           campagna di meta-valutazione (tab Giudici → Campagna): corregge
+           l'euristica che deriva famiglia/base_id dal nome, usata per capire
+           quando un giudice coincide (o è imparentato) con un generatore. -->
+      <div class="settings-section">
+        <div class="settings-section-title">Identità modelli</div>
+        <div class="text-muted" style="margin-bottom:12px;font-size:12px">
+          L'affinità giudice↔generatore della campagna di meta-valutazione si deriva automaticamente
+          dal nome del modello (famiglia, taglia, variante). Se l'euristica sbaglia su un modello,
+          correggila qui: da qui in poi verrà usata al posto della derivazione automatica.
+        </div>
+        ${_renderModelAliasesTable(modelAliases)}
+        <div class="btn-row" style="margin-bottom:8px">
+          <button class="btn-secondary btn-sm" onclick="openAddModelAliasModal()">+ Correggi identità</button>
+        </div>
+      </div>
+
       <!-- Evaluation params -->
       <div class="settings-section">
         <div class="settings-section-title">Evaluation Parameters</div>
@@ -454,16 +578,18 @@ async function renderSettingsView() {
         </div>
       </div>
 
-      <!-- Rate limits -->
+      <!-- Rate limits (Fase 3: uno per singolo modello-giudice, non più un
+           budget globale — vedi Provider LLM sopra per registrare provider/modelli) -->
       <div class="settings-section">
         <div class="settings-section-title">Rate Limits</div>
         <div class="text-muted" style="margin-bottom:12px;font-size:12px">
-          Set 0 to disable a limit.
+          Un modello senza limiti configurati è illimitato. Un giudice appena aggiunto
+          parte sempre così: imposta qui TPM/RPM/RPD se il suo provider ne richiede.
         </div>
         <div class="settings-row">
-          <label>PRESET</label>
-          <select id="s-llm-rate-preset" class="form-control" data-setting-key="llm_rate_preset">
-            ${_renderRatePresetOptions(_ratePresets, currentPreset)}
+          <label>PRESET LIBRARY</label>
+          <select id="rl-manage-preset-select" class="form-control">
+            ${_renderRatePresetOptions(_ratePresets, RATE_PRESET_NONE)}
           </select>
           <button class="btn-secondary btn-sm" onclick="toggleRatePresetMenu()">Manage</button>
           <div id="rate-preset-menu" class="dropdown" style="display:none;position:relative">
@@ -474,17 +600,14 @@ async function renderSettingsView() {
             </div>
           </div>
         </div>
-        <div class="settings-row">
-          <label>TPM</label>
-          <input id="s-llm-tpm" type="number" min="0" class="form-control" data-setting-key="llm_tpm" value="${settings.llm_tpm || 0}" />
+        <div class="text-muted" style="margin:-4px 0 12px;font-size:11px">
+          I preset sono combinazioni TPM/RPM/RPD salvate con un nome (es. il piano gratuito
+          di un provider): servono a compilare in un click i 3 campi nel popup ⚙ di un
+          modello, invece di ricordarne a memoria i numeri ogni volta che ne aggiungi uno
+          nuovo sullo stesso piano. Gestiscili qui, applicali dal popup di ogni modello sotto.
         </div>
-        <div class="settings-row">
-          <label>RPM</label>
-          <input id="s-llm-rpm" type="number" min="0" class="form-control" data-setting-key="llm_rpm" value="${settings.llm_rpm || 0}" />
-        </div>
-        <div class="settings-row">
-          <label>RPD</label>
-          <input id="s-llm-rpd" type="number" min="0" class="form-control" data-setting-key="llm_rpd" value="${settings.llm_rpd || 0}" />
+        <div id="rate-limits-table-wrap">
+          <div class="text-muted" style="font-size:12px">Caricamento…</div>
         </div>
       </div>
 
@@ -512,13 +635,173 @@ async function renderSettingsView() {
   checkOllamaStatus();
   refreshOllamaModels();
   _refreshPhaseModelDropdowns();
-  bindRatePresetControls();
+  _initRateLimitsSection();
 }
 
-function bindRatePresetControls() {
-  const select = document.getElementById("s-llm-rate-preset");
-  if (select) {
-    select.addEventListener("change", () => applyRatePreset(select.value));
+// ── Rate limits per modello-giudice (Fase 3) ──────────────────────────────────
+
+let _rateLimitsCache = [];
+
+async function _loadRateLimits() {
+  try {
+    _rateLimitsCache = await API.listRateLimits();
+  } catch (e) {
+    _rateLimitsCache = [];
+  }
+  return _rateLimitsCache;
+}
+
+async function _initRateLimitsSection() {
+  const wrap = document.getElementById("rate-limits-table-wrap");
+  if (!wrap) return;
+  const rows = await _loadRateLimits();
+  wrap.innerHTML = _renderRateLimitsSection(rows);
+}
+
+async function _refreshRateLimitsSection() {
+  const wrap = document.getElementById("rate-limits-table-wrap");
+  if (!wrap) return;
+  const rows = await _loadRateLimits();
+  wrap.innerHTML = _renderRateLimitsSection(rows);
+}
+
+// TPM/RPM/RPD in una sola colonna: la pagina Impostazioni è vincolata a
+// max-width:600px (.settings-layout in main.css) — troppe colonne numeriche
+// in quello spazio si accavallavano ed erano a malapena leggibili/cliccabili
+// (bug riportato dall'utente: lista "glitchata", bottone irraggiungibile).
+function _formatRateLimits(r) {
+  if (!r.has_limits) return '<span class="text-muted">nessun limite</span>';
+  const parts = [];
+  if (r.tpm > 0) parts.push(`${r.tpm.toLocaleString()} tpm`);
+  if (r.rpm > 0) parts.push(`${r.rpm} rpm`);
+  if (r.rpd > 0) parts.push(`${r.rpd} rpd`);
+  return parts.join(" · ");
+}
+
+// I risultati arrivano già ordinati per provider_label dal backend
+// (_list_judge_usable_scopes), quindi righe dello stesso provider sono
+// sempre contigue: basta accumulare per etichetta, senza riordinare.
+function _groupRateLimitRows(rows) {
+  const groups = [];
+  const byLabel = new Map();
+  for (const r of rows) {
+    let g = byLabel.get(r.provider_label);
+    if (!g) {
+      g = { label: r.provider_label, rows: [] };
+      byLabel.set(r.provider_label, g);
+      groups.push(g);
+    }
+    g.rows.push(r);
+  }
+  return groups;
+}
+
+function _renderRateLimitsSection(rows) {
+  if (!rows.length) {
+    return `<div class="text-muted" style="font-size:12px">Nessun modello-giudice configurato: aggiungine uno in «Provider LLM» sopra, oppure imposta un modello di default per Ollama/Google.</div>`;
+  }
+  // Un gruppo per provider, collassabile: stesso pattern (nessuna classe CSS
+  // nuova, solo stile inline + toggle diretto del display) usato per
+  // «Retrieved Contexts» nel dettaglio dei risultati (runs.js).
+  return _groupRateLimitRows(rows).map(g => `
+    <div style="margin-bottom:10px">
+      <div style="display:flex;align-items:center;gap:8px;cursor:pointer;user-select:none;padding:6px 0;border-bottom:1px solid var(--border)"
+           onclick="const b=this.nextElementSibling; const i=this.querySelector('.rl-caret'); if(b.style.display==='none'){b.style.display='block';i.style.transform='rotate(180deg)';}else{b.style.display='none';i.style.transform='rotate(0deg)';}">
+        <svg class="rl-caret" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" style="transition:transform .15s;transform:rotate(180deg);flex-shrink:0"><polyline points="6 9 12 15 18 9"/></svg>
+        <b style="font-size:12px">${esc(g.label)}</b>
+        <span class="text-muted" style="font-size:11px;margin-left:auto">${g.rows.length} modell${g.rows.length === 1 ? "o" : "i"}</span>
+      </div>
+      <div style="display:block">
+        <div class="results-table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Modello</th><th>Limiti</th><th>Oggi</th><th></th></tr></thead>
+            <tbody>
+              ${g.rows.map(r => `
+                <tr>
+                  <td class="col-mono"><span class="truncate" style="display:block;max-width:200px" title="${esc(r.model)}">${esc(r.model)}</span></td>
+                  <td style="font-size:12px;white-space:nowrap">${_formatRateLimits(r)}</td>
+                  <td class="text-mono" style="font-size:11px;white-space:nowrap">${r.usage.requests}${r.rpd > 0 ? `/${r.rpd}` : ""} req</td>
+                  <td><button class="btn-secondary btn-sm" onclick="openRateLimitsModal('${esc(r.scope_key)}')" title="Configura rate limits">⚙</button></td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  `).join("");
+}
+
+async function openRateLimitsModal(scopeKey) {
+  let row = _rateLimitsCache.find(r => r.scope_key === scopeKey);
+  if (!row) {
+    await _loadRateLimits();
+    row = _rateLimitsCache.find(r => r.scope_key === scopeKey);
+  }
+  if (!row) {
+    toast("Modello non trovato: la lista potrebbe essere cambiata, riprova", "error");
+    return;
+  }
+
+  openModal(`
+    <div class="modal-title">Rate limits</div>
+    <div style="font-size:13px;margin-bottom:16px">
+      <b>${esc(row.provider_label)}</b> — <span class="col-mono">${esc(row.model)}</span>
+    </div>
+    <div class="text-muted" style="font-size:12px;margin-bottom:12px">
+      0 = nessun limite. Un modello senza limiti configurati è illimitato.
+    </div>
+    <div class="form-group">
+      <label>Preset</label>
+      <select id="rl-preset-select" class="form-control" onchange="_applyRatePresetToModal(this.value)">
+        ${_renderRatePresetOptions(_ratePresets, RATE_PRESET_NONE)}
+      </select>
+    </div>
+    <div class="form-group">
+      <label>TPM</label>
+      <input id="rl-tpm" type="number" min="0" class="form-control" value="${row.tpm || 0}" />
+    </div>
+    <div class="form-group">
+      <label>RPM</label>
+      <input id="rl-rpm" type="number" min="0" class="form-control" value="${row.rpm || 0}" />
+    </div>
+    <div class="form-group">
+      <label>RPD</label>
+      <input id="rl-rpd" type="number" min="0" class="form-control" value="${row.rpd || 0}" />
+    </div>
+    <div class="text-muted" style="font-size:12px;margin:8px 0 16px">
+      Oggi: ${row.usage.requests} richieste · ${(row.usage.tokens || 0).toLocaleString()} token
+      <button class="btn-secondary btn-sm" style="margin-left:8px" onclick="resetRateLimitUsageConfirm('${esc(scopeKey)}')">Azzera contatore di oggi</button>
+    </div>
+    <div class="btn-row">
+      <button class="btn-primary" onclick="saveRateLimitModal('${esc(scopeKey)}')">Salva</button>
+      <button class="btn-secondary" onclick="closeModal()">Annulla</button>
+    </div>
+  `);
+}
+
+async function saveRateLimitModal(scopeKey) {
+  const tpm = Number(document.getElementById("rl-tpm")?.value) || 0;
+  const rpm = Number(document.getElementById("rl-rpm")?.value) || 0;
+  const rpd = Number(document.getElementById("rl-rpd")?.value) || 0;
+  try {
+    await API.saveRateLimits(scopeKey, { tpm, rpm, rpd });
+    closeModal();
+    toast(tpm || rpm || rpd ? "Rate limits salvati" : "Rate limits rimossi: modello illimitato", "success");
+    await _refreshRateLimitsSection();
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+async function resetRateLimitUsageConfirm(scopeKey) {
+  try {
+    await API.resetRateLimitUsage(scopeKey);
+    toast("Contatore di oggi azzerato", "success");
+    closeModal();
+    await _refreshRateLimitsSection();
+  } catch (e) {
+    toast(e.message, "error");
   }
 }
 
@@ -556,13 +839,10 @@ function addRatePreset() {
   if (rpd === null) return;
   _ratePresets.push({ name: name.trim(), tpm, rpm, rpd });
   _syncRatePresetSelect(name.trim());
-  const select = document.getElementById("s-llm-rate-preset");
-  if (select) select.value = name.trim();
-  applyRatePreset(name.trim());
 }
 
 function editRatePreset() {
-  const select = document.getElementById("s-llm-rate-preset");
+  const select = document.getElementById("rl-manage-preset-select");
   if (!select || select.value === RATE_PRESET_NONE) return;
   const preset = _ratePresets.find(p => p.name === select.value);
   if (!preset) return;
@@ -579,20 +859,16 @@ function editRatePreset() {
   preset.rpm = rpm;
   preset.rpd = rpd;
   _syncRatePresetSelect(preset.name);
-  if (select) select.value = preset.name;
-  applyRatePreset(preset.name);
 }
 
 function removeRatePreset() {
-  const select = document.getElementById("s-llm-rate-preset");
+  const select = document.getElementById("rl-manage-preset-select");
   if (!select || select.value === RATE_PRESET_NONE) return;
   const target = select.value;
   const ok = window.confirm(`Remove preset "${target}"?`);
   if (!ok) return;
   _ratePresets = _ratePresets.filter(p => p.name !== target);
   _syncRatePresetSelect(RATE_PRESET_NONE);
-  select.value = RATE_PRESET_NONE;
-  applyRatePreset(RATE_PRESET_NONE);
 }
 
 function onProviderChange() {

@@ -159,50 +159,140 @@ def _seconds_to_utc_midnight() -> float:
     return max(1.0, (tomorrow - now).total_seconds())
 
 
+class _ScopeState:
+    """Stato in memoria di un singolo scope (provider, modello)."""
+    __slots__ = ("minute_start", "minute_requests", "minute_tokens", "day_key", "day_requests", "day_tokens")
+
+    def __init__(self) -> None:
+        self.minute_start = time.monotonic()
+        self.minute_requests = 0
+        self.minute_tokens = 0
+        self.day_key = ""
+        self.day_requests = 0
+        self.day_tokens = 0
+
+
+def _load_day_usage(scope: str, day_key: str) -> tuple[int, int]:
+    """Consumo già persistito per (scope, giorno) — letto una volta per scope
+    per giorno, al primo `consume()` dopo il cambio di data (o all'avvio)."""
+    from ..database import get_db  # import locale: evita un ciclo a import-time con database.py
+
+    try:
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT requests, tokens FROM model_rate_usage WHERE scope_key = ? AND day_key = ?",
+                (scope, day_key),
+            ).fetchone()
+        return (row["requests"], row["tokens"]) if row else (0, 0)
+    except Exception:
+        logger.exception("Impossibile leggere il consumo persistito per lo scope '%s'", scope)
+        return (0, 0)
+
+
+def _persist_day_usage(scope: str, day_key: str, requests_delta: int, tokens_delta: int) -> None:
+    """Scrittura write-through del consumo odierno: è ciò che rende RPD/TPM
+    resistenti al riavvio dell'app (prima vivevano solo in un'istanza di
+    processo di RateLimiter). Fuori dal lock del limitatore: non deve
+    serializzare le chiamate LLM di scope diversi in attesa di un giro su disco."""
+    from ..database import get_db
+
+    try:
+        with get_db() as conn:
+            conn.execute(
+                """INSERT INTO model_rate_usage (scope_key, day_key, requests, tokens)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT(scope_key, day_key) DO UPDATE SET
+                     requests = requests + excluded.requests,
+                     tokens = tokens + excluded.tokens,
+                     updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')""",
+                (scope, day_key, requests_delta, tokens_delta),
+            )
+    except Exception:
+        logger.exception("Impossibile persistere il consumo per lo scope '%s'", scope)
+
+
+def resolve_limits_for_scope(scope: str | None) -> tuple[int, int, int]:
+    """Limiti configurati per uno scope — nessuna riga in `model_rate_limits`
+    significa illimitato (0, 0, 0), non "usa i vecchi llm_tpm/rpm/rpd globali"."""
+    if not scope:
+        return 0, 0, 0
+    from ..database import get_db
+
+    try:
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT tpm, rpm, rpd FROM model_rate_limits WHERE scope_key = ?", (scope,)
+            ).fetchone()
+        if not row:
+            return 0, 0, 0
+        return max(0, int(row["tpm"] or 0)), max(0, int(row["rpm"] or 0)), max(0, int(row["rpd"] or 0))
+    except Exception:
+        logger.exception("Impossibile leggere i rate limits per lo scope '%s'", scope)
+        return 0, 0, 0
+
+
 class RateLimiter:
     """
-    Token/request budget shared by every LLM call in the process.
+    Token/request budget PER scope (provider, modello) — Fase 3 introduce N
+    giudici indipendenti, spesso su provider con quote diverse (un Gemini
+    free-tier e un modello Ollama locale non possono condividere lo stesso
+    budget). Ogni scope ha la sua finestra al minuto e il suo contatore
+    giornaliero.
 
-    Two properties matter for debuggability (see doc/patch.md section G3):
-      * the per-day window is anchored to the UTC calendar day, not to process
-        start — otherwise an exhausted RPD quota parks the worker for up to 24h
-        counted from an arbitrary moment;
-      * every wait is logged and bounded. A wait longer than `max_wait_seconds`
-        raises RateLimitTimeout, so the job fails with an actionable message
-        instead of hanging silently (which is exactly what happened: a job stuck
-        at "0/?" for 45+ minutes with an empty log).
+    Due proprietà, riprese identiche dal limitatore globale pre-Fase-3 (vedi
+    doc/patch.md sezione G3):
+      * il giorno è ancorato al calendario UTC, non al processo — altrimenti
+        un RPD esaurito parcheggia il worker fino a 24h da un istante arbitrario;
+      * ogni attesa è loggata e limitata: un'attesa più lunga di
+        `max_wait_seconds` solleva RateLimitTimeout invece di restare in
+        silenzio per ore.
+
+    Il contatore al minuto resta solo in memoria (60s non ha senso persisterli).
+    Il contatore giornaliero è invece persistito su `model_rate_usage`, così
+    sopravvive al riavvio dell'app e resta separato per modello.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._minute_start = time.monotonic()
-        self._day_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        self._minute_requests = 0
-        self._day_requests = 0
-        self._minute_tokens = 0
+        self._scopes: dict[str, _ScopeState] = {}
 
-    def _reset_if_needed(self, now: float) -> None:
-        if now - self._minute_start >= 60:
-            self._minute_start = now
-            self._minute_requests = 0
-            self._minute_tokens = 0
+    def _state(self, scope: str) -> _ScopeState:
+        st = self._scopes.get(scope)
+        if st is None:
+            st = _ScopeState()
+            self._scopes[scope] = st
+        return st
+
+    def _reset_if_needed(self, scope: str, st: _ScopeState, now: float) -> None:
+        if now - st.minute_start >= 60:
+            st.minute_start = now
+            st.minute_requests = 0
+            st.minute_tokens = 0
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        if today != self._day_key:
-            self._day_key = today
-            self._day_requests = 0
+        if today != st.day_key:
+            # Cambio di giorno (o primo consume() di questo processo per questo
+            # scope): il valore reale non è 0 se ci sono già chiamate di oggi
+            # fatte prima di un riavvio, va letto dal DB.
+            st.day_key = today
+            st.day_requests, st.day_tokens = _load_day_usage(scope, today)
 
-    def snapshot(self) -> dict:
-        """Current counters — for logging and diagnostics."""
+    def snapshot(self, scope: str) -> dict:
+        """Contatori correnti per uno scope — per logging e diagnostica."""
         with self._lock:
+            st = self._state(scope)
+            self._reset_if_needed(scope, st, time.monotonic())
             return {
-                "minute_requests": self._minute_requests,
-                "minute_tokens": self._minute_tokens,
-                "day_requests": self._day_requests,
-                "day_key": self._day_key,
+                "scope": scope,
+                "minute_requests": st.minute_requests,
+                "minute_tokens": st.minute_tokens,
+                "day_requests": st.day_requests,
+                "day_tokens": st.day_tokens,
+                "day_key": st.day_key,
             }
 
     def consume(
         self,
+        scope: str | None,
         tpm_limit: int,
         rpm_limit: int,
         rpd_limit: int,
@@ -210,19 +300,19 @@ class RateLimiter:
         stop_event: threading.Event | None = None,
         max_wait_seconds: float | None = None,
     ) -> None:
-        if tpm_limit <= 0 and rpm_limit <= 0 and rpd_limit <= 0:
+        if not scope or (tpm_limit <= 0 and rpm_limit <= 0 and rpd_limit <= 0):
             return
 
         # A single prompt larger than the whole per-minute token budget can never
-        # fit: `_minute_tokens + tokens > tpm_limit` stays true even after a
+        # fit: `minute_tokens + tokens > tpm_limit` stays true even after a
         # reset, so waiting would loop forever. Drop the TPM check for this call
         # and let the provider answer — a real error beats an infinite wait.
         if tpm_limit > 0 and tokens > tpm_limit:
             logger.error(
-                "Prompt stimato in %d token: supera da solo il limite TPM (%d). "
+                "Prompt stimato in %d token: supera da solo il limite TPM (%d) per lo scope '%s'. "
                 "Controllo TPM ignorato per questa chiamata, altrimenti attenderebbe "
-                "all'infinito. Riduci il prompt o alza llm_tpm.",
-                tokens, tpm_limit,
+                "all'infinito. Riduci il prompt o alza il limite TPM in Impostazioni.",
+                tokens, tpm_limit, scope,
             )
             tpm_limit = 0
 
@@ -240,50 +330,60 @@ class RateLimiter:
             wait_seconds = 0.0
             reason = ""
             now = time.monotonic()
+            persist_args = None
             with self._lock:
-                self._reset_if_needed(now)
+                st = self._state(scope)
+                self._reset_if_needed(scope, st, now)
 
-                if tpm_limit > 0 and self._minute_tokens + tokens > tpm_limit:
-                    wait_seconds = max(wait_seconds, (self._minute_start + 60) - now)
-                    reason = f"TPM {self._minute_tokens}+{tokens}/{tpm_limit}"
-                if rpm_limit > 0 and self._minute_requests + 1 > rpm_limit:
-                    wait_seconds = max(wait_seconds, (self._minute_start + 60) - now)
-                    reason = f"RPM {self._minute_requests}/{rpm_limit}"
-                if rpd_limit > 0 and self._day_requests + 1 > rpd_limit:
+                if tpm_limit > 0 and st.minute_tokens + tokens > tpm_limit:
+                    wait_seconds = max(wait_seconds, (st.minute_start + 60) - now)
+                    reason = f"TPM {st.minute_tokens}+{tokens}/{tpm_limit}"
+                if rpm_limit > 0 and st.minute_requests + 1 > rpm_limit:
+                    wait_seconds = max(wait_seconds, (st.minute_start + 60) - now)
+                    reason = f"RPM {st.minute_requests}/{rpm_limit}"
+                if rpd_limit > 0 and st.day_requests + 1 > rpd_limit:
                     wait_seconds = max(wait_seconds, _seconds_to_utc_midnight())
-                    reason = f"RPD {self._day_requests}/{rpd_limit} (reset a mezzanotte UTC)"
+                    reason = f"RPD {st.day_requests}/{rpd_limit} (reset a mezzanotte UTC)"
 
                 if wait_seconds <= 0:
-                    self._minute_requests += 1
-                    self._day_requests += 1
-                    self._minute_tokens += tokens
+                    st.minute_requests += 1
+                    st.minute_tokens += tokens
+                    st.day_requests += 1
+                    st.day_tokens += tokens
+                    persist_args = (scope, st.day_key, 1, tokens)
                     if waiting_since is not None:
                         logger.info(
-                            "Rate limit sbloccato dopo %.1fs di attesa.",
-                            now - waiting_since,
+                            "Rate limit sbloccato dopo %.1fs di attesa (scope '%s').",
+                            now - waiting_since, scope,
                         )
-                    return
+
+            if persist_args is not None:
+                # Fuori dal lock: la scrittura su disco non deve serializzare
+                # le chiamate di scope diversi in attesa l'una dell'altra.
+                _persist_day_usage(*persist_args)
+                return
 
             elapsed = now - started
             if elapsed + wait_seconds > max_wait_seconds:
                 raise RateLimitTimeout(
-                    f"Attesa del rate limiter troppo lunga: {reason} richiederebbe "
+                    f"Attesa del rate limiter troppo lunga per '{scope}': {reason} richiederebbe "
                     f"~{wait_seconds:.0f}s (limite {max_wait_seconds:.0f}s, "
-                    f"gia attesi {elapsed:.0f}s). Alza i limiti in Impostazioni, "
-                    f"cambia provider, oppure aumenta LLM_MAX_WAIT_SEC nel .env."
+                    f"gia attesi {elapsed:.0f}s). Alza i limiti di questo modello in "
+                    f"Impostazioni → Rate Limits, cambia provider, oppure aumenta "
+                    f"LLM_MAX_WAIT_SEC nel .env."
                 )
 
             if waiting_since is None:
                 waiting_since = now
                 logger.warning(
-                    "In attesa del rate limiter: %s — stimati %.0fs (max %.0fs).",
-                    reason, wait_seconds, max_wait_seconds,
+                    "In attesa del rate limiter (scope '%s'): %s — stimati %.0fs (max %.0fs).",
+                    scope, reason, wait_seconds, max_wait_seconds,
                 )
                 last_log = now
             elif now - last_log >= 15:
                 logger.info(
-                    "Ancora in attesa del rate limiter: %s — %.0fs trascorsi.",
-                    reason, now - waiting_since,
+                    "Ancora in attesa del rate limiter (scope '%s'): %s — %.0fs trascorsi.",
+                    scope, reason, now - waiting_since,
                 )
                 last_log = now
 
@@ -291,40 +391,57 @@ class RateLimiter:
             # promptly instead of only after the whole wait elapses.
             time.sleep(min(wait_seconds, 0.5))
 
-    def add_output_tokens(self, tokens: int) -> None:
-        if tokens <= 0:
+    def add_output_tokens(self, scope: str | None, tokens: int) -> None:
+        if not scope or tokens <= 0:
             return
         now = time.monotonic()
+        persist_args = None
         with self._lock:
-            self._reset_if_needed(now)
-            self._minute_tokens += tokens
+            st = self._state(scope)
+            self._reset_if_needed(scope, st, now)
+            st.minute_tokens += tokens
+            st.day_tokens += tokens
+            persist_args = (scope, st.day_key, 0, tokens)
+        _persist_day_usage(*persist_args)
+
+    def reset_scope_usage(self, scope: str) -> None:
+        """Azzera anche il contatore in memoria, non solo quello su DB: senza,
+        il bottone «Azzera contatore di oggi» in Impostazioni non avrebbe
+        effetto visibile finché il processo non ricarica lo scope (cambio di
+        giorno o riavvio dell'app)."""
+        with self._lock:
+            st = self._scopes.get(scope)
+            if st is not None:
+                st.day_requests = 0
+                st.day_tokens = 0
 
 
 _rate_limiter = RateLimiter()
 
 
-def rate_limiter_snapshot() -> dict:
-    """Current shared-budget counters (diagnostics/logging)."""
-    return _rate_limiter.snapshot()
+def reset_scope_usage(scope: str) -> None:
+    """Azzera il consumo odierno di uno scope sia su DB sia nel processo in corso."""
+    from ..database import get_db
+
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    with get_db() as conn:
+        conn.execute(
+            "DELETE FROM model_rate_usage WHERE scope_key = ? AND day_key = ?", (scope, today)
+        )
+    _rate_limiter.reset_scope_usage(scope)
+
+
+def rate_limiter_snapshot(scope: str | None) -> dict:
+    """Contatori correnti di uno scope (diagnostica/logging)."""
+    if not scope:
+        return {}
+    return _rate_limiter.snapshot(scope)
 
 
 def _estimate_tokens(text: str) -> int:
     if not text:
         return 0
     return max(1, len(text) // 4)
-
-
-def _get_rate_limits(settings: dict[str, str]) -> tuple[int, int, int]:
-    def _to_int(value: Any) -> int:
-        try:
-            return int(float(value))
-        except (TypeError, ValueError):
-            return 0
-
-    tpm = _to_int(settings.get("llm_tpm", 0))
-    rpm = _to_int(settings.get("llm_rpm", 0))
-    rpd = _to_int(settings.get("llm_rpd", 0))
-    return max(0, tpm), max(0, rpm), max(0, rpd)
 
 
 class OllamaClient:
@@ -658,6 +775,18 @@ def _validate_model_name(model: str, kind: str) -> None:
             "contengono spazi. Serve l'ID esatto del modello (es. 'gemma-4-31b-it', "
             "'models/gemini-3.1-flash-lite-preview'), non il nome descrittivo."
         )
+    # Nome del provider usato come prefisso del modello (es.
+    # "ollama/tripolskypetr/gemma4-...:latest"): è la convenzione di
+    # LiteLLM/OpenRouter, NON un identificativo che Ollama o Google
+    # riconoscano — l'API risponde 404 "model not found" su ogni chiamata.
+    # Caso reale: una campagna giudici con questo nome ha mandato in errore
+    # tutte e 7 le celle di quel giudice, mentre lo stesso modello col nome
+    # corretto funzionava dalla valutazione manuale.
+    if kind and model.lower().startswith(f"{kind.lower()}/"):
+        raise ValueError(
+            f"'{model}' non è un identificativo valido per un provider '{kind}': il nome "
+            f"del provider non va usato come prefisso. Usa '{model[len(kind) + 1:]}'."
+        )
 
 
 def _build_client(
@@ -680,28 +809,35 @@ def _build_client(
 
     if kind == "google":
         api_key = (provider.get("api_key") or "").strip() or settings.get("google_api_key", "")
-        return GeminiClient(api_key=api_key, model=model)
-
-    if kind == "ollama":
+        client = GeminiClient(api_key=api_key, model=model)
+    elif kind == "ollama":
         base_url = (
             (provider.get("base_url") or "").strip()
             or settings.get("ollama_base_url")
             or "http://localhost:11434"
         )
-        return OllamaClient(base_url=base_url, model=model)
-
-    if kind == "openai_compatible":
+        client = OllamaClient(base_url=base_url, model=model)
+    elif kind == "openai_compatible":
         base_url = (provider.get("base_url") or "").strip()
         if not base_url:
             raise ValueError(
                 "Un provider OpenAI-compatible richiede una Base URL "
                 "(es. https://openrouter.ai/api/v1)."
             )
-        return OpenAICompatibleClient(
+        client = OpenAICompatibleClient(
             base_url=base_url, model=model, api_key=provider.get("api_key") or ""
         )
+    else:
+        raise ValueError(f"Tipo di provider sconosciuto: {kind}")
 
-    raise ValueError(f"Tipo di provider sconosciuto: {kind}")
+    # Identità dello scope di rate limiting (Fase 3 multi-giudice): un provider
+    # dal registro -> 'p<id>::<modello>', un provider builtin (Ollama/Google
+    # da Impostazioni, o un provider di registro cancellato nel frattempo) ->
+    # 'default:<kind>::<modello>'. Unico punto di costruzione dei client:
+    # get_llm_client/get_llm_client_for_version non devono ripetere questa logica.
+    provider_id = provider.get("id")
+    client.rate_scope = f"p{provider_id}::{model}" if provider_id else f"default:{kind}::{model}"
+    return client
 
 
 def get_llm_client(
@@ -786,9 +922,13 @@ def generate_with_limits(
     temperature: float,
     stop_event: threading.Event | None = None,
 ) -> str:
-    tpm, rpm, rpd = _get_rate_limits(settings)
+    # Lo scope (provider, modello) è attaccato dall'unico punto di costruzione
+    # dei client, _build_client(): un client costruito altrove (es. i probe di
+    # test in routes/providers.py) semplicemente non ha limiti da applicare.
+    scope = getattr(client, "rate_scope", None)
+    tpm, rpm, rpd = resolve_limits_for_scope(scope)
     prompt_tokens = _estimate_tokens(prompt)
-    _rate_limiter.consume(tpm, rpm, rpd, prompt_tokens, stop_event=stop_event)
+    _rate_limiter.consume(scope, tpm, rpm, rpd, prompt_tokens, stop_event=stop_event)
 
     # Both clients accept timeout/stop_event uniformly, so Stop and hang
     # protection behave the same regardless of provider.
@@ -797,5 +937,5 @@ def generate_with_limits(
         kwargs["stop_event"] = stop_event
 
     response = client.generate(prompt, temperature=temperature, **kwargs)
-    _rate_limiter.add_output_tokens(_estimate_tokens(response))
+    _rate_limiter.add_output_tokens(scope, _estimate_tokens(response))
     return response
