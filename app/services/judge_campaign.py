@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from datetime import datetime
 
 from ..database import get_db
 from .evaluations import create_version, get_version, update_version_stats
@@ -306,6 +307,22 @@ def run_campaign(campaign_id: int, settings: dict[str, str], stop_event=None) ->
         if campaign is None:
             raise ValueError(f"judge_campaign {campaign_id} not found")
         project_id = campaign["project_id"]
+        # Una cella rimasta 'running' non è per forza in corso: se il processo
+        # è morto a metà (Ctrl-C, crash, riavvio) il thread daemon non ha mai
+        # eseguito l'aggiornamento finale, e il loop qui sotto seleziona solo
+        # 'pending' — quella cella verrebbe saltata in silenzio e la campagna
+        # risulterebbe completa senza esserlo. Riportarla a 'pending' è
+        # sicuro: evaluate_run() salta comunque gli item già valutati sotto la
+        # stessa evaluation_version_id, quindi nessun lavoro va perso.
+        n_orphaned = conn.execute(
+            "UPDATE judge_campaign_cells SET status = 'pending' WHERE campaign_id = ? AND status = 'running'",
+            (campaign_id,),
+        ).rowcount
+        if n_orphaned:
+            logger.warning(
+                "Campagna %d: %d celle 'running' orfane (processo terminato a metà) riportate a 'pending'.",
+                campaign_id, n_orphaned,
+            )
         conn.execute(
             "UPDATE judge_campaigns SET status = 'running', pause_reason = NULL WHERE id = ?",
             (campaign_id,),
@@ -605,8 +622,492 @@ def queue_repetitions(
         )
         created += 1
     if created:
-        conn.execute("UPDATE judge_campaigns SET status = 'draft' WHERE id = ? AND status = 'done'", (campaign_id,))
+        # 'paused', non 'draft': è lo stato da cui il pulsante «Riprendi» è
+        # disponibile in UI, ed è quello che run_campaign() scrive già da sé a
+        # fine blocco — usare 'draft' qui lasciava la campagna in uno stato
+        # che la UI non sapeva riprendere senza un giro su «Avvia».
+        conn.execute(
+            "UPDATE judge_campaigns SET status = 'paused', completed_at = NULL WHERE id = ? AND status IN ('done', 'error')",
+            (campaign_id,),
+        )
     return created
+
+
+# ── Allineamento della matrice: ripetizioni e nuovi giudici ────────────────
+
+def _campaign_pairs(conn: sqlite3.Connection, campaign_id: int) -> list[dict]:
+    """
+    Insieme delle coppie (giudice, run) presenti nella campagna a QUALUNQUE
+    ripetizione — include un giudice aggiunto dopo la creazione, che a quel
+    momento aveva 0 ripetizioni. È il "roster" su cui ragionano sia
+    repetition_plan() sia judges_preflight().
+    """
+    rows = conn.execute(
+        """SELECT judge_model, provider_kind, provider_id, run_id, MIN(affinity) AS affinity
+           FROM judge_campaign_cells WHERE campaign_id = ?
+           GROUP BY judge_model, provider_kind, provider_id, run_id""",
+        (campaign_id,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _highest_complete_repetition(conn: sqlite3.Connection, campaign_id: int, pairs: list[dict] | None = None) -> int:
+    """
+    Ripetizione più alta in cui OGNI coppia (giudice, run) del roster ha una
+    cella 'done'. 0 se nemmeno la prima ripetizione è completa (o se il
+    roster è vuoto). Usata sia per decidere il bersaglio di default di
+    repetition_plan() sia per il numero di ripetizioni di default di un
+    giudice aggiunto in judges_preflight().
+    """
+    if pairs is None:
+        pairs = _campaign_pairs(conn, campaign_id)
+    n_pairs = len(pairs)
+    if n_pairs == 0:
+        return 0
+    max_rep = conn.execute(
+        "SELECT MAX(repetition) AS m FROM judge_campaign_cells WHERE campaign_id = ?", (campaign_id,)
+    ).fetchone()["m"] or 0
+    highest = 0
+    for rep in range(1, max_rep + 1):
+        n_done = conn.execute(
+            "SELECT COUNT(*) FROM judge_campaign_cells WHERE campaign_id = ? AND repetition = ? AND status = 'done'",
+            (campaign_id, rep),
+        ).fetchone()[0]
+        if n_done >= n_pairs:
+            highest = rep
+        else:
+            break
+    return highest
+
+
+def _judge_seconds_per_item(conn: sqlite3.Connection, campaign_id: int, judge_model: str, provider_kind: str) -> float | None:
+    """
+    Mediana dei delta fra `evaluations.evaluated_at` consecutivi, su tutte le
+    versioni di questo giudice nella campagna — non la differenza fra
+    `completed_at` e `created_at` di una cella, che include le pause (notturne,
+    rate-limit) e produce stime assurde (celle da giorni). Delta oltre i 600s
+    sono scartati come pause, non come tempo di calcolo. None se non ci sono
+    ancora abbastanza dati (giudice mai eseguito in questa campagna).
+    """
+    version_ids = [
+        r["evaluation_version_id"] for r in conn.execute(
+            """SELECT DISTINCT evaluation_version_id FROM judge_campaign_cells
+               WHERE campaign_id = ? AND judge_model = ? AND provider_kind = ?
+                 AND evaluation_version_id IS NOT NULL""",
+            (campaign_id, judge_model, provider_kind),
+        ).fetchall()
+    ]
+    if not version_ids:
+        return None
+    deltas: list[float] = []
+    for vid in version_ids:
+        timestamps = [
+            r["evaluated_at"] for r in conn.execute(
+                "SELECT evaluated_at FROM evaluations WHERE evaluation_version_id = ? ORDER BY evaluated_at",
+                (vid,),
+            ).fetchall()
+        ]
+        for a, b in zip(timestamps, timestamps[1:]):
+            try:
+                t0 = datetime.fromisoformat(a.replace("Z", "+00:00"))
+                t1 = datetime.fromisoformat(b.replace("Z", "+00:00"))
+                dt = (t1 - t0).total_seconds()
+            except (TypeError, ValueError):
+                continue
+            if 0 < dt < 600:
+                deltas.append(dt)
+    if not deltas:
+        return None
+    deltas.sort()
+    n = len(deltas)
+    mid = n // 2
+    return deltas[mid] if n % 2 else (deltas[mid - 1] + deltas[mid]) / 2
+
+
+def repetition_plan(conn: sqlite3.Connection, campaign_id: int, target: int | None = None) -> dict:
+    """
+    Calcola cosa align_campaign_to_repetition() FAREBBE, senza scrivere nulla
+    — stesso pattern di substrate_preview()/extend_substrate(): preview ed
+    esecuzione condividono questa funzione, così non possono divergere.
+
+    `target` di default = ripetizione_massima + 1 se OGNI coppia (giudice,
+    run) è 'done' a quella ripetizione, altrimenti resta alla ripetizione
+    massima esistente — modalità di RECUPERO: colma prima i buchi (celle
+    mancanti, tipicamente di un giudice aggiunto dopo o rimasto indietro)
+    invece di aprire un livello nuovo. È lo stesso primitivo sia per «avvia
+    la ripetizione 2 di tutti» sia per «allinea il giudice appena aggiunto».
+    """
+    campaign = conn.execute("SELECT * FROM judge_campaigns WHERE id = ?", (campaign_id,)).fetchone()
+    if campaign is None:
+        raise ValueError(f"judge_campaign {campaign_id} not found")
+
+    blockers: list[str] = []
+    warnings: list[str] = []
+
+    # Stessa guardia di substrate_preview(): allineare la matrice mentre una
+    # cella è in corso cambierebbe l'insieme delle celle sotto i piedi
+    # dell'esecuzione in corso.
+    if campaign["status"] == "running":
+        blockers.append("La campagna è in esecuzione: fermala (Interrompi) prima di allineare le ripetizioni.")
+    n_running_cells = conn.execute(
+        "SELECT COUNT(*) FROM judge_campaign_cells WHERE campaign_id = ? AND status = 'running'",
+        (campaign_id,),
+    ).fetchone()[0]
+    if n_running_cells:
+        blockers.append(f"{n_running_cells} celle risultano ancora 'running': attendi o interrompi la campagna.")
+
+    pairs = _campaign_pairs(conn, campaign_id)
+    if not pairs:
+        blockers.append("La campagna non ha ancora celle: crea prima almeno un giudice.")
+        return {
+            "campaign_id": campaign_id, "campaign_status": campaign["status"],
+            "max_existing_repetition": 0, "target_repetition": target or 1, "is_recovery": False,
+            "judges": [], "cells_to_create": [], "n_cells_to_create": 0,
+            "n_recovery_cells": 0, "n_new_level_cells": 0, "estimated_hours_total": None,
+            "blockers": blockers, "warnings": warnings, "can_align": False,
+        }
+
+    max_existing_rep = conn.execute(
+        "SELECT MAX(repetition) AS m FROM judge_campaign_cells WHERE campaign_id = ?", (campaign_id,)
+    ).fetchone()["m"] or 0
+    highest_complete = _highest_complete_repetition(conn, campaign_id, pairs)
+    is_matrix_complete = max_existing_rep > 0 and highest_complete >= max_existing_rep
+
+    if target is None:
+        target = (max_existing_rep + 1) if is_matrix_complete else max(1, max_existing_rep)
+    target = max(1, target)
+    is_recovery = target <= max_existing_rep
+
+    cells_to_create: list[dict] = []
+    for pair in pairs:
+        for rep in range(1, target + 1):
+            exists = conn.execute(
+                """SELECT 1 FROM judge_campaign_cells
+                   WHERE campaign_id = ? AND run_id = ? AND judge_model = ? AND provider_kind = ? AND repetition = ?""",
+                (campaign_id, pair["run_id"], pair["judge_model"], pair["provider_kind"], rep),
+            ).fetchone()
+            if not exists:
+                cells_to_create.append({**pair, "repetition": rep})
+
+    n_recovery_cells = sum(1 for c in cells_to_create if is_recovery or c["repetition"] < target)
+    n_new_level_cells = len(cells_to_create) - n_recovery_cells
+
+    # Matrice ripetizioni per giudice — quella che la UI mostra (B4): una riga
+    # più corta di un giudice aggiunto dopo, o rimasto indietro, si vede a
+    # colpo d'occhio invece di passare inosservata fino al capitolo scritto.
+    n_items_by_run = {
+        r["run_id"]: r["n"] for r in conn.execute(
+            "SELECT run_id, COUNT(*) AS n FROM judge_campaign_items WHERE campaign_id = ? GROUP BY run_id",
+            (campaign_id,),
+        )
+    }
+    judges_seen = sorted({(p["judge_model"], p["provider_kind"], p["provider_id"]) for p in pairs})
+    judges_out = []
+    total_estimated_seconds = 0.0
+    any_estimate_missing = False
+    for judge_model, provider_kind, provider_id in judges_seen:
+        judge_pairs = [p for p in pairs if p["judge_model"] == judge_model and p["provider_kind"] == provider_kind]
+        n_runs = len(judge_pairs)
+        reps_out = []
+        for rep in range(1, target + 1):
+            n_done = conn.execute(
+                """SELECT COUNT(*) FROM judge_campaign_cells
+                   WHERE campaign_id = ? AND judge_model = ? AND provider_kind = ? AND repetition = ? AND status = 'done'""",
+                (campaign_id, judge_model, provider_kind, rep),
+            ).fetchone()[0]
+            reps_out.append({"repetition": rep, "n_done": n_done, "n_total": n_runs})
+        judge_missing_items = sum(
+            n_items_by_run.get(c["run_id"], 0) for c in cells_to_create
+            if c["judge_model"] == judge_model and c["provider_kind"] == provider_kind
+        )
+        spi = _judge_seconds_per_item(conn, campaign_id, judge_model, provider_kind)
+        estimated_hours = (spi * judge_missing_items / 3600) if spi is not None else None
+        if judge_missing_items > 0:
+            if spi is None:
+                any_estimate_missing = True
+            else:
+                total_estimated_seconds += spi * judge_missing_items
+        judges_out.append({
+            "judge_model": judge_model, "provider_kind": provider_kind, "provider_id": provider_id,
+            "repetitions": reps_out, "n_missing_items": judge_missing_items, "estimated_hours": estimated_hours,
+        })
+
+    if not blockers and not cells_to_create:
+        warnings.append(f"Nessuna cella da creare: la matrice è già allineata alla ripetizione {target}.")
+    if any_estimate_missing:
+        warnings.append(
+            "Stima di costo non disponibile per almeno un giudice: nessuna valutazione precedente in questa "
+            "campagna da cui ricavare il tempo per item."
+        )
+
+    return {
+        "campaign_id": campaign_id, "campaign_status": campaign["status"],
+        "max_existing_repetition": max_existing_rep, "target_repetition": target, "is_recovery": is_recovery,
+        "judges": judges_out, "cells_to_create": cells_to_create,
+        "n_cells_to_create": len(cells_to_create), "n_recovery_cells": n_recovery_cells,
+        "n_new_level_cells": n_new_level_cells,
+        "estimated_hours_total": None if any_estimate_missing else total_estimated_seconds / 3600,
+        "blockers": blockers, "warnings": warnings,
+        "can_align": not blockers and len(cells_to_create) > 0,
+    }
+
+
+def align_campaign_to_repetition(conn: sqlite3.Connection, campaign_id: int, target: int | None = None) -> dict:
+    """
+    Applica repetition_plan(): crea le celle 'pending' mancanti per portare
+    OGNI coppia (giudice, run) della campagna alla ripetizione bersaglio.
+
+    Un solo primitivo copre sia «avvia la ripetizione 2 di tutti» (matrice
+    completa: target = max+1, tutte le celle sono a repetition=target) sia
+    «allinea un giudice aggiunto dopo, rimasto a 0/1 ripetizioni mentre gli
+    altri ne hanno 2» (matrice incompleta: target = ripetizione massima
+    esistente, le celle create colmano solo i buchi) — la differenza è
+    interamente nel bersaglio calcolato da repetition_plan(), non nella
+    scrittura.
+
+    NON avvia l'esecuzione (come extend_substrate()): le celle vengono create
+    in un istante, poi si usano «Avvia/Riprendi» e «Interrompi» già esistenti,
+    quante volte si vuole — è così che una ripetizione da ~20h si spezza in
+    più blocchi senza rischio, dato che la ripresa è già granulare per item
+    (evaluate_run salta ciò che è già valutato sotto la stessa versione).
+    """
+    plan = repetition_plan(conn, campaign_id, target=target)
+    if plan["blockers"]:
+        raise ValueError("; ".join(plan["blockers"]))
+    if not plan["cells_to_create"]:
+        return {**plan, "applied": False}
+
+    for cell in plan["cells_to_create"]:
+        conn.execute(
+            """INSERT OR IGNORE INTO judge_campaign_cells
+               (campaign_id, run_id, judge_model, provider_kind, provider_id, repetition, affinity, status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')""",
+            (campaign_id, cell["run_id"], cell["judge_model"], cell["provider_kind"],
+             cell.get("provider_id"), cell["repetition"], cell.get("affinity") or "hetero"),
+        )
+
+    row = conn.execute("SELECT params FROM judge_campaigns WHERE id = ?", (campaign_id,)).fetchone()
+    try:
+        params = json.loads(row["params"]) if row["params"] else {}
+    except ValueError:
+        params = {}
+    if not isinstance(params, dict):
+        params = {"_legacy_params": params}
+    # Traccia d'audit nel dato, non nella memoria di chi ha premuto il
+    # pulsante — serve alla sezione "Disegno e substrato" del cap. 8, stesso
+    # ruolo di `substrate_extensions` per l'estensione del substrato.
+    params.setdefault("repetitions_queued", []).append({
+        "at": conn.execute("SELECT strftime('%Y-%m-%dT%H:%M:%SZ','now')").fetchone()[0],
+        "target_repetition": plan["target_repetition"],
+        "n_cells_created": plan["n_cells_to_create"],
+        "n_recovery_cells": plan["n_recovery_cells"],
+        "n_new_level_cells": plan["n_new_level_cells"],
+    })
+    conn.execute(
+        "UPDATE judge_campaigns SET params = ? WHERE id = ?",
+        (json.dumps(params, ensure_ascii=False), campaign_id),
+    )
+    conn.execute(
+        "UPDATE judge_campaigns SET status = 'paused', completed_at = NULL WHERE id = ? AND status IN ('done', 'error')",
+        (campaign_id,),
+    )
+    logger.info(
+        "Campagna %d: allineata alla ripetizione %d — %d celle create (%d di recupero, %d di nuovo livello)",
+        campaign_id, plan["target_repetition"], plan["n_cells_to_create"],
+        plan["n_recovery_cells"], plan["n_new_level_cells"],
+    )
+    return {**plan, "applied": True}
+
+
+# ── Aggiunta di un giudice a campagna già congelata ────────────────────────
+
+def judges_preflight(
+    conn: sqlite3.Connection, campaign_id: int, judge_specs: list[dict],
+    settings: dict[str, str] | None = None, probe: bool = True, repetitions: int | None = None,
+) -> dict:
+    """
+    Non scrive nulla: sonda i giudici candidati con una generate() reale
+    (stesso controllo di preflight() per una campagna nuova — vedi
+    _probe_judge, motivato dal caso reale 'ollama/<modello>' che ha bruciato
+    7 celle prima di essere notato) e calcola l'affinità che avrebbero su
+    OGNI run già congelata. Il substrato non viene toccato: un giudice
+    aggiunto valuta per costruzione gli stessi item degli altri, perché le
+    celle leggono `judge_campaign_items`, non lo ridefiniscono.
+
+    `repetitions` di default = la ripetizione massima GIÀ COMPLETA degli
+    altri giudici (_highest_complete_repetition), così il nuovo giudice entra
+    allineato invece di partire indietro rispetto al resto della matrice.
+    """
+    campaign = conn.execute("SELECT * FROM judge_campaigns WHERE id = ?", (campaign_id,)).fetchone()
+    if campaign is None:
+        raise ValueError(f"judge_campaign {campaign_id} not found")
+
+    blockers: list[str] = []
+    warnings: list[str] = []
+
+    if campaign["status"] == "running":
+        blockers.append("La campagna è in esecuzione: fermala (Interrompi) prima di aggiungere un giudice.")
+    n_running_cells = conn.execute(
+        "SELECT COUNT(*) FROM judge_campaign_cells WHERE campaign_id = ? AND status = 'running'",
+        (campaign_id,),
+    ).fetchone()[0]
+    if n_running_cells:
+        blockers.append(f"{n_running_cells} celle risultano ancora 'running': attendi o interrompi la campagna.")
+
+    campaign_runs = [
+        dict(r) for r in conn.execute(
+            """SELECT DISTINCT c.run_id, r.name AS run_name, r.rag_model
+               FROM judge_campaign_cells c JOIN runs r ON r.id = c.run_id
+               WHERE c.campaign_id = ? ORDER BY c.run_id""",
+            (campaign_id,),
+        )
+    ]
+    if not campaign_runs:
+        blockers.append("La campagna non ha ancora run congelate.")
+
+    if repetitions is None:
+        repetitions = max(1, _highest_complete_repetition(conn, campaign_id))
+    repetitions = max(1, repetitions)
+
+    if not judge_specs:
+        blockers.append("Nessun giudice specificato")
+
+    if probe and settings is None:
+        settings = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings").fetchall()}
+
+    existing = {
+        (r["judge_model"], r["provider_kind"]) for r in conn.execute(
+            "SELECT DISTINCT judge_model, provider_kind FROM judge_campaign_cells WHERE campaign_id = ?",
+            (campaign_id,),
+        )
+    }
+    aliases = model_identity._load_aliases(conn)
+
+    judges_out: list[dict] = []
+    seen_in_request = set()
+    for spec in judge_specs:
+        judge_model = (spec.get("judge_model") or "").strip()
+        provider_kind = spec.get("provider_kind")
+        if not judge_model:
+            blockers.append("Un giudice non ha un modello specificato")
+            continue
+        key = (judge_model, provider_kind)
+        if key in existing:
+            blockers.append(f"Il giudice '{judge_model}' ({provider_kind}) è già presente in questa campagna")
+            continue
+        if key in seen_in_request:
+            blockers.append(f"Giudice duplicato nella richiesta: '{judge_model}' ({provider_kind})")
+            continue
+        seen_in_request.add(key)
+
+        ok, error, fatal = True, "", False
+        if probe and campaign_runs:
+            ok, error, fatal = _probe_judge(conn, spec, settings or {})
+
+        affinity_cells = [
+            {"run_id": run["run_id"], "run_name": run["run_name"], "rag_model": run["rag_model"],
+             "affinity": model_identity.affinity(judge_model, run["rag_model"], conn, aliases)}
+            for run in campaign_runs
+        ]
+        n_hetero = sum(1 for c in affinity_cells if c["affinity"] == "hetero")
+        entry = {
+            "judge_model": judge_model, "provider_kind": provider_kind, "provider_id": spec.get("provider_id"),
+            "probe_ok": ok, "probe_error": error, "affinity_cells": affinity_cells,
+            # Riga priva di diagonale per costruzione (§4.10.5): il valutatore
+            # esterno non condivide base_id/famiglia con NESSUN generatore
+            # della campagna.
+            "is_external": bool(affinity_cells) and n_hetero == len(affinity_cells),
+            "n_cells": len(campaign_runs) * repetitions,
+        }
+        judges_out.append(entry)
+        if not ok:
+            label = f"Giudice '{judge_model}' ({provider_kind})"
+            if fatal:
+                blockers.append(f"{label} non risponde: {error}")
+            else:
+                warnings.append(
+                    f"{label}: nessuna risposta entro {_PROBE_TIMEOUT_SEC}s ({error}). "
+                    "Può essere solo un caricamento lento del modello — se invece è irraggiungibile, "
+                    "tutte le sue celle finiranno in errore."
+                )
+
+    return {
+        "campaign_id": campaign_id, "repetitions": repetitions,
+        "runs": campaign_runs, "judges": judges_out,
+        "blockers": blockers, "warnings": warnings,
+        "can_add": not blockers and bool(judges_out),
+    }
+
+
+def add_judges_to_campaign(
+    conn: sqlite3.Connection, campaign_id: int, judge_specs: list[dict],
+    settings: dict[str, str] | None = None, repetitions: int | None = None, probe: bool = True,
+) -> dict:
+    """
+    Applica judges_preflight(): crea le celle 'pending' dei giudici candidati
+    sul substrato GIÀ congelato (nessuna riga di `judge_campaign_items` viene
+    toccata). Registrato in `judge_campaigns.params` sotto `judges_added`: un
+    giudice aggiunto a campagna avviata è una deviazione dal disegno
+    iniziale e va dichiarata (cap. 8 §1), non solo desumibile dai timestamp.
+    """
+    plan = judges_preflight(conn, campaign_id, judge_specs, settings=settings, probe=probe, repetitions=repetitions)
+    if plan["blockers"]:
+        raise ValueError("; ".join(plan["blockers"]))
+    if not plan["judges"]:
+        return {**plan, "applied": False, "n_cells_created": 0}
+
+    n_cells_created = 0
+    added_summary = []
+    for judge in plan["judges"]:
+        affinity_by_run = {c["run_id"]: c["affinity"] for c in judge["affinity_cells"]}
+        for run in plan["runs"]:
+            run_id = run["run_id"]
+            aff = affinity_by_run.get(run_id, "hetero")
+            for rep in range(1, plan["repetitions"] + 1):
+                conn.execute(
+                    """INSERT OR IGNORE INTO judge_campaign_cells
+                       (campaign_id, run_id, judge_model, provider_kind, provider_id, repetition, affinity, status)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')""",
+                    (campaign_id, run_id, judge["judge_model"], judge["provider_kind"],
+                     judge.get("provider_id"), rep, aff),
+                )
+                n_cells_created += 1
+        added_summary.append({
+            "judge_model": judge["judge_model"], "provider_kind": judge["provider_kind"],
+            "n_cells": judge["n_cells"], "is_external": judge["is_external"],
+        })
+
+    row = conn.execute("SELECT params FROM judge_campaigns WHERE id = ?", (campaign_id,)).fetchone()
+    try:
+        params = json.loads(row["params"]) if row["params"] else {}
+    except ValueError:
+        params = {}
+    if not isinstance(params, dict):
+        params = {"_legacy_params": params}
+    params.setdefault("judges_added", []).append({
+        "at": conn.execute("SELECT strftime('%Y-%m-%dT%H:%M:%SZ','now')").fetchone()[0],
+        "judges": added_summary, "repetitions": plan["repetitions"],
+    })
+    existing_specs = params.get("judge_specs")
+    if isinstance(existing_specs, list):
+        for judge in plan["judges"]:
+            existing_specs.append({
+                "judge_model": judge["judge_model"], "provider_kind": judge["provider_kind"],
+                "provider_id": judge.get("provider_id"),
+            })
+    conn.execute(
+        "UPDATE judge_campaigns SET params = ? WHERE id = ?",
+        (json.dumps(params, ensure_ascii=False), campaign_id),
+    )
+    conn.execute(
+        "UPDATE judge_campaigns SET status = 'paused', completed_at = NULL WHERE id = ? AND status IN ('done', 'error')",
+        (campaign_id,),
+    )
+    logger.info(
+        "Campagna %d: aggiunti %d giudici (%s), %d celle create",
+        campaign_id, len(plan["judges"]), [j["judge_model"] for j in plan["judges"]], n_cells_created,
+    )
+    return {**plan, "applied": True, "n_cells_created": n_cells_created}
 
 
 # ── Estensione del substrato congelato ──────────────────────────────────────
