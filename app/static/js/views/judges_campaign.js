@@ -589,7 +589,10 @@ function _renderCampaignCellsTable(campaign) {
               <td class="text-mono">${c.repetition}</td>
               <td>${statusIcon[c.status] || c.status} ${esc(c.status)}${c.error ? ` <span title="${esc(c.error)}" style="color:var(--red)">ⓘ</span>` : ""}</td>
               <td class="text-mono">${c.status === "running" && c.n_scored_live != null ? `${c.n_scored_live}/${c.n_items}` : (c.n_done || 0)}</td>
-              <td>${c.status === "error" ? `<button class="btn-secondary btn-sm" onclick="retryCampaignCell(${campaign.id}, ${c.id})">Riprova</button>` : ""}</td>
+              <td>
+                ${c.status === "error" ? `<button class="btn-secondary btn-sm" onclick="retryCampaignCell(${campaign.id}, ${c.id})">Riprova</button>` : ""}
+                ${c.n_failed > 0 ? `<button class="btn-danger btn-sm" onclick="openPurgeCellModal(${campaign.id}, ${c.id}, ${c.n_failed})" title="Cancella le valutazioni con punteggio -1 (nessun giudizio) e riaccoda la cella per la rivalutazione">Ripulisci e riaccoda</button>` : ""}
+              </td>
             </tr>`).join("")}
         </tbody>
       </table>
@@ -645,49 +648,91 @@ async function retryCampaignCell(campaignId, cellId) {
   } catch (e) { toast(e.message, "error"); }
 }
 
-// ── Diagnostica ripetizioni (L2) ─────────────────────────────────────────
+// ── Ripulitura di una cella bloccata su punteggio -1 ────────────────────────
+// Un giudice che non produce mai un JSON interpretabile (es. un modello
+// 'thinking' prima del fix del client) lascia una riga -1 per item: senza
+// cancellarle, evaluate_run() le tratta come "già valutate" e le salta,
+// riproducendo lo stesso fallimento anche dopo aver corretto la causa.
+
+function openPurgeCellModal(campaignId, cellId, nFailed) {
+  openModal(`
+    <div class="modal-title">Ripulisci cella</div>
+    <div class="text-muted" style="font-size:12px;margin-bottom:10px">
+      Cancella le <b>${nFailed}</b> valutazioni con punteggio -1 (nessun giudizio prodotto) di questa
+      cella e la riporta a 'pending' per la rivalutazione. Non tocca alcun punteggio valido, nemmeno
+      gli 0 legittimi (uno 0 è un giudizio, non la sentinella di "nessun giudizio").
+    </div>
+    <div class="text-muted" style="font-size:12px;margin-bottom:10px;color:var(--red)">
+      Azione distruttiva sui dati sperimentali: le ${nFailed} righe cancellate non sono recuperabili.
+    </div>
+    <div class="btn-row" style="margin-top:12px">
+      <button class="btn-danger" onclick="confirmPurgeCell(${campaignId}, ${cellId})">Cancella ${nFailed} valutazioni</button>
+      <button class="btn-secondary" onclick="closeModal()">Annulla</button>
+    </div>
+  `);
+}
+
+async function confirmPurgeCell(campaignId, cellId) {
+  try {
+    const res = await API.purgeCampaignCell(_campaignState.pid, campaignId, cellId);
+    closeModal();
+    if (!res.applied) {
+      toast("Nessuna valutazione -1 da cancellare per questa cella", "info");
+      return;
+    }
+    toast(`${res.n_purged} valutazioni cancellate, cella riaccodata — premi «Riprendi»`, "success");
+    await openCampaignDetail(campaignId);
+  } catch (e) { toast(e.message, "error"); }
+}
+
+// ── Diagnostica ripetizioni (L2) e matrice ripetizioni ─────────────────────
+//
+// Un solo pannello (#jc-campaign-repetitions) mostra, in ordine: la matrice
+// ripetizioni per giudice (con «Porta tutti alla ripetizione N» e «Aggiungi
+// giudice» — services/judge_campaign.py::repetition_plan/align_campaign_to_
+// repetition/judges_preflight/add_judges_to_campaign), poi la tabella
+// "ripetizioni mancanti" già esistente per il caso per-singola-coppia.
 
 async function _renderRepetitionDiagnostics(pid, campaignId) {
   const el = document.getElementById("jc-campaign-repetitions");
   if (!el) return;
-  let diag = [];
-  try {
-    diag = await API.campaignRepetitionDiagnostics(pid, campaignId);
-  } catch (e) {
-    el.innerHTML = "";
-    return;
-  }
-  if (!diag.length) { el.innerHTML = ""; return; }
 
-  const missing = diag.filter(d => !d.l2_estimable);
-  if (!missing.length) {
-    el.innerHTML = `<div class="text-muted" style="font-size:12px">Tutte le coppie (giudice, run) completate hanno almeno 2 ripetizioni: la stabilità test-retest (L2) è stimabile.</div>`;
-    return;
+  const [plan, diag] = await Promise.all([
+    API.campaignRepetitionPlan(pid, campaignId).catch(() => null),
+    API.campaignRepetitionDiagnostics(pid, campaignId).catch(() => []),
+  ]);
+
+  const matrixHtml = plan ? _renderRepetitionMatrixHtml(campaignId, plan) : "";
+
+  let missingHtml = "";
+  if (diag.length) {
+    const missing = diag.filter(d => !d.l2_estimable);
+    missingHtml = missing.length ? `
+      <div class="card" style="margin-top:16px">
+        <div class="panel-header"><span class="panel-title">⚠ Ripetizioni mancanti</span></div>
+        <div class="text-muted" style="font-size:12px;margin-bottom:10px">
+          Senza almeno 2 valutazioni indipendenti dello stesso giudice sulla stessa run, la stabilità
+          test-retest (il pavimento di rumore contro cui leggere l'accordo) non è stimabile.
+        </div>
+        <div class="results-table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Giudice</th><th>Run</th><th>Ripetizioni</th><th></th></tr></thead>
+            <tbody>
+              ${missing.map(d => `
+                <tr>
+                  <td class="text-mono">${esc(d.judge_model)}</td>
+                  <td>${esc(d.run_name)}</td>
+                  <td class="text-mono">${d.n_done_repetitions}</td>
+                  <td><button class="btn-secondary btn-sm" onclick='_queueRepetition(${campaignId}, ${JSON.stringify(d.judge_model)}, ${JSON.stringify(d.provider_kind)}, ${d.provider_id ?? "null"}, ${d.run_id})'>Avvia ripetizione</button></td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    ` : `<div class="text-muted" style="font-size:12px;margin-top:16px">Tutte le coppie (giudice, run) completate hanno almeno 2 ripetizioni: la stabilità test-retest (L2) è stimabile.</div>`;
   }
 
-  el.innerHTML = `
-    <div class="card">
-      <div class="panel-header"><span class="panel-title">⚠ Ripetizioni mancanti</span></div>
-      <div class="text-muted" style="font-size:12px;margin-bottom:10px">
-        Senza almeno 2 valutazioni indipendenti dello stesso giudice sulla stessa run, la stabilità
-        test-retest (il pavimento di rumore contro cui leggere l'accordo) non è stimabile.
-      </div>
-      <div class="results-table-wrap">
-        <table class="data-table">
-          <thead><tr><th>Giudice</th><th>Run</th><th>Ripetizioni</th><th></th></tr></thead>
-          <tbody>
-            ${missing.map(d => `
-              <tr>
-                <td class="text-mono">${esc(d.judge_model)}</td>
-                <td>${esc(d.run_name)}</td>
-                <td class="text-mono">${d.n_done_repetitions}</td>
-                <td><button class="btn-secondary btn-sm" onclick='_queueRepetition(${campaignId}, ${JSON.stringify(d.judge_model)}, ${JSON.stringify(d.provider_kind)}, ${d.provider_id ?? "null"}, ${d.run_id})'>Avvia ripetizione</button></td>
-              </tr>`).join("")}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  `;
+  el.innerHTML = matrixHtml + missingHtml;
 }
 
 async function _queueRepetition(campaignId, judgeModel, providerKind, providerId, runId) {
@@ -697,6 +742,298 @@ async function _queueRepetition(campaignId, judgeModel, providerKind, providerId
     });
     toast("Ripetizione accodata", "success");
     await startCampaignRun(campaignId);
+  } catch (e) { toast(e.message, "error"); }
+}
+
+function _renderRepetitionMatrixHtml(campaignId, plan) {
+  if (!plan.judges.length) return "";
+  const maxRep = plan.target_repetition;
+  const header = Array.from({ length: maxRep }, (_, i) => `<th class="text-mono">rip. ${i + 1}</th>`).join("");
+  const rows = plan.judges.map(j => {
+    const cells = Array.from({ length: maxRep }, (_, i) => {
+      const r = j.repetitions.find(x => x.repetition === i + 1);
+      if (!r || r.n_total === 0) return `<td class="text-mono text-muted">—</td>`;
+      const complete = r.n_done >= r.n_total;
+      const color = complete ? "var(--green)" : (r.n_done > 0 ? "var(--yellow)" : "var(--text-3)");
+      return `<td class="text-mono" style="color:${color}">${r.n_done}/${r.n_total}</td>`;
+    }).join("");
+    return `<tr><td class="text-mono">${esc(j.judge_model)}</td>${cells}</tr>`;
+  }).join("");
+
+  const alignBtn = plan.can_align
+    ? `<button class="btn-primary btn-sm" onclick="openRepetitionAlignModal(${campaignId})">
+         Porta tutti alla ripetizione ${plan.target_repetition}
+       </button>`
+    : "";
+
+  return `
+    <div class="card">
+      <div class="panel-header">
+        <span class="panel-title">Matrice ripetizioni</span>
+        <div class="btn-row">
+          ${alignBtn}
+          <button class="btn-secondary btn-sm" onclick="openAddJudgeModal(${campaignId})">Aggiungi giudice</button>
+        </div>
+      </div>
+      <div class="text-muted" style="font-size:11px;margin-bottom:8px">
+        Una riga più corta di un giudice aggiunto dopo, o rimasto indietro, si vede qui prima di
+        finire nel capitolo.
+      </div>
+      <div class="results-table-wrap">
+        <table class="data-table">
+          <thead><tr><th>Giudice</th>${header}</tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+      ${plan.warnings.length ? `<div class="text-muted" style="font-size:11px;margin-top:8px;color:var(--yellow)">${plan.warnings.map(w => `⚠ ${esc(w)}`).join("<br>")}</div>` : ""}
+    </div>
+  `;
+}
+
+// ── Allineamento della matrice a una ripetizione bersaglio ─────────────────
+
+async function openRepetitionAlignModal(campaignId) {
+  const pid = _campaignState.pid;
+  openModal(`<div class="modal-title">Allinea ripetizioni</div><div class="spinner"></div>`);
+  let plan;
+  try {
+    plan = await API.campaignRepetitionPlan(pid, campaignId);
+  } catch (e) {
+    openModal(`
+      <div class="modal-title">Allinea ripetizioni</div>
+      <div class="empty-state">Errore: ${esc(e.message)}</div>
+      <div class="btn-row" style="margin-top:12px"><button class="btn-secondary" onclick="closeModal()">Chiudi</button></div>
+    `);
+    return;
+  }
+  _renderRepetitionAlignModal(campaignId, plan);
+}
+
+function _renderRepetitionAlignModal(campaignId, plan) {
+  const blockers = plan.blockers.length
+    ? `<div class="empty-state" style="border-color:var(--red);color:var(--red)">
+        <b>Non è possibile procedere:</b><ul style="margin:6px 0 0 18px">${plan.blockers.map(b => `<li>${esc(b)}</li>`).join("")}</ul>
+      </div>` : "";
+  const warnings = plan.warnings.length
+    ? `<div class="text-muted" style="font-size:12px;margin:8px 0;color:var(--yellow)">${plan.warnings.map(w => `⚠ ${esc(w)}`).join("<br>")}</div>` : "";
+  const hours = plan.estimated_hours_total != null ? `~${plan.estimated_hours_total.toFixed(1)} h stimate` : "stima non disponibile";
+
+  openModal(`
+    <div class="modal-title">Porta tutti alla ripetizione ${plan.target_repetition}</div>
+    <div class="text-muted" style="font-size:12px;margin-bottom:10px">
+      ${plan.is_recovery
+        ? "Colma le celle mancanti alla ripetizione più alta esistente (recupero — tipicamente un giudice aggiunto dopo, o rimasto indietro), senza aprire un livello nuovo."
+        : "Apre una nuova ripetizione su tutte le coppie (giudice, run) della campagna."}
+      Le celle vengono create come 'pending': non avvia l'esecuzione — premi poi «Avvia»/«Riprendi»,
+      quante volte serve. È così che una ripetizione lunga si spezza in più blocchi senza rischio: la
+      ripresa è granulare per item, non per cella.
+    </div>
+    ${blockers}${warnings}
+    <div class="text-muted" style="font-size:12px;margin-bottom:10px">
+      <b>${plan.n_cells_to_create}</b> celle da creare
+      (${plan.n_recovery_cells} di recupero, ${plan.n_new_level_cells} di nuovo livello) — ${hours}.
+    </div>
+    <div class="btn-row" style="margin-top:12px">
+      ${plan.can_align ? `<button class="btn-primary" onclick="confirmRepetitionAlign(${campaignId})">Conferma</button>` : ""}
+      <button class="btn-secondary" onclick="closeModal()">Annulla</button>
+    </div>
+  `);
+}
+
+async function confirmRepetitionAlign(campaignId) {
+  const pid = _campaignState.pid;
+  try {
+    const res = await API.campaignRepetitionsAlign(pid, campaignId, {});
+    closeModal();
+    if (!res.applied) {
+      toast("Nessuna cella da creare: la matrice era già allineata", "info");
+      return;
+    }
+    toast(`${res.n_cells_to_create} celle create alla ripetizione ${res.target_repetition} — premi «Riprendi»`, "success");
+    await renderCampaignSection(pid);
+    await openCampaignDetail(campaignId);
+  } catch (e) { toast(e.message, "error"); }
+}
+
+// ── Aggiunta di un giudice a campagna già congelata (§4.10.5) ──────────────
+// Stesso selettore a due colonne della creazione campagna (_judgeGroups()),
+// ma su uno stato indipendente: qui si aggiungono giudici a una campagna già
+// esistente, non se ne definiscono di nuovi per una campagna da creare.
+
+let _addJudgeSpecs = [];
+let _addJudgeCollapsedGroups = new Set();
+
+function _moveJudgeToAddSelected(providerId, kind, model) {
+  const already = _addJudgeSpecs.some(s => s.judge_model === model && (s.provider_id ?? null) === providerId);
+  if (already) return;
+  _addJudgeSpecs.push({ judge_model: model, provider_kind: kind, provider_id: providerId });
+  _renderAddJudgeSelector();
+}
+
+function _removeAddJudgeSpec(i) {
+  _addJudgeSpecs.splice(i, 1);
+  _renderAddJudgeSelector();
+}
+
+function _toggleAddJudgeGroup(key) {
+  if (_addJudgeCollapsedGroups.has(key)) _addJudgeCollapsedGroups.delete(key);
+  else _addJudgeCollapsedGroups.add(key);
+  _renderAddJudgeSelector();
+}
+
+function _renderAddJudgeSelector() {
+  const el = document.getElementById("addj-judge-selector");
+  if (!el) return;
+  const selectedKeys = new Set(_addJudgeSpecs.map(s => `${s.provider_id ?? "default"}::${s.judge_model}`));
+  const groups = _judgeGroups();
+
+  const leftHtml = groups.length ? groups.map(g => {
+    const collapsed = _addJudgeCollapsedGroups.has(g.key);
+    const available = g.models.filter(m => !selectedKeys.has(`${g.id ?? "default"}::${m}`));
+    const idArg = g.id ?? "null";
+    return `
+      <div class="jsel-group">
+        <div class="jsel-group-header" onclick="_toggleAddJudgeGroup('${g.key}')">
+          <span class="jsel-chevron">${collapsed ? "▸" : "▾"}</span>
+          <span>${esc(g.label)}</span>
+          <span class="text-muted" style="font-size:11px;margin-left:auto">${available.length}</span>
+        </div>
+        ${collapsed ? "" : (available.length
+          ? available.map(m => `
+              <div class="jsel-row">
+                <button class="jsel-arrow" title="Aggiungi" onclick='_moveJudgeToAddSelected(${idArg}, ${JSON.stringify(g.kind)}, ${JSON.stringify(m)})'>→</button>
+                <span class="text-mono">${esc(m)}</span>
+              </div>`).join("")
+          : `<div class="jsel-empty">${g.id != null ? "Nessun modello dichiarato — aggiungine in Provider LLM" : "—"}</div>`)}
+      </div>
+    `;
+  }).join("") : `<div class="jsel-empty">Nessun provider registrato — vai in Impostazioni → Provider LLM.</div>`;
+
+  const rightHtml = _addJudgeSpecs.length
+    ? _addJudgeSpecs.map((s, i) => `
+        <div class="jsel-row">
+          <button class="jsel-arrow" title="Rimuovi" onclick="_removeAddJudgeSpec(${i})">←</button>
+          <span class="text-mono">${esc(s.judge_model)}</span>
+          <span class="text-muted" style="font-size:11px;margin-left:auto">${esc(PROVIDER_KIND_LABELS[s.provider_kind] || s.provider_kind)}</span>
+        </div>`).join("")
+    : `<div class="jsel-empty">Nessun giudice selezionato.</div>`;
+
+  el.innerHTML = `
+    <div class="jsel-columns">
+      <div class="jsel-col">
+        <div class="jsel-col-title">Disponibili</div>
+        <div class="jsel-col-body">${leftHtml}</div>
+      </div>
+      <div class="jsel-col">
+        <div class="jsel-col-title">Da aggiungere</div>
+        <div class="jsel-col-body">${rightHtml}</div>
+      </div>
+    </div>
+  `;
+}
+
+function openAddJudgeModal(campaignId) {
+  _addJudgeSpecs = [];
+  _addJudgeCollapsedGroups = new Set();
+  openModal(`
+    <div class="modal-title">Aggiungi giudice alla campagna</div>
+    <div class="text-muted" style="font-size:12px;margin-bottom:10px">
+      Il giudice valuta lo STESSO substrato congelato degli altri — nessun item viene ridefinito.
+      Utile per il valutatore esterno di §4.10.5: un giudice che non condivide famiglia con nessun
+      generatore fornisce una stima di severità non contaminata dall'auto-valutazione (riga senza
+      diagonale per costruzione).
+    </div>
+    <div class="form-group">
+      <label>Giudici da aggiungere</label>
+      <div id="addj-judge-selector"></div>
+    </div>
+    <div class="form-group">
+      <label>Ripetizioni</label>
+      <input id="addj-repetitions" type="number" min="1" max="5" class="form-control" style="width:80px" placeholder="auto" />
+      <div class="text-muted" style="font-size:11px;margin-top:4px">
+        Vuoto = si allinea alla ripetizione massima già completa degli altri giudici, invece di
+        partire indietro rispetto al resto della matrice.
+      </div>
+    </div>
+    <div id="addj-preflight-result"></div>
+    <div class="btn-row" style="margin-top:12px">
+      <button class="btn-primary" onclick="runAddJudgePreflight(${campaignId})">Verifica (preflight)</button>
+      <button class="btn-secondary" onclick="closeModal()">Annulla</button>
+    </div>
+  `);
+  _renderAddJudgeSelector();
+}
+
+async function runAddJudgePreflight(campaignId) {
+  const pid = _campaignState.pid;
+  const el = document.getElementById("addj-preflight-result");
+  if (!_addJudgeSpecs.length) { toast("Aggiungi almeno un giudice", "warning"); return; }
+  const repRaw = document.getElementById("addj-repetitions").value.trim();
+  const body = { judge_specs: _addJudgeSpecs };
+  if (repRaw) body.repetitions = Number(repRaw);
+
+  el.innerHTML = `<div class="spinner"></div>`;
+  try {
+    const pre = await API.campaignJudgesPreflight(pid, campaignId, body);
+    el.innerHTML = _renderAddJudgePreflightResult(campaignId, pre);
+  } catch (e) {
+    el.innerHTML = `<div class="empty-state">Errore: ${esc(e.message)}</div>`;
+  }
+}
+
+function _renderAddJudgePreflightResult(campaignId, pre) {
+  const blockers = pre.blockers.length
+    ? `<div class="empty-state" style="border-color:var(--red);color:var(--red)">
+        <b>Bloccanti:</b><ul style="margin:6px 0 0 18px">${pre.blockers.map(b => `<li>${esc(b)}</li>`).join("")}</ul>
+      </div>` : "";
+  const warnings = pre.warnings.length
+    ? `<div class="text-muted" style="font-size:12px;margin:8px 0;color:var(--yellow)">${pre.warnings.map(w => `⚠ ${esc(w)}`).join("<br>")}</div>` : "";
+
+  const rows = pre.judges.map(j => {
+    const affs = j.affinity_cells.map(c => c.affinity);
+    const externalNote = j.is_external
+      ? `<span style="color:var(--green)">esterno — nessuna diagonale (§4.10.5)</span>`
+      : `<span class="text-muted">condivide famiglia con almeno un generatore</span>`;
+    return `
+      <tr>
+        <td class="text-mono">${esc(j.judge_model)}</td>
+        <td style="color:var(${j.probe_ok ? "--green" : "--red"})">${j.probe_ok ? "✓ risponde" : esc(j.probe_error || "nessuna risposta")}</td>
+        <td>${affs.map(a => _affinityChip(a)).join(" ")}</td>
+        <td>${externalNote}</td>
+        <td class="text-mono">${j.n_cells}</td>
+      </tr>`;
+  }).join("");
+
+  const totalCells = pre.judges.reduce((s, j) => s + j.n_cells, 0);
+
+  return `
+    ${blockers}${warnings}
+    ${pre.judges.length ? `
+      <div class="results-table-wrap" style="margin:10px 0">
+        <table class="data-table">
+          <thead><tr><th>Giudice</th><th>Risposta</th><th>Affinità per run</th><th></th><th>Celle</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>` : ""}
+    <div class="btn-row" style="margin-top:10px">
+      ${pre.can_add
+        ? `<button class="btn-primary" onclick="confirmAddJudges(${campaignId})">Aggiungi (${totalCells} celle, ${pre.repetitions} ripetizion${pre.repetitions === 1 ? "e" : "i"})</button>`
+        : `<span class="text-muted" style="font-size:12px">Risolvi i bloccanti prima di procedere.</span>`}
+    </div>
+  `;
+}
+
+async function confirmAddJudges(campaignId) {
+  const pid = _campaignState.pid;
+  const repRaw = document.getElementById("addj-repetitions")?.value.trim();
+  const body = { judge_specs: _addJudgeSpecs };
+  if (repRaw) body.repetitions = Number(repRaw);
+  try {
+    const res = await API.campaignAddJudges(pid, campaignId, body);
+    closeModal();
+    toast(`${res.judges.length} giudici aggiunti, ${res.n_cells_created} celle create — premi «Riprendi»`, "success");
+    await renderCampaignSection(pid);
+    await openCampaignDetail(campaignId);
   } catch (e) { toast(e.message, "error"); }
 }
 

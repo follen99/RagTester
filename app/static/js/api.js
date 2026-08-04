@@ -142,6 +142,16 @@ const API = {
   campaignSubstrateExtend: (pid, cid, body) => API.post(`/api/projects/${pid}/judges/campaign/${cid}/substrate/extend`, body || {}),
   campaignRepetitionDiagnostics: (pid, cid) => API.get(`/api/projects/${pid}/judges/campaign/${cid}/repetition-diagnostics`),
   queueCampaignRepetitions: (pid, cid, body) => API.post(`/api/projects/${pid}/judges/campaign/${cid}/repetitions`, body),
+  // Allineamento della matrice a una ripetizione bersaglio (un solo giudice
+  // aggiunto dopo o l'intera campagna) — services/judge_campaign.py::align_campaign_to_repetition
+  campaignRepetitionPlan: (pid, cid, target) =>
+    API.get(`/api/projects/${pid}/judges/campaign/${cid}/repetition-plan${target ? `?target=${target}` : ""}`),
+  campaignRepetitionsAlign: (pid, cid, body) => API.post(`/api/projects/${pid}/judges/campaign/${cid}/repetitions/align`, body || {}),
+  // Aggiunta di un giudice a campagna già congelata (§4.10.5)
+  campaignJudgesPreflight: (pid, cid, body) => API.post(`/api/projects/${pid}/judges/campaign/${cid}/judges/preflight`, body),
+  campaignAddJudges: (pid, cid, body) => API.post(`/api/projects/${pid}/judges/campaign/${cid}/judges`, body),
+  // Ripulitura di una cella bloccata su punteggio -1 (es. giudice 'thinking' pre-fix)
+  purgeCampaignCell: (pid, cid, cellId) => API.post(`/api/projects/${pid}/judges/campaign/${cid}/cells/${cellId}/purge`, { confirm: true }),
   campaignStats: (pid, cid, metric, repetition) =>
     API.get(`/api/projects/${pid}/judges/campaign/${cid}/stats?metric=${encodeURIComponent(metric)}&repetition=${repetition}`),
   campaignNoiseFloor: (pid, cid, judgeModel, metric) =>
