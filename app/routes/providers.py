@@ -45,7 +45,7 @@ def _parse_api_keys(raw: str | None) -> list[dict]:
     return parsed if isinstance(parsed, list) else []
 
 
-def _merge_api_keys(existing_raw: str | None, incoming: list) -> list[dict]:
+def _merge_api_keys(existing_raw: str | None, incoming: list, legacy_key: str | None = None) -> list[dict]:
     """
     Fonde l'elenco chiavi in arrivo con quello salvato, POSIZIONE per
     posizione — stesso trattamento anti-sovrascrittura del singolo `api_key`
@@ -54,8 +54,17 @@ def _merge_api_keys(existing_raw: str | None, incoming: list) -> list[dict]:
     a quella posizione, così etichetta o interruttore si possono cambiare
     senza reincollare la chiave. Una posizione NUOVA (oltre la lunghezza di
     quella salvata) richiede un valore reale: non c'è nulla da cui ricadere.
+
+    `legacy_key`: il singolo `api_key` di un provider che non ha MAI popolato
+    `api_keys` (i due provider preesistenti alla rotazione, es. 'Google
+    Free'). Senza questo, aggiungere una seconda chiave dall'editor
+    obbligherebbe a reincollare la prima, che il form mostra comunque già
+    mascherata in posizione 0 — la UI e il backend devono concordare su cosa
+    rappresenta quella riga.
     """
     existing = _parse_api_keys(existing_raw)
+    if not existing and legacy_key:
+        existing = [{"label": "", "key": legacy_key, "enabled": True}]
     merged = []
     for i, entry in enumerate(incoming or []):
         if not isinstance(entry, dict):
@@ -97,13 +106,21 @@ def _row_to_dict(row) -> dict:
     # Elenco chiavi (rotazione multi-chiave, agosto 2026): mai il valore in
     # chiaro, solo etichetta/interruttore/mascheratura — stesso trattamento
     # del singolo `api_key` legacy sotto.
+    parsed_keys = _parse_api_keys(d.get("api_keys"))
+    if not parsed_keys and d.get("api_key"):
+        # Provider con solo il singolo `api_key` legacy (mai popolato
+        # `api_keys`, es. i provider preesistenti alla rotazione): mostrato
+        # come prima riga dell'editor, così aggiungerne una seconda non
+        # richiede di reincollare la prima — vedi _merge_api_keys/legacy_key
+        # per il lato scrittura, che deve concordare su cosa rappresenta.
+        parsed_keys = [{"label": "", "key": d.get("api_key"), "enabled": True}]
     d["api_keys"] = [
         {
             "label": k.get("label") or "",
             "enabled": bool(k.get("enabled", True)),
             "masked": _mask_key(k.get("key")),
         }
-        for k in _parse_api_keys(d.get("api_keys"))
+        for k in parsed_keys
     ]
     # Non esporre mai la api_key in chiaro al frontend, stesso trattamento di
     # google_api_key in routes/settings.py.
@@ -186,7 +203,7 @@ def update_provider(provider_id: int):
             params.append(str(data["base_url"]).strip())
         if "api_keys" in data:
             try:
-                merged = _merge_api_keys(row["api_keys"], data["api_keys"] or [])
+                merged = _merge_api_keys(row["api_keys"], data["api_keys"] or [], legacy_key=row["api_key"])
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
             updates.append("api_keys = ?")
