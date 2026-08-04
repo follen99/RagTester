@@ -1376,3 +1376,71 @@ def requeue_cell(conn: sqlite3.Connection, campaign_id: int, cell_id: int) -> bo
         (cell_id, campaign_id),
     )
     return cur.rowcount > 0
+
+
+# ── Ripulitura delle celle fallite (φ = 100%) ──────────────────────────────
+
+def purge_cell_evaluations(conn: sqlite3.Connection, campaign_id: int, cell_id: int) -> dict:
+    """
+    Cancella dalla versione di una cella le sole righe con TUTTI e quattro i
+    punteggi a -1 (⊥, "nessun giudizio" — mai un giudizio legittimo, §4.8) e
+    riporta la cella a 'pending' per la rivalutazione.
+
+    Serve dopo il fix del client sui giudici 'thinking' (_coalesce_reasoning
+    in llm_client.py): senza cancellare queste righe, evaluate_run() le
+    tratterebbe come "già valutate" sotto quella versione e le salterebbe,
+    riproducendo lo stesso fallimento invece di correggerlo — è il caso reale
+    di qwen3.5:4b-q4_K_M e qwen3.5:0.8b-q8_0, 100/100 item a -1 su ogni run.
+
+    Non tocca alcun punteggio valido, nemmeno gli 0 legittimi: un 0 ha almeno
+    un campo diverso da -1 (o è stato assegnato dal giudice come giudizio
+    vero e proprio), quindi non soddisfa il WHERE.
+    """
+    cell = conn.execute(
+        "SELECT * FROM judge_campaign_cells WHERE id = ? AND campaign_id = ?",
+        (cell_id, campaign_id),
+    ).fetchone()
+    if cell is None:
+        raise ValueError("Cella non trovata in questa campagna")
+    version_id = cell["evaluation_version_id"]
+    if version_id is None:
+        return {"cell_id": cell_id, "n_purged": 0, "applied": False}
+
+    n_purged = conn.execute(
+        """DELETE FROM evaluations
+           WHERE evaluation_version_id = ?
+             AND answer_correctness = -1 AND context_relevance = -1
+             AND faithfulness = -1 AND answer_relevance = -1""",
+        (version_id,),
+    ).rowcount
+
+    if n_purged == 0:
+        return {"cell_id": cell_id, "n_purged": 0, "applied": False}
+
+    # Conteggio VERO dopo la cancellazione (vedi _version_counts), non 0
+    # cablato: se restassero righe valide sotto la stessa versione (caso non
+    # osservato ma non escluso in astratto), il riepilogo continua a
+    # rifletterle invece di azzerarle per errore.
+    counts = _version_counts(conn, version_id)
+    conn.execute(
+        """UPDATE judge_campaign_cells
+           SET status = 'pending', error = NULL, n_done = ?, n_failed = ?, completed_at = NULL
+           WHERE id = ?""",
+        (counts["n_scored"], counts["n_failed"], cell_id),
+    )
+    conn.execute(
+        "UPDATE evaluation_versions SET status = 'pending', completed_at = NULL WHERE id = ?",
+        (version_id,),
+    )
+    # Stesso trattamento di extend_substrate()/align_campaign_to_repetition():
+    # una campagna 'done'/'error' con una cella di nuovo pendente non è più
+    # conclusa.
+    conn.execute(
+        "UPDATE judge_campaigns SET status = 'paused', completed_at = NULL WHERE id = ? AND status IN ('done', 'error')",
+        (campaign_id,),
+    )
+    logger.info(
+        "Campagna %d, cella %d (giudice %s): %d valutazioni -1 cancellate, cella riportata a pending",
+        campaign_id, cell_id, cell["judge_model"], n_purged,
+    )
+    return {"cell_id": cell_id, "n_purged": n_purged, "applied": True}

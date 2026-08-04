@@ -338,6 +338,35 @@ def retry_campaign_cell(pid: int, campaign_id: int, cell_id: int):
     return jsonify({"ok": True})
 
 
+@bp.post("/campaign/<int:campaign_id>/cells/<int:cell_id>/purge")
+def purge_campaign_cell(pid: int, campaign_id: int, cell_id: int):
+    """
+    Body: {"confirm": true} — cancella le valutazioni con tutti i punteggi a
+    -1 di questa cella (es. un giudice 'thinking' rimasto senza JSON prima
+    del fix del client) e la riporta a 'pending' per la rivalutazione.
+    Azione distruttiva su dati sperimentali: richiede una conferma esplicita
+    nel corpo, non solo il click sul pulsante lato UI.
+    """
+    data = request.json or {}
+    if data.get("confirm") is not True:
+        return jsonify({"error": 'Conferma richiesta: {"confirm": true}'}), 400
+    with get_db() as conn:
+        campaign = conn.execute(
+            "SELECT id FROM judge_campaigns WHERE id = ? AND project_id = ?", (campaign_id, pid)
+        ).fetchone()
+        if campaign is None:
+            return jsonify({"error": "Campaign not found"}), 404
+        try:
+            result = judge_campaign.purge_cell_evaluations(conn, campaign_id, cell_id)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 404
+    logger.info(
+        "Campagna %d, cella %d: purge (%d righe -1 cancellate)",
+        campaign_id, cell_id, result.get("n_purged", 0),
+    )
+    return jsonify(result)
+
+
 def _parse_run_ids(data: dict) -> list[int] | None:
     """`run_ids` assente/vuoto = tutte le run della campagna; una lista lo restringe."""
     raw = data.get("run_ids")
