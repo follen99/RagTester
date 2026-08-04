@@ -438,6 +438,139 @@ def queue_campaign_repetitions(pid: int, campaign_id: int):
     return jsonify({"created": created})
 
 
+def _parse_optional_int(data: dict, key: str) -> int | None:
+    raw = data.get(key)
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"'{key}' deve essere un intero")
+
+
+@bp.get("/campaign/<int:campaign_id>/repetition-plan")
+def campaign_repetition_plan(pid: int, campaign_id: int):
+    """
+    Query: ?target=N — cosa align_campaign_to_repetition() FAREBBE: matrice
+    ripetizioni per giudice, celle mancanti, stima di costo. Senza `target`,
+    ripetizione_massima+1 se la matrice è completa, altrimenti la ripetizione
+    massima esistente (recupero dei buchi). Non scrive nulla.
+    """
+    try:
+        target = _parse_optional_int(request.args.to_dict(), "target")
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    with get_db() as conn:
+        campaign = conn.execute(
+            "SELECT id FROM judge_campaigns WHERE id = ? AND project_id = ?", (campaign_id, pid)
+        ).fetchone()
+        if campaign is None:
+            return jsonify({"error": "Campaign not found"}), 404
+        result = judge_campaign.repetition_plan(conn, campaign_id, target=target)
+    return jsonify(result)
+
+
+@bp.post("/campaign/<int:campaign_id>/repetitions/align")
+def campaign_repetitions_align(pid: int, campaign_id: int):
+    """
+    Body: {"target": N?} — crea le celle 'pending' mancanti per portare OGNI
+    coppia (giudice, run) alla ripetizione bersaglio (vedi repetition-plan per
+    il default). Non avvia l'esecuzione: l'utente preme poi «Avvia»/«Riprendi»,
+    quante volte serve — è così che una ripetizione lunga si spezza a blocchi.
+    """
+    data = request.json or {}
+    try:
+        target = _parse_optional_int(data, "target")
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    with get_db() as conn:
+        campaign = conn.execute(
+            "SELECT id FROM judge_campaigns WHERE id = ? AND project_id = ?", (campaign_id, pid)
+        ).fetchone()
+        if campaign is None:
+            return jsonify({"error": "Campaign not found"}), 404
+        try:
+            result = judge_campaign.align_campaign_to_repetition(conn, campaign_id, target=target)
+        except ValueError as exc:
+            # Bloccanti del plan (campagna/celle in esecuzione...): 409, non 500.
+            return jsonify({"error": str(exc)}), 409
+    logger.info(
+        "Campagna %d: allineata alla ripetizione %s (%d celle create)",
+        campaign_id, result.get("target_repetition"), result.get("n_cells_to_create", 0),
+    )
+    return jsonify(result)
+
+
+# ── Aggiunta di un giudice a campagna già congelata (§4.10.5) ──────────────
+
+@bp.post("/campaign/<int:campaign_id>/judges/preflight")
+def campaign_judges_preflight(pid: int, campaign_id: int):
+    """
+    Body: {"judge_specs": [...], "repetitions": N?} — sonda per davvero i
+    giudici candidati (stesso probe della creazione campagna) e calcola
+    l'affinità che avrebbero su ogni run già congelata. Non scrive nulla.
+    """
+    data = request.json or {}
+    judge_specs = _parse_judge_specs(data)
+    if judge_specs is None:
+        return jsonify({"error": "judge_specs deve contenere almeno un giudice con judge_model"}), 400
+    try:
+        repetitions = _parse_optional_int(data, "repetitions")
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    settings = _get_settings()
+    with get_db() as conn:
+        campaign = conn.execute(
+            "SELECT id FROM judge_campaigns WHERE id = ? AND project_id = ?", (campaign_id, pid)
+        ).fetchone()
+        if campaign is None:
+            return jsonify({"error": "Campaign not found"}), 404
+        result = judge_campaign.judges_preflight(
+            conn, campaign_id, judge_specs, settings=settings, repetitions=repetitions,
+        )
+    return jsonify(result)
+
+
+@bp.post("/campaign/<int:campaign_id>/judges")
+def campaign_add_judges(pid: int, campaign_id: int):
+    """
+    Body: {"judge_specs": [...], "repetitions": N?} — aggiunge i giudici sul
+    substrato già congelato (mai toccato) con celle 'pending'. `repetitions`
+    di default = la ripetizione massima già completa degli altri giudici,
+    così il nuovo entra allineato invece di partire indietro.
+    """
+    data = request.json or {}
+    judge_specs = _parse_judge_specs(data)
+    if judge_specs is None:
+        return jsonify({"error": "judge_specs deve contenere almeno un giudice con judge_model"}), 400
+    try:
+        repetitions = _parse_optional_int(data, "repetitions")
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    settings = _get_settings()
+    with get_db() as conn:
+        campaign = conn.execute(
+            "SELECT id FROM judge_campaigns WHERE id = ? AND project_id = ?", (campaign_id, pid)
+        ).fetchone()
+        if campaign is None:
+            return jsonify({"error": "Campaign not found"}), 404
+        try:
+            result = judge_campaign.add_judges_to_campaign(
+                conn, campaign_id, judge_specs, settings=settings, repetitions=repetitions,
+            )
+        except ValueError as exc:
+            # Bloccanti del preflight (giudice già presente, campagna in
+            # esecuzione, sonda fallita in modo fatale...): 409, non 500.
+            return jsonify({"error": str(exc)}), 409
+    logger.info(
+        "Campagna %d: aggiunti %d giudici, %d celle create",
+        campaign_id, len(result.get("judges", [])), result.get("n_cells_created", 0),
+    )
+    return jsonify(result), 201
+
+
 # ── Statistica L1-L4 (Cap. 4 §4.9-4.10) ─────────────────────────────────────
 
 @bp.get("/campaign/<int:campaign_id>/stats")
