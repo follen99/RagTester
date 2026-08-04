@@ -35,12 +35,76 @@ def _mask_key(value: str | None) -> str:
     return ("*" * 8 + value[-4:]) if len(value) > 4 else "set"
 
 
+def _parse_api_keys(raw: str | None) -> list[dict]:
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    return parsed if isinstance(parsed, list) else []
+
+
+def _merge_api_keys(existing_raw: str | None, incoming: list) -> list[dict]:
+    """
+    Fonde l'elenco chiavi in arrivo con quello salvato, POSIZIONE per
+    posizione — stesso trattamento anti-sovrascrittura del singolo `api_key`
+    legacy (vedi update_provider sotto): un valore mascherato (solo '*', o
+    vuoto per una posizione già esistente) NON sostituisce la chiave salvata
+    a quella posizione, così etichetta o interruttore si possono cambiare
+    senza reincollare la chiave. Una posizione NUOVA (oltre la lunghezza di
+    quella salvata) richiede un valore reale: non c'è nulla da cui ricadere.
+    """
+    existing = _parse_api_keys(existing_raw)
+    merged = []
+    for i, entry in enumerate(incoming or []):
+        if not isinstance(entry, dict):
+            continue
+        label = str(entry.get("label") or "").strip()
+        enabled = bool(entry.get("enabled", True))
+        raw_key = entry.get("key")
+        # Mascherata = contiene un asterisco (es. "********0000", 8 asterischi
+        # + ultimi 4 caratteri reali — vedi _mask_key): NON "tutta di
+        # asterischi", che non riconoscerebbe questo formato e finirebbe per
+        # salvare la stringa mascherata al posto della chiave vera. Stessa
+        # convenzione del singolo `api_key` legacy lato frontend
+        # (`!api_key.includes("*")` in settings.js).
+        is_masked = not raw_key or "*" in str(raw_key)
+        if is_masked:
+            if i < len(existing) and existing[i].get("key"):
+                key = existing[i]["key"]
+            else:
+                raise ValueError(f"Chiave #{i + 1}: nessun valore fornito")
+        else:
+            key = str(raw_key).strip()
+        merged.append({"label": label, "key": key, "enabled": enabled})
+    return merged
+
+
+def _first_enabled_key(api_keys: list[dict]) -> str:
+    for k in api_keys:
+        if k.get("enabled", True) and k.get("key"):
+            return k["key"]
+    return ""
+
+
 def _row_to_dict(row) -> dict:
     d = dict(row)
     try:
         d["models"] = json.loads(d["models"]) if d.get("models") else []
     except (TypeError, ValueError):
         d["models"] = []
+    # Elenco chiavi (rotazione multi-chiave, agosto 2026): mai il valore in
+    # chiaro, solo etichetta/interruttore/mascheratura — stesso trattamento
+    # del singolo `api_key` legacy sotto.
+    d["api_keys"] = [
+        {
+            "label": k.get("label") or "",
+            "enabled": bool(k.get("enabled", True)),
+            "masked": _mask_key(k.get("key")),
+        }
+        for k in _parse_api_keys(d.get("api_keys"))
+    ]
     # Non esporre mai la api_key in chiaro al frontend, stesso trattamento di
     # google_api_key in routes/settings.py.
     d["api_key"] = _mask_key(d.get("api_key"))
@@ -69,14 +133,25 @@ def create_provider():
     models = data.get("models") or []
     notes = data.get("notes") or ""
 
+    # Rotazione multi-chiave: se presente, `api_keys` ha la precedenza e
+    # `api_key` (colonna legacy, letta da ogni percorso che non conosce la
+    # rotazione) viene riallineata alla prima chiave abilitata.
+    api_keys: list[dict] = []
+    if data.get("api_keys"):
+        try:
+            api_keys = _merge_api_keys(None, data["api_keys"])
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        api_key = _first_enabled_key(api_keys) or api_key
+
     with get_db() as conn:
         existing = conn.execute("SELECT id FROM llm_providers WHERE name = ?", (name,)).fetchone()
         if existing:
             return jsonify({"error": f"Provider '{name}' already exists"}), 409
         cur = conn.execute(
-            """INSERT INTO llm_providers (name, kind, base_url, api_key, models, notes)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (name, kind, base_url, api_key, json.dumps(models), notes),
+            """INSERT INTO llm_providers (name, kind, base_url, api_key, api_keys, models, notes)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (name, kind, base_url, api_key, json.dumps(api_keys) if api_keys else None, json.dumps(models), notes),
         )
     logger.info("Provider '%s' (%s) creato (id=%d)", name, kind, cur.lastrowid)
     return jsonify({"id": cur.lastrowid}), 201
@@ -109,9 +184,22 @@ def update_provider(provider_id: int):
         if "base_url" in data:
             updates.append("base_url = ?")
             params.append(str(data["base_url"]).strip())
-        if "api_key" in data:
-            # Non sovrascrivere con il valore mascherato (stesso trattamento
-            # di google_api_key in routes/settings.py.update_settings).
+        if "api_keys" in data:
+            try:
+                merged = _merge_api_keys(row["api_keys"], data["api_keys"] or [])
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
+            updates.append("api_keys = ?")
+            params.append(json.dumps(merged) if merged else None)
+            # Riallineata a ogni scrittura: è ciò che fa funzionare invariati
+            # i percorsi che leggono ancora `provider["api_key"]` (probe di
+            # connettività, provider con 0/1 chiave) — vedi _build_client().
+            updates.append("api_key = ?")
+            params.append(_first_enabled_key(merged))
+        elif "api_key" in data:
+            # Percorso legacy (nessuna lista `api_keys` in questa richiesta):
+            # non sovrascrivere con il valore mascherato, stesso trattamento
+            # di google_api_key in routes/settings.py.update_settings.
             val = data["api_key"]
             if not (val and set(val) <= {"*"}):
                 updates.append("api_key = ?")
