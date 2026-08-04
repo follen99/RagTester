@@ -121,6 +121,13 @@ diversi non si consumano il budget a vicenda.
 Il superamento del budget solleva `RateLimitTimeout`, gestito come *pausa*
 della campagna e non come errore (§5.3).
 
+**Rotazione multi-chiave** (agosto 2026, `llm_providers.api_keys`): un
+provider può registrare più chiavi, con round-robin fra quelle con budget
+libero prima di consumare. Il limite configurato resta quello **per chiave**
+— l'aggregato (RPM/TPM/RPD effettivi × n chiavi) emerge dal contare per
+chiave, non da un tetto alzato a mano che perderebbe la contabilità che il
+provider stesso applica. Vedi §11.
+
 ### 3.5 Validazione dell'identificativo di modello
 
 `_validate_model_name()` fallisce subito su identificativi palesemente
@@ -434,6 +441,48 @@ Da riprendere nel capitolo come *design principle* e non come dettagli:
 - **Estensione del substrato congelato** (§5.3), con preview non distruttivo,
   propagazione a tutte le ripetizioni e registrazione dell'operazione nei
   parametri della campagna.
+- **Client LLM in grado di leggere il canale di ragionamento**
+  (`llm_client.py::_coalesce_reasoning`). Un giudice *thinking* (locale via
+  Ollama, o cloud dietro Gemini/OpenAI-compatible) può emettere il JSON
+  richiesto nel campo di ragionamento invece che in quello di risposta
+  primaria — osservato su `qwen3.5:4b-q4_K_M`/`qwen3.5:0.8b-q8_0`: 1400/1400
+  valutazioni a `-1` in una campagna reale. Il fix ricade sul canale di
+  ragionamento quando il primario è vuoto, su tutti e tre i client, senza
+  match sul nome del modello; il budget di output sale solo sui tentativi di
+  retry dopo un JSON non interpretabile, così un giudice non-thinking resta
+  byte-identico a prima.
+- **Allineamento della matrice ripetizioni**
+  (`judge_campaign.py::repetition_plan`/`align_campaign_to_repetition`). Un
+  solo primitivo porta ogni coppia (giudice, run) alla ripetizione bersaglio,
+  colmando prima i buchi (un giudice aggiunto dopo, o rimasto indietro) prima
+  di aprire un livello nuovo — non avvia l'esecuzione, quindi una ripetizione
+  lunga si spezza in più blocchi con Avvia/Interrompi/Riprendi. Corretto
+  anche il recupero delle celle `running` orfane se il processo muore a metà
+  cella.
+- **Aggiunta di un giudice a campagna già congelata**
+  (`judge_campaign.py::judges_preflight`/`add_judges_to_campaign`). Sonda per
+  davvero il candidato prima di scrivere e calcola l'affinità per ogni run
+  sul substrato esistente (mai toccato) — copre il valutatore esterno di
+  §4.10.5, la cui riga risulta priva di diagonale per costruzione.
+- **Ripulitura delle celle bloccate su `-1`**
+  (`judge_campaign.py::purge_cell_evaluations`). Cancella solo le righe con
+  tutti e quattro i punteggi a `-1` e riporta la cella a `pending` — senza,
+  la rivalutazione dopo un fix del client si limiterebbe a saltare gli item
+  già "valutati" sotto quella versione.
+- **Rotazione multi-chiave per provider** (`llm_client.py::generate_with_limits`,
+  `routes/providers.py`, schema `llm_providers.api_keys`). Nata dal tetto di
+  500 richieste/giorno per chiave del giudice esterno (§4.10.5) contro un
+  substrato di 700 item: con ≥2 chiavi abilitate, ogni chiamata sceglie in
+  round-robin quella con budget libero (`RateLimiter.has_room`), e se il
+  provider stesso rifiuta per quota la chiave viene marcata esaurita
+  (`mark_exhausted`, persistita) e si riprova con la successiva. Il limite
+  configurato resta quello **per chiave**; l'aggregato (× n chiavi) è
+  calcolato, mai impostato a mano, per non perdere la contabilità che il
+  provider applica lui stesso. Con 0/1 chiave il percorso resta
+  byte-identico a prima della rotazione. Corretto anche un difetto latente
+  in `GeminiClient`: la chiave passava per `os.environ`, globale al
+  processo — due chiamate concorrenti a chiavi diverse si sarebbero
+  sovrascritte a vicenda.
 
 ---
 
