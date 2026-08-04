@@ -32,6 +32,12 @@ logger = logging.getLogger(__name__)
 # single transient blip doesn't trip it.
 _MAX_CONSECUTIVE_FAILURES = 3
 
+# Budget di output per tentativo di retry DOPO un JSON non interpretabile
+# (vedi _evaluate_single): il tentativo 1 usa sempre il default del client.
+# Copre qualunque giudice 'thinking' — locale o cloud — che esaurisce i token
+# in ragionamento prima del JSON, senza dover riconoscere il modello per nome.
+_RETRY_MAX_OUTPUT_TOKENS = {2: 1024, 3: 2048}
+
 _EVAL_PROMPT = """You are an expert evaluator for RAG (Retrieval-Augmented Generation) systems.
 
 Evaluate the generated answer using the four metrics below and return ONLY valid JSON.
@@ -262,8 +268,20 @@ def _evaluate_single(
         if stop_event and stop_event.is_set():
             return None
 
+        # Tentativo 1: budget di output invariato (None → default del client).
+        # Un tentativo successivo alza il budget SOLO se un tentativo precedente
+        # non ha prodotto JSON parsabile — il sintomo di un modello 'thinking'
+        # che ha esaurito i token in ragionamento prima di arrivare al JSON.
+        # Un giudice non-thinking che risponde correttamente al tentativo 1 non
+        # vede mai un budget diverso da oggi: resta confrontabile con le
+        # valutazioni già raccolte sotto il vincolo di decodifica originale.
+        max_output_tokens = _RETRY_MAX_OUTPUT_TOKENS.get(attempt) if parse_error_seen else None
+
         try:
-            raw = generate_with_limits(client, settings, prompt, temperature, stop_event=stop_event)
+            raw = generate_with_limits(
+                client, settings, prompt, temperature, stop_event=stop_event,
+                max_output_tokens=max_output_tokens,
+            )
             last_raw = raw
             logger.info("Risposta grezza del giudice (tentativo %d): %r", attempt, raw[:500])
             parsed = _extract_json(raw)

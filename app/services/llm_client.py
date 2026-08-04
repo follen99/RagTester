@@ -20,16 +20,54 @@ import httpx
 logger = logging.getLogger(__name__)
 
 # Alcuni modelli reasoning dietro un endpoint OpenAI-compatible (es. deepseek-r1)
-# anteponono il proprio ragionamento al testo richiesto, dentro <think>...</think>.
-# Senza rimuoverlo, _extract_json (evaluator.py) vedrebbe il ragionamento prima
-# del JSON e fallirebbe se il JSON non è l'ultimo blocco {} del testo.
-_THINK_TAG_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+# anteponono il proprio ragionamento al testo richiesto, dentro un tag inline
+# (<think>, <thinking> o <reasoning>). Senza rimuoverlo, _extract_json
+# (evaluator.py) vedrebbe il ragionamento prima del JSON e fallirebbe se il
+# JSON non è l'ultimo blocco {} del testo.
+_THINK_TAG_RE = re.compile(r"<(think|thinking|reasoning)>.*?</\1>", re.DOTALL | re.IGNORECASE)
+# Tag di apertura senza chiusura: output troncato a metà ragionamento (budget
+# di output esaurito prima che il modello emetta </think>). In questo caso
+# TUTTO ciò che segue il tag è ragionamento, non testo utile.
+_THINK_TAG_UNCLOSED_RE = re.compile(r"<(think|thinking|reasoning)>.*", re.DOTALL | re.IGNORECASE)
 
 
-def _strip_reasoning(text: str) -> str:
+def _strip_reasoning(text: str | None) -> str:
     if not text:
-        return text
-    return _THINK_TAG_RE.sub("", text).strip()
+        return text or ""
+    stripped = _THINK_TAG_RE.sub("", text).strip()
+    if stripped:
+        return stripped
+    # Nessun testo residuo dopo aver rimosso i blocchi chiusi: prova a togliere
+    # anche un tag di apertura rimasto senza chiusura, per non perdere testo
+    # utile che eventualmente lo precede.
+    return _THINK_TAG_UNCLOSED_RE.sub("", text).strip()
+
+
+def _coalesce_reasoning(primary: str | None, reasoning: str | None, *, model: str) -> str:
+    """
+    Alcuni modelli 'thinking' — locali via Ollama o cloud dietro un endpoint
+    OpenAI-compatible/Gemini — espongono il proprio ragionamento in un CAMPO
+    separato dalla risposta primaria (es. Ollama `thinking`, Gemini `part.thought`,
+    la convenzione `reasoning_content` di DeepSeek/vLLM/OpenRouter), invece che
+    inline nel testo. Se il budget di output si esaurisce durante il
+    ragionamento, il campo primario resta vuoto e il giudice risulterebbe con
+    `raw_response` vuoto e punteggio -1 su ogni item — un fallimento del
+    client che legge il campo sbagliato, non del modello.
+
+    Nessun controllo sul nome del modello: si applica a qualunque provider che
+    esponga un canale di ragionamento separato, presente o futuro.
+    """
+    primary_clean = _strip_reasoning(primary)
+    if primary_clean:
+        return primary_clean
+    reasoning_clean = _strip_reasoning(reasoning)
+    if reasoning_clean:
+        logger.warning(
+            "Risposta primaria vuota da '%s': JSON recuperato dal canale di ragionamento.",
+            model,
+        )
+        return reasoning_clean
+    return primary_clean
 
 # ── Ollama context-window management ─────────────────────────────────────────
 # Read once at import time; override via .env.
@@ -450,7 +488,8 @@ class OllamaClient:
         self.model = model
 
     def generate(self, prompt: str, temperature: float = 0.7,
-                 timeout: int = 120, stop_event: threading.Event | None = None) -> str:
+                 timeout: int = 120, stop_event: threading.Event | None = None,
+                 max_output_tokens: int | None = None) -> str:
         """
         Generate a response from Ollama.
 
@@ -459,14 +498,19 @@ class OllamaClient:
         - If the prompt exceeds the usable budget (MAX_CTX * (1 - HEADROOM_PCT)),
           truncates the retrieved-contexts section intelligently.
 
-        timeout:    hard wall-clock limit in seconds (default 120s).
-        stop_event: threading.Event — when set, closes the httpx client immediately.
+        timeout:            hard wall-clock limit in seconds (default 120s).
+        stop_event:         threading.Event — when set, closes the httpx client immediately.
+        max_output_tokens:  num_predict da inviare a Ollama. None = 200 (default storico,
+                             pensato per un JSON breve). Un chiamante che sa di poter
+                             ricevere ragionamento prima del JSON (retry dopo un
+                             parse fallito) alza esplicitamente questo valore.
         """
         # Fit prompt to context window before sending
         fitted_prompt, num_ctx = _fit_prompt(prompt)
+        num_predict = 200 if max_output_tokens is None else max_output_tokens
         logger.info(
-            "Ollama generate: model=%s prompt=%d chars num_ctx=%d (max=%d headroom=%.0f%%)",
-            self.model, len(fitted_prompt), num_ctx, _OLLAMA_MAX_CTX, _OLLAMA_HEADROOM_PCT * 100,
+            "Ollama generate: model=%s prompt=%d chars num_ctx=%d num_predict=%d (max=%d headroom=%.0f%%)",
+            self.model, len(fitted_prompt), num_ctx, num_predict, _OLLAMA_MAX_CTX, _OLLAMA_HEADROOM_PCT * 100,
         )
 
         url = f"{self.base_url}/api/generate"
@@ -478,7 +522,7 @@ class OllamaClient:
             "options": {
                 "temperature": temperature,
                 "num_ctx": num_ctx,
-                "num_predict": 200,  # output is a small JSON — cap to save KV space for input
+                "num_predict": num_predict,
             },
         }
 
@@ -537,7 +581,9 @@ class OllamaClient:
                     "response may be incomplete. Increase num_predict if scores look wrong."
                 )
 
-            return data.get("response", "").strip()
+            # I modelli 'thinking' (es. qwen3.5) mettono il proprio output nel
+            # campo `thinking`, lasciando `response` vuoto — vedi _coalesce_reasoning.
+            return _coalesce_reasoning(data.get("response", ""), data.get("thinking", ""), model=self.model)
 
         except _GenerationCancelled as exc:
             # Convertita qui e non dentro la coroutine: sollevare StopIteration
@@ -575,13 +621,18 @@ class GeminiClient:
         self.model = model
 
     def generate(self, prompt: str, temperature: float = 0.2,
-                 timeout: int = 120, stop_event: threading.Event | None = None) -> str:
+                 timeout: int = 120, stop_event: threading.Event | None = None,
+                 max_output_tokens: int | None = None) -> str:
         """
         The google-genai SDK call is fully blocking with no cancellation hook,
         so it's run on a background (daemon) thread. This lets us return as
         soon as stop_event fires or timeout elapses, without waiting for the
         SDK call itself to return — mirrors OllamaClient's cancellation
         semantics so both providers behave the same way under Stop.
+
+        max_output_tokens: None = 2048 (default storico). Alzalo esplicitamente
+        per un giudice 'thinking' (Gemini espone il pensiero in `part.thought`)
+        se il budget di default non basta a uscire dal ragionamento.
         """
         from google import genai
         from google.genai import types as genai_types
@@ -598,10 +649,35 @@ class GeminiClient:
                     contents=prompt,
                     config=genai_types.GenerateContentConfig(
                         temperature=temperature,
-                        max_output_tokens=2048,
+                        max_output_tokens=2048 if max_output_tokens is None else max_output_tokens,
                     ),
                 )
-                outcome["text"] = (resp.text or "").strip()
+                # I modelli Gemini 'thinking' espongono il ragionamento come
+                # parti separate con part.thought=True: resp.text le scarta e
+                # concatena solo le parti non-thought, tornando vuoto (o
+                # sollevando) quando la risposta è tutto pensiero — lo stesso
+                # fallimento di OllamaClient col campo `thinking`, qui su un
+                # provider cloud. Si scansionano le parti a mano e si ricade
+                # su resp.text solo se la forma della risposta non le espone
+                # (modelli non-thinking / SDK più vecchio): comportamento
+                # identico a oggi in quel caso.
+                primary_text = ""
+                reasoning_text = ""
+                candidates = getattr(resp, "candidates", None) or []
+                content = getattr(candidates[0], "content", None) if candidates else None
+                parts = getattr(content, "parts", None) if content is not None else None
+                if parts:
+                    for part in parts:
+                        part_text = getattr(part, "text", None) or ""
+                        if getattr(part, "thought", False):
+                            reasoning_text += part_text
+                        else:
+                            primary_text += part_text
+                else:
+                    primary_text = resp.text or ""
+                outcome["text"] = _coalesce_reasoning(
+                    primary_text.strip(), reasoning_text.strip(), model=self.model
+                )
             except Exception as exc:
                 outcome["error"] = exc
 
@@ -653,7 +729,8 @@ class OpenAICompatibleClient:
         self.api_key = api_key
 
     def generate(self, prompt: str, temperature: float = 0.2,
-                 timeout: int = 120, stop_event: threading.Event | None = None) -> str:
+                 timeout: int = 120, stop_event: threading.Event | None = None,
+                 max_output_tokens: int | None = None) -> str:
         """
         POST {base_url}/chat/completions, payload OpenAI-compatible standard.
 
@@ -663,6 +740,11 @@ class OpenAICompatibleClient:
         la baseline della campagna di tesi (Cap. 8) è Gemini, che non fa
         nessuna delle due — per restare comparabile come giudice, questo
         client si allinea al percorso Gemini, non a quello Ollama.
+
+        max_output_tokens: None = 2048 (default storico). Alzalo esplicitamente
+        per un giudice 'thinking' dietro questo tipo di endpoint (DeepSeek-R1,
+        vLLM/OpenRouter con reasoning) se il budget di default non basta a
+        uscire dal ragionamento prima del JSON.
         """
         url = f"{self.base_url}/chat/completions"
         headers = {"Content-Type": "application/json"}
@@ -673,7 +755,7 @@ class OpenAICompatibleClient:
             "model": self.model,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": temperature,
-            "max_tokens": 2048,
+            "max_tokens": 2048 if max_output_tokens is None else max_output_tokens,
         }
 
         if stop_event and stop_event.is_set():
@@ -710,10 +792,15 @@ class OpenAICompatibleClient:
             data = asyncio.run(_post())
             choices = data.get("choices") or []
             text = ""
+            reasoning = ""
             if choices:
                 message = choices[0].get("message") or {}
                 text = message.get("content") or ""
-            return _strip_reasoning(text)
+                # Convenzione DeepSeek-R1 / vLLM / OpenRouter per i modelli
+                # 'thinking': il ragionamento arriva in un campo dedicato
+                # separato dal contenuto, non solo inline in <think>.
+                reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
+            return _coalesce_reasoning(text, reasoning, model=self.model)
         except _GenerationCancelled as exc:
             raise StopIteration(str(exc))
         except Exception as exc:
@@ -921,6 +1008,7 @@ def generate_with_limits(
     prompt: str,
     temperature: float,
     stop_event: threading.Event | None = None,
+    max_output_tokens: int | None = None,
 ) -> str:
     # Lo scope (provider, modello) è attaccato dall'unico punto di costruzione
     # dei client, _build_client(): un client costruito altrove (es. i probe di
@@ -935,6 +1023,8 @@ def generate_with_limits(
     kwargs: dict = {"timeout": int(settings.get("eval_timeout_sec", "120"))}
     if stop_event is not None:
         kwargs["stop_event"] = stop_event
+    if max_output_tokens is not None:
+        kwargs["max_output_tokens"] = max_output_tokens
 
     response = client.generate(prompt, temperature=temperature, **kwargs)
     _rate_limiter.add_output_tokens(scope, _estimate_tokens(response))
