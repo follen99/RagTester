@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from flask import Blueprint, jsonify, request
 
 from ..database import get_db
-from ..services.llm_client import reset_scope_usage
+from ..services.llm_client import reset_scope_usage, _resolve_provider_keys
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +41,10 @@ def _list_judge_usable_scopes(conn) -> list[dict]:
             models = json.loads(p["models"]) if p["models"] else []
         except (TypeError, ValueError):
             models = []
+        # Chiavi abilitate del provider (rotazione multi-chiave, agosto 2026):
+        # calcolate una volta per provider, non per modello, dato che sono le
+        # stesse per ogni modello dichiarato sullo stesso provider.
+        provider_keys = _resolve_provider_keys(dict(p))
         for model in models:
             if not model:
                 continue
@@ -52,6 +56,11 @@ def _list_judge_usable_scopes(conn) -> list[dict]:
                 "provider_kind": p["kind"],
                 "model": model,
                 "is_builtin": False,
+                # Solo con >=2 chiavi generate_with_limits() usa scope per
+                # chiave (scope_key#fingerprint): con 0/1 il consumo resta
+                # tutto sotto scope_key, come prima della rotazione.
+                "n_keys": len(provider_keys),
+                "key_labels": [{"label": k["label"], "fingerprint": k["fingerprint"]} for k in provider_keys],
             }
 
     settings_rows = conn.execute(
@@ -73,6 +82,11 @@ def _list_judge_usable_scopes(conn) -> list[dict]:
             "provider_kind": kind,
             "model": model,
             "is_builtin": True,
+            # I provider builtin (Ollama/Google da Impostazioni) non
+            # partecipano alla rotazione multi-chiave: quella vive solo sul
+            # registro (llm_providers.api_keys).
+            "n_keys": 0,
+            "key_labels": [],
         })
 
     _add_builtin("ollama", settings.get("ollama_model"), "Ollama (default)")
@@ -94,12 +108,18 @@ def _list_judge_usable_scopes(conn) -> list[dict]:
 
 @bp.get("/")
 def list_rate_limits():
+    today = _today_key()
     with get_db() as conn:
         rows = _list_judge_usable_scopes(conn)
         scope_keys = [r["scope_key"] for r in rows]
 
         limits_by_scope = {}
         usage_by_scope = {}
+        # Consumo PER CHIAVE di oggi (scope_key#fingerprint): una sola query,
+        # per prefisso, per tutti gli scope multi-chiave insieme — evitare
+        # una query per scope quando i giudici cloud multi-chiave sono pochi
+        # ma non zero.
+        per_key_usage: dict[str, dict[str, dict]] = {}
         if scope_keys:
             placeholders = ",".join("?" * len(scope_keys))
             for r in conn.execute(
@@ -107,15 +127,23 @@ def list_rate_limits():
             ).fetchall():
                 limits_by_scope[r["scope_key"]] = r
 
-            today = _today_key()
-            usage_params = scope_keys + [today]
             for r in conn.execute(
                 f"SELECT * FROM model_rate_usage WHERE scope_key IN ({placeholders}) AND day_key = ?",
-                usage_params,
+                scope_keys + [today],
             ).fetchall():
                 usage_by_scope[r["scope_key"]] = r
 
-    today = _today_key()
+            multi_key_scopes = [r["scope_key"] for r in rows if r.get("n_keys", 0) >= 2]
+            if multi_key_scopes:
+                like_clauses = " OR ".join(["scope_key LIKE ?"] * len(multi_key_scopes))
+                like_params = [f"{s}#%" for s in multi_key_scopes]
+                for r in conn.execute(
+                    f"SELECT * FROM model_rate_usage WHERE ({like_clauses}) AND day_key = ?",
+                    like_params + [today],
+                ).fetchall():
+                    base_scope, _, fingerprint = r["scope_key"].partition("#")
+                    per_key_usage.setdefault(base_scope, {})[fingerprint] = r
+
     result = []
     for row in rows:
         limit_row = limits_by_scope.get(row["scope_key"])
@@ -123,7 +151,9 @@ def list_rate_limits():
         tpm = limit_row["tpm"] if limit_row else 0
         rpm = limit_row["rpm"] if limit_row else 0
         rpd = limit_row["rpd"] if limit_row else 0
-        result.append({
+        n_keys = row.get("n_keys", 0)
+
+        entry = {
             **row,
             "tpm": tpm,
             "rpm": rpm,
@@ -134,7 +164,34 @@ def list_rate_limits():
                 "requests": usage_row["requests"] if usage_row else 0,
                 "tokens": usage_row["tokens"] if usage_row else 0,
             },
-        })
+        }
+
+        if n_keys >= 2 and bool(limit_row):
+            # Con la rotazione attiva, il limite configurato resta quello
+            # PER CHIAVE (model_rate_limits non cambia significato): qui si
+            # espone anche l'aggregato effettivo e il dettaglio per chiave,
+            # senza cui "500" in tabella non spiegherebbe perché la campagna
+            # ne sta consentendo 1500.
+            usage_by_fp = per_key_usage.get(row["scope_key"], {})
+            per_key = []
+            agg_requests = agg_tokens = 0
+            for k in row["key_labels"]:
+                u = usage_by_fp.get(k["fingerprint"])
+                req = u["requests"] if u else 0
+                tok = u["tokens"] if u else 0
+                agg_requests += req
+                agg_tokens += tok
+                per_key.append({"label": k["label"], "requests": req, "tokens": tok})
+            entry["effective_tpm"] = tpm * n_keys
+            entry["effective_rpm"] = rpm * n_keys
+            entry["effective_rpd"] = rpd * n_keys
+            entry["per_key_usage"] = per_key
+            # L'aggregato per chiave è la vista onesta del consumo odierno
+            # quando la rotazione è attiva: lo scope base da solo non
+            # accumula nulla (generate_with_limits scrive sui sotto-scope).
+            entry["usage"] = {"day_key": today, "requests": agg_requests, "tokens": agg_tokens}
+
+        result.append(entry)
     return jsonify(result)
 
 

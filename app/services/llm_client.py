@@ -462,15 +462,23 @@ class RateLimiter:
         _persist_day_usage(*persist_args)
 
     def reset_scope_usage(self, scope: str) -> None:
-        """Azzera anche il contatore in memoria, non solo quello su DB: senza,
+        """
+        Azzera anche il contatore in memoria, non solo quello su DB: senza,
         il bottone «Azzera contatore di oggi» in Impostazioni non avrebbe
         effetto visibile finché il processo non ricarica lo scope (cambio di
-        giorno o riavvio dell'app)."""
+        giorno o riavvio dell'app).
+
+        Azzera anche i sotto-scope PER CHIAVE di uno scope base in rotazione
+        (`scope#fingerprint`, vedi generate_with_limits): con la rotazione
+        attiva lo scope base da solo non accumula mai consumo, quindi
+        azzerare solo quello lascerebbe il pulsante senza effetto visibile.
+        """
+        prefix = scope + "#"
         with self._lock:
-            st = self._scopes.get(scope)
-            if st is not None:
-                st.day_requests = 0
-                st.day_tokens = 0
+            for key, st in self._scopes.items():
+                if key == scope or key.startswith(prefix):
+                    st.day_requests = 0
+                    st.day_tokens = 0
 
     def has_room(self, scope: str, tpm_limit: int, rpm_limit: int, rpd_limit: int, tokens: int) -> bool:
         """
@@ -536,13 +544,15 @@ _rate_limiter = RateLimiter()
 
 
 def reset_scope_usage(scope: str) -> None:
-    """Azzera il consumo odierno di uno scope sia su DB sia nel processo in corso."""
+    """Azzera il consumo odierno di uno scope — e dei suoi sotto-scope per
+    chiave se in rotazione multi-chiave — sia su DB sia nel processo in corso."""
     from ..database import get_db
 
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     with get_db() as conn:
         conn.execute(
-            "DELETE FROM model_rate_usage WHERE scope_key = ? AND day_key = ?", (scope, today)
+            "DELETE FROM model_rate_usage WHERE (scope_key = ? OR scope_key LIKE ?) AND day_key = ?",
+            (scope, scope + "#%", today),
         )
     _rate_limiter.reset_scope_usage(scope)
 
