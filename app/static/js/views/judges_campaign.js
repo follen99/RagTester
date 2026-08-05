@@ -361,6 +361,7 @@ async function openCampaignDetail(campaignId) {
   if (!el) return;
   clearTimeout(_campaignPollTimer);
   _campaignLastProgressKey = null;
+  _campaignPrioritiesSignature = null;
   el.innerHTML = `<div class="spinner"></div>`;
 
   let campaign;
@@ -457,8 +458,22 @@ function _patchCampaignDetail(pid, campaignId, campaign) {
 // ── Priorità di esecuzione manuale ──────────────────────────────────────────
 // Un giudice senza budget non blocca più l'intera campagna (le sue celle
 // vengono saltate per il giro corrente — services/judge_campaign.py::
-// run_campaign), ma questa resta utile per dire esplicitamente "questa run
-// prima delle altre", indipendentemente dal rate limiting.
+// run_campaign), ma questo pannello resta utile per due controlli
+// complementari, entrambi per RUN (mai per singola cella/giudice):
+// - priorità: "questa run prima delle altre";
+// - inclusione (checkbox): "questa run NEMMENO PROVARLA per ora" — utile
+//   per escludere al volo altre run che usano un giudice appena scoperto
+//   saturo, prima ancora che il ciclo ci arrivi (set_run_enabled()).
+// Applicabile anche a campagna in esecuzione: prende effetto dalla cella
+// successiva, senza bisogno di fermarsi.
+
+// Firma dell'ultimo render riuscito: senza questo, ogni tick del poller che
+// rientra nel gate di _patchCampaignDetail (una cella completata, non
+// necessariamente su QUESTO pannello) rifaceva comunque l'intero innerHTML,
+// con lo sfarfallio di un elemento che sparisce e ricompare identico —
+// specialmente visibile con giudici Ollama veloci che completano ogni pochi
+// secondi. Si ridisegna solo se i dati sono davvero cambiati.
+let _campaignPrioritiesSignature = null;
 
 async function _renderRunPriorities(pid, campaignId) {
   const el = document.getElementById("jc-campaign-priorities");
@@ -468,31 +483,41 @@ async function _renderRunPriorities(pid, campaignId) {
     rows = await API.campaignRunPriorities(pid, campaignId);
   } catch (e) {
     el.innerHTML = "";
+    _campaignPrioritiesSignature = null;
     return;
   }
-  if (!rows.length) { el.innerHTML = ""; return; }
+  if (!rows.length) { el.innerHTML = ""; _campaignPrioritiesSignature = null; return; }
 
-  const allDefault = rows.every(r => r.priority === 0);
+  const signature = JSON.stringify(rows);
+  if (signature === _campaignPrioritiesSignature) return;
+  _campaignPrioritiesSignature = signature;
+
+  const allDefault = rows.every(r => r.priority === 0 && r.enabled);
   el.innerHTML = `
     <div class="card">
       <div class="panel-header">
         <span class="panel-title">Priorità di esecuzione</span>
         <span class="text-muted" style="font-size:11px">valori più bassi eseguono prima</span>
       </div>
-      ${allDefault ? `<div class="text-muted" style="font-size:11px;margin-bottom:8px">Nessun override: l'ordine segue quello di creazione (run, poi giudice).</div>` : ""}
+      ${allDefault ? `<div class="text-muted" style="font-size:11px;margin-bottom:8px">Nessun override: tutte le run sono incluse, nell'ordine di creazione (run, poi giudice).</div>` : ""}
       <div class="results-table-wrap">
         <table class="data-table">
-          <thead><tr><th>Run</th><th>Celle in coda</th><th>Priorità</th><th></th></tr></thead>
+          <thead><tr><th></th><th>Run</th><th>Celle in coda</th><th>Priorità</th><th></th></tr></thead>
           <tbody>
             ${rows.map(r => `
-              <tr>
+              <tr style="${r.enabled ? "" : "opacity:0.55"}">
+                <td style="width:24px">
+                  <input type="checkbox" ${r.enabled ? "checked" : ""}
+                    onchange="_toggleRunEnabled(${campaignId}, ${r.run_id}, this.checked)"
+                    title="${r.enabled ? "Escludi questa run dall'esecuzione" : "Includi di nuovo questa run"}" />
+                </td>
                 <td>${esc(r.run_name)}<div class="text-muted text-mono" style="font-size:11px">${esc(r.rag_model || "—")}</div></td>
-                <td class="text-mono">${r.n_pending}/${r.n_cells} in coda</td>
+                <td class="text-mono">${r.n_pending}/${r.n_cells} in coda${!r.enabled ? ` <span class="text-muted">(esclusa)</span>` : ""}</td>
                 <td class="text-mono">${r.priority}</td>
-                <td class="btn-row" style="justify-content:flex-end">
-                  <button class="btn-secondary btn-sm" onclick="_bumpRunPriority(${campaignId}, ${r.run_id}, ${r.priority - 1})" title="Anticipa questa run">▲</button>
-                  <button class="btn-secondary btn-sm" onclick="_bumpRunPriority(${campaignId}, ${r.run_id}, ${r.priority + 1})" title="Posticipa questa run">▼</button>
-                  ${r.priority !== 0 ? `<button class="btn-secondary btn-sm" onclick="_bumpRunPriority(${campaignId}, ${r.run_id}, 0)" title="Riporta a priorità normale">↺</button>` : ""}
+                <td class="btn-row" style="justify-content:flex-end;flex-wrap:nowrap">
+                  <button class="btn-secondary btn-sm" onclick="_bumpRunPriority(${campaignId}, ${r.run_id}, ${r.priority - 1})" title="Anticipa questa run"><span class="jc-prio-glyph">▲</span></button>
+                  <button class="btn-secondary btn-sm" onclick="_bumpRunPriority(${campaignId}, ${r.run_id}, ${r.priority + 1})" title="Posticipa questa run"><span class="jc-prio-glyph">▼</span></button>
+                  <button class="btn-secondary btn-sm" ${r.priority === 0 ? "disabled" : ""} onclick="_bumpRunPriority(${campaignId}, ${r.run_id}, 0)" title="Riporta a priorità normale"><span class="jc-prio-glyph">↺</span></button>
                 </td>
               </tr>
             `).join("")}
@@ -506,6 +531,16 @@ async function _renderRunPriorities(pid, campaignId) {
 async function _bumpRunPriority(campaignId, runId, newPriority) {
   try {
     await API.campaignSetRunPriority(_campaignState.pid, campaignId, runId, newPriority);
+    _campaignPrioritiesSignature = null; // forza il ridisegno: il dato è cambiato per mano nostra, non del poller
+    await _renderRunPriorities(_campaignState.pid, campaignId);
+  } catch (e) { toast(e.message, "error"); }
+}
+
+async function _toggleRunEnabled(campaignId, runId, enabled) {
+  try {
+    await API.campaignSetRunEnabled(_campaignState.pid, campaignId, runId, enabled);
+    toast(enabled ? "Run inclusa nell'esecuzione" : "Run esclusa: le sue celle non verranno tentate finché non la reincludi", enabled ? "success" : "info");
+    _campaignPrioritiesSignature = null;
     await _renderRunPriorities(_campaignState.pid, campaignId);
   } catch (e) { toast(e.message, "error"); }
 }

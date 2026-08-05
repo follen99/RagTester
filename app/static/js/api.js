@@ -156,6 +156,8 @@ const API = {
   campaignRunPriorities: (pid, cid) => API.get(`/api/projects/${pid}/judges/campaign/${cid}/run-priorities`),
   campaignSetRunPriority: (pid, cid, runId, priority) =>
     API.put(`/api/projects/${pid}/judges/campaign/${cid}/runs/${runId}/priority`, { priority }),
+  campaignSetRunEnabled: (pid, cid, runId, enabled) =>
+    API.put(`/api/projects/${pid}/judges/campaign/${cid}/runs/${runId}/enabled`, { enabled }),
   campaignStats: (pid, cid, metric, repetition) =>
     API.get(`/api/projects/${pid}/judges/campaign/${cid}/stats?metric=${encodeURIComponent(metric)}&repetition=${repetition}`),
   campaignNoiseFloor: (pid, cid, judgeModel, metric) =>
