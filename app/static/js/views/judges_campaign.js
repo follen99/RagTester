@@ -527,14 +527,16 @@ async function _bumpRunPriority(campaignId, runId, newPriority) {
   } catch (e) { toast(e.message, "error"); }
 }
 
-// ── Inclusione/esclusione di una run dall'esecuzione corrente ──────────────
-// Checkbox nella tabella celle (_renderCampaignCellsTable): "questa run
-// NEMMENO PROVARLA per ora" — utile per escludere al volo altre run che
-// usano un giudice appena scoperto saturo, prima ancora che il ciclo ci
-// arrivi (set_run_enabled(), a differenza dello skip automatico per rate
-// limit che scatta solo quando il ciclo INCONTRA davvero la cella).
-// Applicabile anche a campagna in esecuzione: prende effetto dalla cella
-// successiva; una cella già 'running' finisce comunque.
+// ── Inclusione/esclusione dall'esecuzione corrente ──────────────────────────
+// Due checkbox indipendenti nella tabella celle (_renderCampaignCellsTable),
+// dimensioni diverse: RUN ("questa run nemmeno provarla per ora" — esclude
+// TUTTI i suoi giudici) e GIUDICE ("questo giudice ha finito il budget,
+// escludilo ovunque subito" — esclude quel giudice su TUTTE le run). Una
+// cella è esclusa se ALMENO UNA delle due lo è. Entrambe distinte dallo skip
+// automatico per rate limit, che scatta solo quando il ciclo INCONTRA
+// davvero la cella (set_run_enabled()/set_judge_enabled() in
+// judge_campaign.py). Applicabili anche a campagna in esecuzione: prendono
+// effetto dalla cella successiva; una cella già 'running' finisce comunque.
 
 async function _toggleRunEnabledFromCells(campaignId, runId, enabled) {
   const pid = _campaignState.pid;
@@ -542,6 +544,19 @@ async function _toggleRunEnabledFromCells(campaignId, runId, enabled) {
     await API.campaignSetRunEnabled(pid, campaignId, runId, enabled);
     toast(
       enabled ? "Run inclusa nell'esecuzione" : "Run esclusa: le sue celle non verranno tentate finché non la reincludi",
+      enabled ? "success" : "info",
+    );
+    const campaign = await API.getCampaign(pid, campaignId);
+    _patchCampaignDetail(pid, campaignId, campaign);
+  } catch (e) { toast(e.message, "error"); }
+}
+
+async function _toggleJudgeEnabledFromCells(campaignId, judgeModel, providerKind, enabled) {
+  const pid = _campaignState.pid;
+  try {
+    await API.campaignSetJudgeEnabled(pid, campaignId, judgeModel, providerKind, enabled);
+    toast(
+      enabled ? "Giudice incluso nell'esecuzione" : "Giudice escluso su tutte le run: le sue celle non verranno tentate finché non lo reincludi",
       enabled ? "success" : "info",
     );
     const campaign = await API.getCampaign(pid, campaignId);
@@ -679,8 +694,15 @@ function _renderCampaignCellsTable(campaign) {
         <thead><tr><th>Giudice</th><th>Run</th><th>Affinità</th><th>Rip.</th><th>Stato</th><th>Item valutati</th><th></th></tr></thead>
         <tbody>
           ${campaign.cells.map(c => `
-            <tr${c.enabled ? "" : ' style="opacity:0.55"'}>
-              <td class="text-mono">${esc(c.judge_model)}</td>
+            <tr${(c.enabled && c.judge_enabled) ? "" : ' style="opacity:0.55"'}>
+              <td>
+                <div style="display:flex;align-items:center;gap:6px">
+                  <input type="checkbox" ${c.judge_enabled ? "checked" : ""}
+                    onchange='_toggleJudgeEnabledFromCells(${campaign.id}, ${JSON.stringify(c.judge_model)}, ${JSON.stringify(c.provider_kind)}, this.checked)'
+                    title="${c.judge_enabled ? "Escludi questo giudice da tutte le run" : "Includi di nuovo questo giudice"}" />
+                  <span class="text-mono">${esc(c.judge_model)}</span>
+                </div>
+              </td>
               <td>
                 <div style="display:flex;align-items:center;gap:6px">
                   <input type="checkbox" ${c.enabled ? "checked" : ""}

@@ -158,6 +158,8 @@ const API = {
     API.put(`/api/projects/${pid}/judges/campaign/${cid}/runs/${runId}/priority`, { priority }),
   campaignSetRunEnabled: (pid, cid, runId, enabled) =>
     API.put(`/api/projects/${pid}/judges/campaign/${cid}/runs/${runId}/enabled`, { enabled }),
+  campaignSetJudgeEnabled: (pid, cid, judgeModel, providerKind, enabled) =>
+    API.post(`/api/projects/${pid}/judges/campaign/${cid}/judges/enabled`, { judge_model: judgeModel, provider_kind: providerKind, enabled }),
   campaignStats: (pid, cid, metric, repetition) =>
     API.get(`/api/projects/${pid}/judges/campaign/${cid}/stats?metric=${encodeURIComponent(metric)}&repetition=${repetition}`),
   campaignNoiseFloor: (pid, cid, judgeModel, metric) =>
