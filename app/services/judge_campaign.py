@@ -357,7 +357,7 @@ def run_campaign(campaign_id: int, settings: dict[str, str], stop_event=None) ->
                 exclude_params.extend([jm, pk])
             cell = conn.execute(
                 f"""SELECT * FROM judge_campaign_cells
-                   WHERE campaign_id = ? AND status = 'pending'{exclude_sql}
+                   WHERE campaign_id = ? AND status = 'pending' AND enabled = 1{exclude_sql}
                    ORDER BY priority ASC, id ASC LIMIT 1""",
                 [campaign_id, *exclude_params],
             ).fetchone()
@@ -551,6 +551,16 @@ def run_campaign(campaign_id: int, settings: dict[str, str], stop_event=None) ->
             "SELECT COUNT(*) FROM judge_campaign_cells WHERE campaign_id = ? AND status IN ('pending', 'running')",
             (campaign_id,),
         ).fetchone()[0]
+        # Celle pendenti perché la loro run è disattivata (set_run_enabled):
+        # non sono "bloccate" da rate limit, sono escluse a mano — la
+        # campagna resta 'paused' finché non si riattiva la run o non le si
+        # ignora deliberatamente, ma il motivo va distinto da un rate limit
+        # reale, altrimenti un «Riprendi» sembrerebbe dover risolvere
+        # qualcosa che invece è una scelta esplicita dell'utente.
+        n_disabled_pending = conn.execute(
+            "SELECT COUNT(*) FROM judge_campaign_cells WHERE campaign_id = ? AND status = 'pending' AND enabled = 0",
+            (campaign_id,),
+        ).fetchone()[0]
         fully_done = not stats["cancelled"] and not stats["rate_limited"] and remaining == 0
         if fully_done:
             conn.execute(
@@ -565,11 +575,19 @@ def run_campaign(campaign_id: int, settings: dict[str, str], stop_event=None) ->
             # cancel manuale (stats["cancelled"]) non ha un pause_reason da
             # scrivere qui: quello del giro precedente resta, lo start
             # successivo lo azzera comunque in apertura.
-            if skipped_judges and not stats["cancelled"]:
-                reason = "Rate limit su " + "; ".join(
-                    f"{jm} ({pk}): {msg}" for (jm, pk), msg in skipped_judges.items()
-                )
-                conn.execute("UPDATE judge_campaigns SET pause_reason = ? WHERE id = ?", (reason, campaign_id))
+            if not stats["cancelled"]:
+                reasons = []
+                if skipped_judges:
+                    reasons.append("Rate limit su " + "; ".join(
+                        f"{jm} ({pk}): {msg}" for (jm, pk), msg in skipped_judges.items()
+                    ))
+                if n_disabled_pending:
+                    reasons.append(f"{n_disabled_pending} celle in coda su run disattivate manualmente")
+                if reasons:
+                    conn.execute(
+                        "UPDATE judge_campaigns SET pause_reason = ? WHERE id = ?",
+                        ("; ".join(reasons), campaign_id),
+                    )
             conn.execute("UPDATE judge_campaigns SET status = 'paused' WHERE id = ?", (campaign_id,))
     return stats
 
@@ -633,13 +651,21 @@ def get_campaign(conn: sqlite3.Connection, campaign_id: int) -> dict | None:
 
 def get_run_priorities(conn: sqlite3.Connection, campaign_id: int) -> list[dict]:
     """
-    Priorità corrente per ogni run della campagna — una riga per RUN, non per
-    cella: la priorità è condivisa da tutte le celle della stessa run
-    (set_run_priority() qui sotto). Valori più bassi eseguono prima.
+    Priorità e inclusione correnti per ogni run della campagna — una riga per
+    RUN, non per cella: sono condivise da tutte le celle della stessa run
+    (set_run_priority()/set_run_enabled() qui sotto). Valori di priorità più
+    bassi eseguono prima; `enabled=0` esclude la run dall'esecuzione finché
+    non si riattiva.
+
+    `enabled` è MIN(c.enabled): se anche una sola cella della run risultasse
+    abilitata mentre le altre non lo sono — capita solo se nuove celle sono
+    state aggiunte alla run DOPO una disattivazione (nuovo giudice, nuova
+    ripetizione: nascono sempre abilitate) — la run compare come disattivata,
+    la lettura più prudente quando lo stato non è uniforme.
     """
     rows = conn.execute(
         """SELECT c.run_id, r.name AS run_name, r.rag_model, MIN(c.priority) AS priority,
-                  COUNT(*) AS n_cells,
+                  MIN(c.enabled) AS enabled, COUNT(*) AS n_cells,
                   SUM(CASE WHEN c.status = 'pending' THEN 1 ELSE 0 END) AS n_pending
            FROM judge_campaign_cells c JOIN runs r ON r.id = c.run_id
            WHERE c.campaign_id = ?
@@ -667,6 +693,40 @@ def set_run_priority(conn: sqlite3.Connection, campaign_id: int, run_id: int, pr
     cur = conn.execute(
         "UPDATE judge_campaign_cells SET priority = ? WHERE campaign_id = ? AND run_id = ?",
         (priority, campaign_id, run_id),
+    )
+    return cur.rowcount
+
+
+def set_run_enabled(conn: sqlite3.Connection, campaign_id: int, run_id: int, enabled: bool) -> int:
+    """
+    Include/esclude TUTTE le celle di una run dall'esecuzione — mai per
+    singola cella/giudice, stesso trattamento di set_run_priority(). Una run
+    disattivata non viene MAI selezionata da run_campaign() (`AND enabled =
+    1` nella SELECT), qualunque sia il suo `status`, finché non si riattiva.
+
+    Pensata per il caso "ho appena scoperto che un giudice ha finito il
+    budget e voglio escludere anche le altre run che lo usano, prima ancora
+    che il ciclo ci arrivi" — un intervento manuale e immediato, distinto
+    dallo skip automatico per rate limit (che scatta solo quando il ciclo
+    incontra davvero quella cella).
+
+    Tutte le eventualità gestite per costruzione, non con codice dedicato:
+    - **campagna in esecuzione**: prende effetto dalla PROSSIMA selezione,
+      la SELECT di run_campaign() rilegge `enabled` a ogni giro;
+    - **cella già 'running'**: non viene interrotta — non esiste un canale
+      per farlo se non lo stop_event dell'intera campagna (Interrompi) — ma
+      nessuna cella NUOVA di quella run verrà più avviata;
+    - **celle già 'done'/'error'**: non toccate, restano quello che sono;
+    - **riattivazione**: rimette la run in gioco dalla prossima selezione,
+      le celle 'pending' non hanno perso nulla nel frattempo;
+    - **nuove celle aggiunte dopo la disattivazione** (nuovo giudice via
+      add_judges_to_campaign, nuova ripetizione via align_campaign_to_
+      repetition): nascono `enabled=1` di default — vedi get_run_priorities
+      per come questo si riflette in lettura.
+    """
+    cur = conn.execute(
+        "UPDATE judge_campaign_cells SET enabled = ? WHERE campaign_id = ? AND run_id = ?",
+        (1 if enabled else 0, campaign_id, run_id),
     )
     return cur.rowcount
 

@@ -639,6 +639,35 @@ def campaign_set_run_priority(pid: int, campaign_id: int, run_id: int):
     return jsonify({"ok": True, "n_cells_updated": updated})
 
 
+@bp.put("/campaign/<int:campaign_id>/runs/<int:run_id>/enabled")
+def campaign_set_run_enabled(pid: int, campaign_id: int, run_id: int):
+    """
+    Body: {"enabled": bool} — una run disattivata non viene MAI selezionata
+    da run_campaign(), qualunque sia lo stato delle sue celle. Applicabile
+    anche a campagna in esecuzione (vedi judge_campaign.py::set_run_enabled
+    per tutte le eventualità gestite): prende effetto dalla prossima
+    selezione, non tocca celle già 'running'/'done'/'error'.
+    """
+    data = request.json or {}
+    if "enabled" not in data:
+        return jsonify({"error": "enabled è obbligatorio"}), 400
+    enabled = bool(data["enabled"])
+    with get_db() as conn:
+        campaign = conn.execute(
+            "SELECT id FROM judge_campaigns WHERE id = ? AND project_id = ?", (campaign_id, pid)
+        ).fetchone()
+        if campaign is None:
+            return jsonify({"error": "Campaign not found"}), 404
+        updated = judge_campaign.set_run_enabled(conn, campaign_id, run_id, enabled)
+    if updated == 0:
+        return jsonify({"error": "Nessuna cella trovata per questa run in questa campagna"}), 404
+    logger.info(
+        "Campagna %d: run %d %s (%d celle)",
+        campaign_id, run_id, "abilitata" if enabled else "disabilitata", updated,
+    )
+    return jsonify({"ok": True, "n_cells_updated": updated})
+
+
 # ── Statistica L1-L4 (Cap. 4 §4.9-4.10) ─────────────────────────────────────
 
 @bp.get("/campaign/<int:campaign_id>/stats")
