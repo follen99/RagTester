@@ -600,6 +600,45 @@ def campaign_add_judges(pid: int, campaign_id: int):
     return jsonify(result), 201
 
 
+# ── Priorità di esecuzione manuale ──────────────────────────────────────────
+
+@bp.get("/campaign/<int:campaign_id>/run-priorities")
+def campaign_run_priorities(pid: int, campaign_id: int):
+    with get_db() as conn:
+        campaign = conn.execute(
+            "SELECT id FROM judge_campaigns WHERE id = ? AND project_id = ?", (campaign_id, pid)
+        ).fetchone()
+        if campaign is None:
+            return jsonify({"error": "Campaign not found"}), 404
+        result = judge_campaign.get_run_priorities(conn, campaign_id)
+    return jsonify(result)
+
+
+@bp.put("/campaign/<int:campaign_id>/runs/<int:run_id>/priority")
+def campaign_set_run_priority(pid: int, campaign_id: int, run_id: int):
+    """
+    Body: {"priority": int} — valori più bassi eseguono prima. Applicabile
+    anche a campagna in esecuzione: cambia solo quale cella la prossima
+    selezione di run_campaign() sceglierà.
+    """
+    data = request.json or {}
+    try:
+        priority = int(data.get("priority"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "priority deve essere un intero"}), 400
+    with get_db() as conn:
+        campaign = conn.execute(
+            "SELECT id FROM judge_campaigns WHERE id = ? AND project_id = ?", (campaign_id, pid)
+        ).fetchone()
+        if campaign is None:
+            return jsonify({"error": "Campaign not found"}), 404
+        updated = judge_campaign.set_run_priority(conn, campaign_id, run_id, priority)
+    if updated == 0:
+        return jsonify({"error": "Nessuna cella trovata per questa run in questa campagna"}), 404
+    logger.info("Campagna %d: priorità run %d impostata a %d (%d celle)", campaign_id, run_id, priority, updated)
+    return jsonify({"ok": True, "n_cells_updated": updated})
+
+
 # ── Statistica L1-L4 (Cap. 4 §4.9-4.10) ─────────────────────────────────────
 
 @bp.get("/campaign/<int:campaign_id>/stats")

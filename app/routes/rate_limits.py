@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from flask import Blueprint, jsonify, request
 
 from ..database import get_db
-from ..services.llm_client import reset_scope_usage, _resolve_provider_keys
+from ..services.llm_client import reset_scope_usage, _resolve_provider_keys, _rate_limiter
 
 logger = logging.getLogger(__name__)
 
@@ -164,6 +164,14 @@ def list_rate_limits():
                 "requests": usage_row["requests"] if usage_row else 0,
                 "tokens": usage_row["tokens"] if usage_row else 0,
             },
+            # Raffreddamento residuo dopo un rifiuto per quota
+            # (RateLimiter.mark_rejected) — 0 = non in raffreddamento. Con 0/1
+            # chiave si legge dallo scope base; con la rotazione si somma
+            # sotto (max fra le chiavi: il giudice è di nuovo utilizzabile
+            # appena ANCHE UNA sola chiave esce dal raffreddamento, ma qui si
+            # mostra il caso peggiore per non far sembrare tutto libero
+            # quando in realtà solo una chiave lo è).
+            "cooldown_seconds": round(_rate_limiter.snapshot(row["scope_key"]).get("cooldown_remaining_sec", 0.0)),
         }
 
         if n_keys >= 2 and bool(limit_row):
@@ -175,13 +183,18 @@ def list_rate_limits():
             usage_by_fp = per_key_usage.get(row["scope_key"], {})
             per_key = []
             agg_requests = agg_tokens = 0
+            cooldowns = []
             for k in row["key_labels"]:
                 u = usage_by_fp.get(k["fingerprint"])
                 req = u["requests"] if u else 0
                 tok = u["tokens"] if u else 0
                 agg_requests += req
                 agg_tokens += tok
-                per_key.append({"label": k["label"], "requests": req, "tokens": tok})
+                key_cooldown = round(
+                    _rate_limiter.snapshot(f"{row['scope_key']}#{k['fingerprint']}").get("cooldown_remaining_sec", 0.0)
+                )
+                cooldowns.append(key_cooldown)
+                per_key.append({"label": k["label"], "requests": req, "tokens": tok, "cooldown_seconds": key_cooldown})
             entry["effective_tpm"] = tpm * n_keys
             entry["effective_rpm"] = rpm * n_keys
             entry["effective_rpd"] = rpd * n_keys
@@ -190,6 +203,10 @@ def list_rate_limits():
             # quando la rotazione è attiva: lo scope base da solo non
             # accumula nulla (generate_with_limits scrive sui sotto-scope).
             entry["usage"] = {"day_key": today, "requests": agg_requests, "tokens": agg_tokens}
+            # Il giudice torna utilizzabile appena la PRIMA chiave esce dal
+            # raffreddamento (round-robin ne prova un'altra) — il minimo, non
+            # lo scope base che con la rotazione non viene mai marcato da solo.
+            entry["cooldown_seconds"] = min(cooldowns) if cooldowns else 0
 
         result.append(entry)
     return jsonify(result)

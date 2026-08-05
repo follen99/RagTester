@@ -365,6 +365,11 @@ class RateLimiter:
                 "day_requests": st.day_requests,
                 "day_tokens": st.day_tokens,
                 "day_key": st.day_key,
+                # Secondi rimanenti di raffreddamento per rifiuto quota
+                # (mark_rejected) — 0 se non in raffreddamento. Esposto per
+                # diagnosi (Rate Limits in UI): senza, "0 richieste oggi ma
+                # comunque saltato" non ha una spiegazione visibile.
+                "cooldown_remaining_sec": max(0.0, st.cooldown_until - time.monotonic()),
             }
 
     def consume(
