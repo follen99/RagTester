@@ -202,6 +202,17 @@ def _is_quota_error(exc: Exception) -> bool:
     return any(hint in str(exc).lower() for hint in _QUOTA_ERROR_HINTS)
 
 
+# Raffreddamento dopo un rifiuto per quota (RateLimiter.mark_rejected):
+# esponenziale a partire da 60s, mai oltre 30 minuti — un 429 può essere un
+# throttle RPM transitorio quanto un vero esaurimento del tetto giornaliero, e
+# dal solo messaggio non si distinguono. "Fino a mezzanotte" (comportamento
+# precedente) rendeva irreversibile un singolo rifiuto ambiguo; un tetto
+# basso permette di ritentare comunque nell'arco della giornata se in realtà
+# c'era margine.
+_QUOTA_COOLDOWN_BASE_SEC = 60.0
+_QUOTA_COOLDOWN_MAX_SEC = 1800.0
+
+
 def _seconds_to_utc_midnight() -> float:
     """Seconds until the next UTC midnight, when a per-day quota really resets."""
     now = datetime.now(timezone.utc)
@@ -212,8 +223,12 @@ def _seconds_to_utc_midnight() -> float:
 
 
 class _ScopeState:
-    """Stato in memoria di un singolo scope (provider, modello)."""
-    __slots__ = ("minute_start", "minute_requests", "minute_tokens", "day_key", "day_requests", "day_tokens")
+    """Stato in memoria di un singolo scope (provider, modello, o singola
+    chiave in rotazione)."""
+    __slots__ = (
+        "minute_start", "minute_requests", "minute_tokens", "day_key", "day_requests", "day_tokens",
+        "cooldown_until", "cooldown_strikes",
+    )
 
     def __init__(self) -> None:
         self.minute_start = time.monotonic()
@@ -222,6 +237,11 @@ class _ScopeState:
         self.day_key = ""
         self.day_requests = 0
         self.day_tokens = 0
+        # Raffreddamento dopo un rifiuto per quota (B2/rotazione) — SOLO in
+        # memoria, mai persistito: è deliberatamente transitorio, vedi
+        # mark_rejected() per il perché.
+        self.cooldown_until = 0.0
+        self.cooldown_strikes = 0
 
 
 def _load_day_usage(scope: str, day_key: str) -> tuple[int, int]:
@@ -479,6 +499,13 @@ class RateLimiter:
                 if key == scope or key.startswith(prefix):
                     st.day_requests = 0
                     st.day_tokens = 0
+                    # Anche il raffreddamento (mark_rejected): senza,
+                    # "Azzera contatore di oggi" azzererebbe il numero
+                    # mostrato ma la chiave resterebbe comunque esclusa dalla
+                    # rotazione finché il raffreddamento in corso non scade
+                    # da solo — lo stesso sintomo di "il reset non funziona".
+                    st.cooldown_until = 0.0
+                    st.cooldown_strikes = 0
 
     def has_room(self, scope: str, tpm_limit: int, rpm_limit: int, rpd_limit: int, tokens: int) -> bool:
         """
@@ -486,8 +513,11 @@ class RateLimiter:
         scegliere una chiave con budget libero prima di sapere quale verrà
         davvero usata — impegnare il budget di una chiave che poi si scarta
         sposterebbe il problema, non lo risolverebbe.
+
+        Controlla anche il raffreddamento di mark_rejected(): una chiave in
+        raffreddamento non ha "spazio" indipendentemente dai contatori.
         """
-        if not scope or (tpm_limit <= 0 and rpm_limit <= 0 and rpd_limit <= 0):
+        if not scope:
             return True
         if tpm_limit > 0 and tokens > tpm_limit:
             # Stesso bypass di consume(): un prompt più grande dell'intero
@@ -496,6 +526,10 @@ class RateLimiter:
             tpm_limit = 0
         with self._lock:
             st = self._state(scope)
+            if time.monotonic() < st.cooldown_until:
+                return False
+            if tpm_limit <= 0 and rpm_limit <= 0 and rpd_limit <= 0:
+                return True
             self._reset_if_needed(scope, st, time.monotonic())
             if tpm_limit > 0 and st.minute_tokens + tokens > tpm_limit:
                 return False
@@ -505,28 +539,61 @@ class RateLimiter:
                 return False
             return True
 
-    def mark_exhausted(self, scope: str, rpd_limit: int) -> None:
+    def mark_rejected(self, scope: str) -> float:
         """
-        Porta il contatore giornaliero di uno scope al limite e lo persiste:
-        usata quando è il PROVIDER (non il nostro contatore) a rifiutare per
-        quota — il contatore locale e quello reale possono divergere (consumo
-        fatto fuori da questa app, azzeramento manuale lato provider). Senza
-        persistere, un riavvio dimenticherebbe l'esaurimento e la chiave
-        tornerebbe a essere tentata subito.
+        Il PROVIDER (non il nostro contatore) ha rifiutato per quota: esclude
+        la chiave per un breve raffreddamento — SOLO in memoria, mai fino a
+        mezzanotte — invece di forzare il contatore giornaliero al limite
+        configurato.
+
+        La versione precedente (mark_exhausted) impostava day_requests al
+        limite corrente, sul presupposto che un rifiuto per quota significhi
+        sempre "esaurito per il resto della giornata". In pratica un 429 può
+        arrivare per una manciata di chiamate reali (throttling RPM
+        transitorio, chiave nuova non ancora "riscaldata", errore momentaneo
+        del provider), non solo per il vero tetto giornaliero — e non c'è
+        modo di distinguerli dal solo messaggio d'errore. Forzare il
+        contatore al limite rendeva sia l'aumento del limite sia il reset
+        manuale inefficaci: la chiamata successiva bastava a marcare di nuovo
+        la chiave, stavolta al *nuovo* valore, ripristinando il blocco da
+        capo — esattamente il sintomo osservato (agosto 2026, 4 chiavi tutte
+        a day_requests == rpd corrente, due delle quali con appena poche
+        migliaia di token di consumo reale).
+
+        day_requests/day_tokens restano il conteggio VERO delle richieste
+        realmente tentate (via consume()), mai gonfiato a un valore di
+        comodo — è quello il dato onesto da mostrare in Rate Limits.
         """
         if not scope:
-            return
-        target = max(rpd_limit, 1)
-        persist_args = None
+            return 0.0
         with self._lock:
             st = self._state(scope)
-            self._reset_if_needed(scope, st, time.monotonic())
-            if st.day_requests < target:
-                delta = target - st.day_requests
-                st.day_requests = target
-                persist_args = (scope, st.day_key, delta, 0)
-        if persist_args is not None:
-            _persist_day_usage(*persist_args)
+            st.cooldown_strikes += 1
+            cooldown = min(_QUOTA_COOLDOWN_MAX_SEC, _QUOTA_COOLDOWN_BASE_SEC * (2 ** (st.cooldown_strikes - 1)))
+            st.cooldown_until = time.monotonic() + cooldown
+            return cooldown
+
+    def mark_accepted(self, scope: str) -> None:
+        """Una chiamata è andata a buon fine su questa chiave: azzera gli
+         'strike' di mark_rejected(), così un rifiuto isolato e passato non
+        continua ad allungare il raffreddamento di rifiuti futuri scorrelati."""
+        if not scope:
+            return
+        with self._lock:
+            st = self._scopes.get(scope)
+            if st is not None:
+                st.cooldown_strikes = 0
+
+    def clear_cooldown(self, scope: str) -> None:
+        """Azzera il raffreddamento di uno scope (e dei suoi sotto-scope per
+        chiave): usata dal reset manuale ('Azzera contatore di oggi') per uno
+        sblocco davvero immediato, non solo cosmetico sul contatore."""
+        prefix = scope + "#"
+        with self._lock:
+            for key, st in self._scopes.items():
+                if key == scope or key.startswith(prefix):
+                    st.cooldown_until = 0.0
+                    st.cooldown_strikes = 0
 
     def next_key_index(self, base_scope: str, n_keys: int) -> int:
         """Prossimo indice del round-robin per lo scope BASE (condiviso da
@@ -1193,17 +1260,22 @@ def generate_with_limits(
         except Exception as exc:
             if not _is_quota_error(exc):
                 raise
-            # Il PROVIDER (non il nostro contatore) ha respinto per quota: il
-            # caso in cui il consumo reale e quello locale sono diversi (fatto
-            # da fuori questa app, azzerato lato provider). Si marca la chiave
-            # esaurita e si prova la successiva, invece di sprecare il resto
-            # del giro aspettando che si sblocchi da sola.
+            # Il PROVIDER (non il nostro contatore) ha respinto per quota:
+            # raffreddamento breve (mark_rejected), MAI un salto forzato del
+            # contatore al limite configurato — vedi la docstring di
+            # mark_rejected per il perché quella scorciatoia rendeva
+            # inefficaci sia l'aumento del limite sia il reset manuale.
+            # Il testo grezzo dell'eccezione è loggato per intero, non solo
+            # "quota": è l'unico modo di scoprire in futuro se il rifiuto era
+            # davvero il tetto giornaliero o qualcos'altro che la ricerca per
+            # sottostringa ha classificato come tale.
+            cooldown = _rate_limiter.mark_rejected(key_scope)
             logger.warning(
-                "Chiave '%s' (scope '%s') respinta per quota: marcata esaurita, provo la successiva.",
-                key_info["label"] or key_info["fingerprint"], key_scope,
+                "Chiave '%s' (scope '%s') respinta: %s — raffreddamento %.0fs, provo la successiva.",
+                key_info["label"] or key_info["fingerprint"], key_scope, exc, cooldown,
             )
-            _rate_limiter.mark_exhausted(key_scope, rpd)
             continue
+        _rate_limiter.mark_accepted(key_scope)
         _rate_limiter.add_output_tokens(key_scope, _estimate_tokens(response))
         return response
 
@@ -1219,6 +1291,20 @@ def generate_with_limits(
     key_scope = f"{base_scope}#{fallback['fingerprint']}"
     client.api_key = fallback["key"]
     _rate_limiter.consume(key_scope, tpm, rpm, rpd, prompt_tokens, stop_event=stop_event)
-    response = client.generate(prompt, temperature=temperature, **kwargs)
+    try:
+        response = client.generate(prompt, temperature=temperature, **kwargs)
+    except Exception as exc:
+        if _is_quota_error(exc):
+            # Nessuna chiave a cui girare oltre: si registra comunque il
+            # raffreddamento (utile al prossimo giro) e si propaga
+            # l'eccezione originale — stesso trattamento che avrebbe un
+            # provider a chiave singola.
+            cooldown = _rate_limiter.mark_rejected(key_scope)
+            logger.warning(
+                "Chiave '%s' (scope '%s') respinta: %s — raffreddamento %.0fs (nessuna chiave alternativa).",
+                fallback["label"] or fallback["fingerprint"], key_scope, exc, cooldown,
+            )
+        raise
+    _rate_limiter.mark_accepted(key_scope)
     _rate_limiter.add_output_tokens(key_scope, _estimate_tokens(response))
     return response
