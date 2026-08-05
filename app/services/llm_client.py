@@ -1208,6 +1208,35 @@ def get_llm_client_for_version(
     return _build_client(provider_kind, judge_model, settings)
 
 
+def has_capacity_now(client: OllamaClient | GeminiClient | OpenAICompatibleClient) -> bool:
+    """
+    Verifica SENZA attendere e SENZA consumare se un client ha almeno una
+    chiave/scope con margine per una chiamata adesso. Pensata per chi vuole
+    decidere se tentare o SALTARE un giudice PRIMA di rischiare l'attesa
+    bloccante di generate_with_limits() (fino a LLM_MAX_WAIT_SEC, default
+    300s) — services/judge_campaign.py::run_campaign() la usa per non
+    accodare una cella dietro un giudice già visibilmente senza budget,
+    invece di scoprirlo dopo un'attesa di minuti.
+
+    Il conteggio token passato a has_room() è 0: a questo punto non è ancora
+    noto il prompt esatto (dipende dall'item), e RPD/RPM restano il vincolo
+    dominante sui giudici cloud gratuiti — un pre-check impreciso su TPM è
+    un compromesso accettabile per restare O(1) invece di dover costruire il
+    prompt solo per stimarne i token.
+    """
+    base_scope = getattr(client, "rate_scope", None)
+    if not base_scope:
+        return True
+    tpm, rpm, rpd = resolve_limits_for_scope(base_scope)
+    rotation_keys = getattr(client, "rotation_keys", None) or []
+    if len(rotation_keys) <= 1:
+        return _rate_limiter.has_room(base_scope, tpm, rpm, rpd, 0)
+    return any(
+        _rate_limiter.has_room(f"{base_scope}#{k['fingerprint']}", tpm, rpm, rpd, 0)
+        for k in rotation_keys
+    )
+
+
 def generate_with_limits(
     client: OllamaClient | GeminiClient,
     settings: dict[str, str],

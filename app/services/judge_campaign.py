@@ -20,7 +20,7 @@ from datetime import datetime
 from ..database import get_db
 from .evaluations import create_version, get_version, update_version_stats
 from .evaluator import evaluate_run, _PROMPT_HASH as _EVAL_PROMPT_HASH
-from .llm_client import get_llm_client_for_version, RateLimitTimeout
+from .llm_client import get_llm_client_for_version, has_capacity_now, RateLimitTimeout
 from .job_manager import (
     create_job_if_none_active, update_job_progress,
     set_job_done, set_job_error, set_job_cancelled,
@@ -288,19 +288,28 @@ def create_campaign(
 
 def run_campaign(campaign_id: int, settings: dict[str, str], stop_event=None) -> dict:
     """
-    Processa le celle 'pending' in ordine, UNA ALLA VOLTA — mai in parallelo:
+    Processa le celle 'pending' in ordine — priorità manuale
+    (set_run_priority()) poi creazione — UNA ALLA VOLTA — mai in parallelo:
     con giudici locali via Ollama la concorrenza non farebbe che accodarsi
     comunque sullo stesso motore di inferenza, e per i giudici cloud
     eviterebbe di saturare due volte più in fretta lo stesso rate limit.
-    L'ordine è quello di creazione delle celle (services/judge_campaign.py
-    ::create_campaign: per ogni run, tutti i suoi giudici) — quindi la
+    Con priorità invariata l'ordine di default è quello di creazione delle
+    celle (create_campaign: per ogni run, tutti i suoi giudici) — la
     campagna esaurisce una run su tutti i giudici prima di passare alla
-    successiva, non un giudice su tutte le run.
+    successiva.
 
     Riprendibile per costruzione: una cella che si ferma a metà (cancel,
     errore, rate limit) mantiene il suo evaluation_version_id, e riprenderla
     riusa la STESSA versione — evaluate_run salta gli item già valutati sotto
     quella versione, quindi nessun lavoro già fatto va perso o duplicato.
+
+    Un giudice senza budget NON blocca più l'intera campagna (agosto 2026):
+    has_capacity_now() lo verifica PRIMA di impegnare una cella, e se manca
+    margine le sue celle vengono escluse dalla selezione per il resto di
+    questo giro (skipped_judges) — si prosegue con gli altri giudici. Solo
+    se a fine giro restano celle pendenti bloccate esclusivamente da questo,
+    la campagna va in pausa con un pause_reason che le elenca, invece di
+    fermarsi alla prima cella rate-limited incontrata.
     """
     with get_db() as conn:
         campaign = conn.execute("SELECT * FROM judge_campaigns WHERE id = ?", (campaign_id,)).fetchone()
@@ -329,6 +338,11 @@ def run_campaign(campaign_id: int, settings: dict[str, str], stop_event=None) ->
         )
 
     stats = {"cells_done": 0, "cells_error": 0, "cancelled": False, "rate_limited": False}
+    # (judge_model, provider_kind) senza budget in QUESTO giro: le loro celle
+    # restanti vengono escluse dalla SELECT, non ritentate una per una — senza
+    # questo, ogni cella dello stesso giudice sbatterebbe di nuovo contro lo
+    # stesso muro prima di essere saltata a sua volta.
+    skipped_judges: dict[tuple[str, str], str] = {}
 
     while True:
         if stop_event and stop_event.is_set():
@@ -336,14 +350,78 @@ def run_campaign(campaign_id: int, settings: dict[str, str], stop_event=None) ->
             break
 
         with get_db() as conn:
+            exclude_sql = ""
+            exclude_params: list = []
+            for jm, pk in skipped_judges:
+                exclude_sql += " AND NOT (judge_model = ? AND provider_kind = ?)"
+                exclude_params.extend([jm, pk])
             cell = conn.execute(
-                """SELECT * FROM judge_campaign_cells
-                   WHERE campaign_id = ? AND status = 'pending' ORDER BY id LIMIT 1""",
-                (campaign_id,),
+                f"""SELECT * FROM judge_campaign_cells
+                   WHERE campaign_id = ? AND status = 'pending'{exclude_sql}
+                   ORDER BY priority ASC, id ASC LIMIT 1""",
+                [campaign_id, *exclude_params],
             ).fetchone()
         if cell is None:
             break
         cell = dict(cell)
+
+        # Client e verifica di CAPACITÀ prima di impegnare una versione: una
+        # cella con giudice senza budget disponibile va saltata SENZA creare
+        # un artefatto (evaluation_version) né aspettare il timeout bloccante
+        # di generate_with_limits (fino a LLM_MAX_WAIT_SEC) — has_capacity_now
+        # è una verifica istantanea, non un tentativo. `cell` ha già
+        # judge_model/provider_kind/provider_id: get_llm_client_for_version
+        # non ha bisogno della riga di una evaluation_version per questo.
+        with get_db() as conn:
+            client_error = None
+            client = None
+            try:
+                client = get_llm_client_for_version(conn, cell, settings)
+            except Exception as exc:
+                client_error = str(exc)
+
+        if client_error is not None:
+            # Config del giudice inutilizzabile (provider cancellato, modello
+            # non valido...): non transitorio, non ha senso ripartire da solo
+            # — resta 'error' finché l'utente non corregge la configurazione
+            # e non lo riaccoda esplicitamente (pulsante «Riprova» in UI).
+            with get_db() as conn:
+                existing_version_id = cell.get("evaluation_version_id")
+                if existing_version_id is not None:
+                    version_id = existing_version_id
+                else:
+                    label = f"Campagna #{campaign_id} — {cell['judge_model']}"
+                    if cell["repetition"] > 1:
+                        label += f" (rip. {cell['repetition']})"
+                    version_id = create_version(
+                        conn, cell["run_id"], label=label, judge_model=cell["judge_model"],
+                        provider_kind=cell["provider_kind"], provider_id=cell["provider_id"],
+                        judge_temperature=float(settings.get("eval_temperature", "0.2")),
+                        prompt_hash=_EVAL_PROMPT_HASH,
+                    )
+                # Conteggio vero: se questa cella aveva già item valutati da
+                # una passata precedente (config del provider rotta DOPO un
+                # parziale successo), non vanno persi dal riepilogo.
+                counts = _version_counts(conn, version_id)
+                conn.execute(
+                    "UPDATE judge_campaign_cells SET status = 'error', evaluation_version_id = ?, error = ?, n_done = ?, n_failed = ? WHERE id = ?",
+                    (version_id, client_error, counts["n_scored"], counts["n_failed"], cell["id"]),
+                )
+                update_version_stats(conn, version_id, status="error", n_evaluated=counts["n_scored"], n_failed_judgements=counts["n_failed"])
+            stats["cells_error"] += 1
+            logger.error("Cella campagna %d/run %d giudice %s: %s", campaign_id, cell["run_id"], cell["judge_model"], client_error)
+            continue
+
+        if not has_capacity_now(client):
+            skipped_judges[(cell["judge_model"], cell["provider_kind"])] = (
+                f"Giudice '{cell['judge_model']}' senza budget disponibile ora"
+            )
+            stats["rate_limited"] = True
+            logger.info(
+                "Campagna %d: giudice %s (%s) senza budget disponibile ora, salto le sue celle per questo giro.",
+                campaign_id, cell["judge_model"], cell["provider_kind"],
+            )
+            continue
 
         with get_db() as conn:
             item_rows = conn.execute(
@@ -372,31 +450,6 @@ def run_campaign(campaign_id: int, settings: dict[str, str], stop_event=None) ->
                 "UPDATE judge_campaign_cells SET status = 'running', evaluation_version_id = ?, error = NULL WHERE id = ?",
                 (version_id, cell["id"]),
             )
-            version_row = get_version(conn, version_id)
-            client_error = None
-            try:
-                get_llm_client_for_version(conn, version_row, settings)
-            except Exception as exc:
-                client_error = str(exc)
-
-        if client_error is not None:
-            # Config del giudice inutilizzabile (provider cancellato, modello
-            # non valido...): non transitorio, non ha senso ripartire da solo
-            # — resta 'error' finché l'utente non corregge la configurazione
-            # e non lo riaccoda esplicitamente (pulsante «Riprova» in UI).
-            with get_db() as conn:
-                # Conteggio vero: se questa cella aveva già item valutati da
-                # una passata precedente (config del provider rotta DOPO un
-                # parziale successo), non vanno persi dal riepilogo.
-                counts = _version_counts(conn, version_id)
-                conn.execute(
-                    "UPDATE judge_campaign_cells SET status = 'error', error = ?, n_done = ?, n_failed = ? WHERE id = ?",
-                    (client_error, counts["n_scored"], counts["n_failed"], cell["id"]),
-                )
-                update_version_stats(conn, version_id, status="error", n_evaluated=counts["n_scored"], n_failed_judgements=counts["n_failed"])
-            stats["cells_error"] += 1
-            logger.error("Cella campagna %d/run %d giudice %s: %s", campaign_id, cell["run_id"], cell["judge_model"], client_error)
-            continue
 
         # Job "cosmetico" a livello di run: registrarlo in async_jobs fa
         # comparire l'animazione di elaborazione nella vista Run — stesso
@@ -424,24 +477,24 @@ def run_campaign(campaign_id: int, settings: dict[str, str], stop_event=None) ->
                 progress_callback=_progress, stop_event=stop_event, result_ids=result_ids,
             )
         except RateLimitTimeout as exc:
-            # Budget saturo per QUESTO giudice: non è un errore della cella, è
-            # un limite di velocità che si scioglie da solo (al reset RPD/RPM)
-            # o alzando il limite in Impostazioni. Ritentare subito sbatterebbe
-            # di nuovo contro lo stesso muro, quindi la cella resta 'pending'
-            # (riprenderà dallo stesso punto) e l'INTERA campagna va in pausa,
-            # non solo questa cella — altre celle dello stesso giudice
-            # incontrerebbero verosimilmente lo stesso limite.
+            # Budget saturo per QUESTO giudice, scoperto durante la chiamata
+            # vera e propria (has_capacity_now sopra è una verifica istantanea:
+            # può sempre esserci una corsa fra il controllo e il consumo
+            # reale). La cella resta 'pending' e riprenderà dallo stesso
+            # punto; il giudice viene escluso dal resto di QUESTO giro
+            # (skipped_judges), non l'intera campagna — altre celle di altri
+            # giudici proseguono normalmente.
             with get_db() as conn:
                 conn.execute("UPDATE judge_campaign_cells SET status = 'pending' WHERE id = ?", (cell["id"],))
-                conn.execute(
-                    "UPDATE judge_campaigns SET pause_reason = ? WHERE id = ?",
-                    (str(exc), campaign_id),
-                )
             if job_key:
                 set_job_error(job_key, str(exc))
+            skipped_judges[(cell["judge_model"], cell["provider_kind"])] = str(exc)
             stats["rate_limited"] = True
-            logger.warning("Campagna %d in pausa per rate limit (giudice %s): %s", campaign_id, cell["judge_model"], exc)
-            break
+            logger.warning(
+                "Campagna %d: giudice %s senza budget (%s) — celle rimanenti saltate per questo giro.",
+                campaign_id, cell["judge_model"], exc,
+            )
+            continue
         except Exception as exc:
             # Errore genuino e persistente su questa cella (dopo i tentativi
             # già previsti da evaluate_run/_evaluate_single): isolato alla
@@ -499,16 +552,24 @@ def run_campaign(campaign_id: int, settings: dict[str, str], stop_event=None) ->
             (campaign_id,),
         ).fetchone()[0]
         fully_done = not stats["cancelled"] and not stats["rate_limited"] and remaining == 0
-        final_status = "done" if fully_done else "paused"
         if fully_done:
             conn.execute(
                 "UPDATE judge_campaigns SET status = 'done', completed_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?",
                 (campaign_id,),
             )
         else:
-            # pause_reason resta quello scritto sopra (rate limit) se è quello
-            # il motivo; altrimenti (cancel manuale) non va sovrascritto con
-            # NULL qui: lo start successivo lo azzera comunque in apertura.
+            # pause_reason elenca i giudici saltati per rate limit in questo
+            # giro (skipped_judges), non solo l'ultimo incontrato: con più
+            # giudici saturi contemporaneamente l'utente deve vederli tutti
+            # per capire cosa aspettarsi da un «Riprendi» immediato. Un
+            # cancel manuale (stats["cancelled"]) non ha un pause_reason da
+            # scrivere qui: quello del giro precedente resta, lo start
+            # successivo lo azzera comunque in apertura.
+            if skipped_judges and not stats["cancelled"]:
+                reason = "Rate limit su " + "; ".join(
+                    f"{jm} ({pk}): {msg}" for (jm, pk), msg in skipped_judges.items()
+                )
+                conn.execute("UPDATE judge_campaigns SET pause_reason = ? WHERE id = ?", (reason, campaign_id))
             conn.execute("UPDATE judge_campaigns SET status = 'paused' WHERE id = ?", (campaign_id,))
     return stats
 
@@ -561,6 +622,53 @@ def get_campaign(conn: sqlite3.Connection, campaign_id: int) -> dict | None:
         "running_cell_id": running["id"] if running else None,
     }
     return campaign
+
+
+# ── Priorità di esecuzione manuale ──────────────────────────────────────────
+# Un giudice senza budget non blocca più l'intera campagna (run_campaign salta
+# le sue celle per il giro corrente), ma resta comunque utile poter dire
+# esplicitamente "questa run prima delle altre" — es. per far concludere
+# subito le run che servono al capitolo, lasciando per ultime quelle che si sa
+# già saturare un giudice cloud lento a raffreddarsi.
+
+def get_run_priorities(conn: sqlite3.Connection, campaign_id: int) -> list[dict]:
+    """
+    Priorità corrente per ogni run della campagna — una riga per RUN, non per
+    cella: la priorità è condivisa da tutte le celle della stessa run
+    (set_run_priority() qui sotto). Valori più bassi eseguono prima.
+    """
+    rows = conn.execute(
+        """SELECT c.run_id, r.name AS run_name, r.rag_model, MIN(c.priority) AS priority,
+                  COUNT(*) AS n_cells,
+                  SUM(CASE WHEN c.status = 'pending' THEN 1 ELSE 0 END) AS n_pending
+           FROM judge_campaign_cells c JOIN runs r ON r.id = c.run_id
+           WHERE c.campaign_id = ?
+           GROUP BY c.run_id
+           ORDER BY priority ASC, c.run_id ASC""",
+        (campaign_id,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def set_run_priority(conn: sqlite3.Connection, campaign_id: int, run_id: int, priority: int) -> int:
+    """
+    Imposta la priorità di esecuzione di TUTTE le celle di una run nella
+    campagna (mai per singola cella/giudice): run_campaign() seleziona la
+    prossima cella con `ORDER BY priority ASC, id ASC`, quindi un valore più
+    basso qui fa eseguire quella run — su tutti i suoi giudici — prima delle
+    altre. Non altera l'ordine relativo fra i giudici della STESSA run
+    (resta quello di creazione).
+
+    Applicabile in ogni momento, campagna in esecuzione compresa: cambia solo
+    quale cella la PROSSIMA selezione sceglierà, non tocca celle già
+    'running' o 'done' — un riordino a campagna avviata prende effetto dalla
+    cella successiva, senza bisogno di fermarsi.
+    """
+    cur = conn.execute(
+        "UPDATE judge_campaign_cells SET priority = ? WHERE campaign_id = ? AND run_id = ?",
+        (priority, campaign_id, run_id),
+    )
+    return cur.rowcount
 
 
 # ── Diagnostica ripetizioni (L2) ────────────────────────────────────────────

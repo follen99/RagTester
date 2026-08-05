@@ -139,6 +139,15 @@ def _run_post_init_migrations(conn: sqlite3.Connection) -> None:
     if "api_keys" not in provider_cols:
         conn.execute("ALTER TABLE llm_providers ADD COLUMN api_keys TEXT")
 
+    # Priorità di esecuzione manuale (agosto 2026): stesso trattamento delle
+    # altre colonne additive di judge_campaign_cells qui sopra.
+    cell_cols = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(judge_campaign_cells)").fetchall()
+    }
+    if "priority" not in cell_cols:
+        conn.execute("ALTER TABLE judge_campaign_cells ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
+
     _migrate_global_rate_limits_to_scoped(conn)
 
 
@@ -683,6 +692,14 @@ CREATE TABLE IF NOT EXISTS judge_campaign_cells (
     affinity                TEXT NOT NULL,  -- 'self' | 'family' | 'hetero'
     evaluation_version_id   INTEGER REFERENCES evaluation_versions(id) ON DELETE SET NULL,
     status                  TEXT NOT NULL DEFAULT 'pending',  -- pending, running, done, error
+    -- Ordine di esecuzione manuale (agosto 2026): valori più bassi eseguono
+    -- prima. Condiviso da TUTTE le celle della stessa run (si imposta per
+    -- run, mai per singola cella — set_run_priority() in judge_campaign.py),
+    -- così una run intera può essere anticipata o posposta rispetto alle
+    -- altre senza toccare l'ordine dei suoi giudici. Default 0 per tutte:
+    -- senza override esplicito l'ordine resta quello di creazione (run_id,
+    -- poi id), comportamento identico a prima di questa colonna.
+    priority                INTEGER NOT NULL DEFAULT 0,
     n_done                  INTEGER DEFAULT 0,
     n_failed                INTEGER DEFAULT 0,
     error                   TEXT,
