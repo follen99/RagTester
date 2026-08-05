@@ -458,14 +458,10 @@ function _patchCampaignDetail(pid, campaignId, campaign) {
 // ── Priorità di esecuzione manuale ──────────────────────────────────────────
 // Un giudice senza budget non blocca più l'intera campagna (le sue celle
 // vengono saltate per il giro corrente — services/judge_campaign.py::
-// run_campaign), ma questo pannello resta utile per due controlli
-// complementari, entrambi per RUN (mai per singola cella/giudice):
-// - priorità: "questa run prima delle altre";
-// - inclusione (checkbox): "questa run NEMMENO PROVARLA per ora" — utile
-//   per escludere al volo altre run che usano un giudice appena scoperto
-//   saturo, prima ancora che il ciclo ci arrivi (set_run_enabled()).
-// Applicabile anche a campagna in esecuzione: prende effetto dalla cella
-// successiva, senza bisogno di fermarsi.
+// run_campaign), ma questo pannello resta utile per dire esplicitamente
+// "questa run prima delle altre", indipendentemente dal rate limiting.
+// L'inclusione/esclusione di una run (set_run_enabled()) è un controllo
+// separato — checkbox nella tabella celle qui sotto, non qui.
 
 // Firma dell'ultimo render riuscito: senza questo, ogni tick del poller che
 // rientra nel gate di _patchCampaignDetail (una cella completata, non
@@ -492,27 +488,22 @@ async function _renderRunPriorities(pid, campaignId) {
   if (signature === _campaignPrioritiesSignature) return;
   _campaignPrioritiesSignature = signature;
 
-  const allDefault = rows.every(r => r.priority === 0 && r.enabled);
+  const allDefault = rows.every(r => r.priority === 0);
   el.innerHTML = `
     <div class="card">
       <div class="panel-header">
         <span class="panel-title">Priorità di esecuzione</span>
         <span class="text-muted" style="font-size:11px">valori più bassi eseguono prima</span>
       </div>
-      ${allDefault ? `<div class="text-muted" style="font-size:11px;margin-bottom:8px">Nessun override: tutte le run sono incluse, nell'ordine di creazione (run, poi giudice).</div>` : ""}
+      ${allDefault ? `<div class="text-muted" style="font-size:11px;margin-bottom:8px">Nessun override: l'ordine segue quello di creazione (run, poi giudice).</div>` : ""}
       <div class="results-table-wrap">
         <table class="data-table">
-          <thead><tr><th></th><th>Run</th><th>Celle in coda</th><th>Priorità</th><th></th></tr></thead>
+          <thead><tr><th>Run</th><th>Celle in coda</th><th>Priorità</th><th></th></tr></thead>
           <tbody>
             ${rows.map(r => `
-              <tr style="${r.enabled ? "" : "opacity:0.55"}">
-                <td style="width:24px">
-                  <input type="checkbox" ${r.enabled ? "checked" : ""}
-                    onchange="_toggleRunEnabled(${campaignId}, ${r.run_id}, this.checked)"
-                    title="${r.enabled ? "Escludi questa run dall'esecuzione" : "Includi di nuovo questa run"}" />
-                </td>
+              <tr>
                 <td>${esc(r.run_name)}<div class="text-muted text-mono" style="font-size:11px">${esc(r.rag_model || "—")}</div></td>
-                <td class="text-mono">${r.n_pending}/${r.n_cells} in coda${!r.enabled ? ` <span class="text-muted">(esclusa)</span>` : ""}</td>
+                <td class="text-mono">${r.n_pending}/${r.n_cells} in coda</td>
                 <td class="text-mono">${r.priority}</td>
                 <td class="btn-row" style="justify-content:flex-end;flex-wrap:nowrap">
                   <button class="btn-secondary btn-sm" onclick="_bumpRunPriority(${campaignId}, ${r.run_id}, ${r.priority - 1})" title="Anticipa questa run"><span class="jc-prio-glyph">▲</span></button>
@@ -536,12 +527,25 @@ async function _bumpRunPriority(campaignId, runId, newPriority) {
   } catch (e) { toast(e.message, "error"); }
 }
 
-async function _toggleRunEnabled(campaignId, runId, enabled) {
+// ── Inclusione/esclusione di una run dall'esecuzione corrente ──────────────
+// Checkbox nella tabella celle (_renderCampaignCellsTable): "questa run
+// NEMMENO PROVARLA per ora" — utile per escludere al volo altre run che
+// usano un giudice appena scoperto saturo, prima ancora che il ciclo ci
+// arrivi (set_run_enabled(), a differenza dello skip automatico per rate
+// limit che scatta solo quando il ciclo INCONTRA davvero la cella).
+// Applicabile anche a campagna in esecuzione: prende effetto dalla cella
+// successiva; una cella già 'running' finisce comunque.
+
+async function _toggleRunEnabledFromCells(campaignId, runId, enabled) {
+  const pid = _campaignState.pid;
   try {
-    await API.campaignSetRunEnabled(_campaignState.pid, campaignId, runId, enabled);
-    toast(enabled ? "Run inclusa nell'esecuzione" : "Run esclusa: le sue celle non verranno tentate finché non la reincludi", enabled ? "success" : "info");
-    _campaignPrioritiesSignature = null;
-    await _renderRunPriorities(_campaignState.pid, campaignId);
+    await API.campaignSetRunEnabled(pid, campaignId, runId, enabled);
+    toast(
+      enabled ? "Run inclusa nell'esecuzione" : "Run esclusa: le sue celle non verranno tentate finché non la reincludi",
+      enabled ? "success" : "info",
+    );
+    const campaign = await API.getCampaign(pid, campaignId);
+    _patchCampaignDetail(pid, campaignId, campaign);
   } catch (e) { toast(e.message, "error"); }
 }
 
@@ -675,9 +679,16 @@ function _renderCampaignCellsTable(campaign) {
         <thead><tr><th>Giudice</th><th>Run</th><th>Affinità</th><th>Rip.</th><th>Stato</th><th>Item valutati</th><th></th></tr></thead>
         <tbody>
           ${campaign.cells.map(c => `
-            <tr>
+            <tr${c.enabled ? "" : ' style="opacity:0.55"'}>
               <td class="text-mono">${esc(c.judge_model)}</td>
-              <td><a href="#" onclick="openCampaignRunInRunsView(${_campaignState.pid}, ${c.run_id}, ${c.evaluation_version_id ?? "null"});return false;" title="Apri questa run nella vista Runs">${esc(c.run_name)}</a></td>
+              <td>
+                <div style="display:flex;align-items:center;gap:6px">
+                  <input type="checkbox" ${c.enabled ? "checked" : ""}
+                    onchange="_toggleRunEnabledFromCells(${campaign.id}, ${c.run_id}, this.checked)"
+                    title="${c.enabled ? "Escludi questa run dall'esecuzione corrente" : "Includi di nuovo questa run"}" />
+                  <a href="#" onclick="openCampaignRunInRunsView(${_campaignState.pid}, ${c.run_id}, ${c.evaluation_version_id ?? "null"});return false;" title="Apri questa run nella vista Runs">${esc(c.run_name)}</a>
+                </div>
+              </td>
               <td>${_affinityChip(c.affinity)}</td>
               <td class="text-mono">${c.repetition}</td>
               <td>${statusIcon[c.status] || c.status} ${esc(c.status)}${c.error ? ` <span title="${esc(c.error)}" style="color:var(--red)">ⓘ</span>` : ""}</td>
