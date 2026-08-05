@@ -357,7 +357,7 @@ def run_campaign(campaign_id: int, settings: dict[str, str], stop_event=None) ->
                 exclude_params.extend([jm, pk])
             cell = conn.execute(
                 f"""SELECT * FROM judge_campaign_cells
-                   WHERE campaign_id = ? AND status = 'pending' AND enabled = 1{exclude_sql}
+                   WHERE campaign_id = ? AND status = 'pending' AND enabled = 1 AND judge_enabled = 1{exclude_sql}
                    ORDER BY priority ASC, id ASC LIMIT 1""",
                 [campaign_id, *exclude_params],
             ).fetchone()
@@ -561,6 +561,14 @@ def run_campaign(campaign_id: int, settings: dict[str, str], stop_event=None) ->
             "SELECT COUNT(*) FROM judge_campaign_cells WHERE campaign_id = ? AND status = 'pending' AND enabled = 0",
             (campaign_id,),
         ).fetchone()[0]
+        # Stesso trattamento, dimensione GIUDICE invece che RUN
+        # (set_judge_enabled): una cella può comparire in entrambi i conteggi
+        # se sia la sua run sia il suo giudice sono disattivati — ridondante
+        # ma innocuo per un messaggio informativo, non una partizione esatta.
+        n_judge_disabled_pending = conn.execute(
+            "SELECT COUNT(*) FROM judge_campaign_cells WHERE campaign_id = ? AND status = 'pending' AND judge_enabled = 0",
+            (campaign_id,),
+        ).fetchone()[0]
         fully_done = not stats["cancelled"] and not stats["rate_limited"] and remaining == 0
         if fully_done:
             conn.execute(
@@ -583,6 +591,8 @@ def run_campaign(campaign_id: int, settings: dict[str, str], stop_event=None) ->
                     ))
                 if n_disabled_pending:
                     reasons.append(f"{n_disabled_pending} celle in coda su run disattivate manualmente")
+                if n_judge_disabled_pending:
+                    reasons.append(f"{n_judge_disabled_pending} celle in coda su giudici disattivati manualmente")
                 if reasons:
                     conn.execute(
                         "UPDATE judge_campaigns SET pause_reason = ? WHERE id = ?",
@@ -699,16 +709,17 @@ def set_run_priority(conn: sqlite3.Connection, campaign_id: int, run_id: int, pr
 
 def set_run_enabled(conn: sqlite3.Connection, campaign_id: int, run_id: int, enabled: bool) -> int:
     """
-    Include/esclude TUTTE le celle di una run dall'esecuzione — mai per
-    singola cella/giudice, stesso trattamento di set_run_priority(). Una run
-    disattivata non viene MAI selezionata da run_campaign() (`AND enabled =
-    1` nella SELECT), qualunque sia il suo `status`, finché non si riattiva.
+    Include/esclude TUTTE le celle di una run (ogni suo giudice) dall'
+    esecuzione — mai per singola cella, stesso trattamento di
+    set_run_priority(). Una run disattivata non viene MAI selezionata da
+    run_campaign() (`AND enabled = 1` nella SELECT), qualunque sia il suo
+    `status`, finché non si riattiva.
 
-    Pensata per il caso "ho appena scoperto che un giudice ha finito il
-    budget e voglio escludere anche le altre run che lo usano, prima ancora
-    che il ciclo ci arrivi" — un intervento manuale e immediato, distinto
-    dallo skip automatico per rate limit (che scatta solo quando il ciclo
-    incontra davvero quella cella).
+    Dimensione RUN, complementare a set_judge_enabled() (dimensione
+    GIUDICE): "questa run non provarla per ora" — se invece è un singolo
+    giudice ad aver finito il budget e va escluso su TUTTE le run, quella è
+    la funzione giusta, non questa (disattivare la run qui escluderebbe
+    anche gli altri giudici su di essa, non solo quello saturo).
 
     Tutte le eventualità gestite per costruzione, non con codice dedicato:
     - **campagna in esecuzione**: prende effetto dalla PROSSIMA selezione,
@@ -727,6 +738,32 @@ def set_run_enabled(conn: sqlite3.Connection, campaign_id: int, run_id: int, ena
     cur = conn.execute(
         "UPDATE judge_campaign_cells SET enabled = ? WHERE campaign_id = ? AND run_id = ?",
         (1 if enabled else 0, campaign_id, run_id),
+    )
+    return cur.rowcount
+
+
+def set_judge_enabled(
+    conn: sqlite3.Connection, campaign_id: int, judge_model: str, provider_kind: str, enabled: bool,
+) -> int:
+    """
+    Include/esclude TUTTE le celle di un giudice (su ogni run) dall'
+    esecuzione — dimensione GIUDICE, complementare a set_run_enabled()
+    (dimensione RUN): "questo giudice ha finito il budget, escludilo
+    ovunque subito", prima ancora che il ciclo lo incontri — un intervento
+    manuale e immediato, distinto dallo skip automatico per rate limit
+    (has_capacity_now in run_campaign, che scatta solo quando il ciclo
+    arriva davvero a una sua cella).
+
+    Stesse eventualità di set_run_enabled(), stesso meccanismo (colonna
+    booleana, riletta a ogni SELECT di run_campaign — `AND judge_enabled =
+    1`): non interrompe una cella già 'running', non tocca celle
+    'done'/'error', prende effetto dalla selezione successiva anche a
+    campagna in esecuzione, una cella nuova (nuova run aggiunta, nuova
+    ripetizione) nasce `judge_enabled=1` di default.
+    """
+    cur = conn.execute(
+        "UPDATE judge_campaign_cells SET judge_enabled = ? WHERE campaign_id = ? AND judge_model = ? AND provider_kind = ?",
+        (1 if enabled else 0, campaign_id, judge_model, provider_kind),
     )
     return cur.rowcount
 

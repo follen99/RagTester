@@ -149,6 +149,8 @@ def _run_post_init_migrations(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE judge_campaign_cells ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
     if "enabled" not in cell_cols:
         conn.execute("ALTER TABLE judge_campaign_cells ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
+    if "judge_enabled" not in cell_cols:
+        conn.execute("ALTER TABLE judge_campaign_cells ADD COLUMN judge_enabled INTEGER NOT NULL DEFAULT 1")
 
     _migrate_global_rate_limits_to_scoped(conn)
 
@@ -702,16 +704,18 @@ CREATE TABLE IF NOT EXISTS judge_campaign_cells (
     -- senza override esplicito l'ordine resta quello di creazione (run_id,
     -- poi id), comportamento identico a prima di questa colonna.
     priority                INTEGER NOT NULL DEFAULT 0,
-    -- Inclusione manuale nell'esecuzione corrente (agosto 2026): 0 = questa
-    -- run non viene mai selezionata da run_campaign(), qualunque sia il suo
-    -- stato 'pending'. Condivisa da TUTTE le celle della stessa run (mai per
-    -- singola cella — set_run_enabled() in judge_campaign.py). Utile per
-    -- escludere al volo le run che usano un giudice appena saturato, PRIMA
-    -- che il ciclo ci arrivi, senza aspettare lo skip automatico per rate
-    -- limit. Non tocca celle già 'done'/'error', e non interrompe una cella
-    -- già 'running' (finisce comunque). Default 1: comportamento identico a
-    -- prima di questa colonna.
+    -- Inclusione manuale nell'esecuzione corrente (agosto 2026), due
+    -- dimensioni indipendenti: `enabled` = 0 esclude TUTTI i giudici su
+    -- QUELLA run (set_run_enabled()); `judge_enabled` = 0 esclude QUEL
+    -- giudice su TUTTE le run (set_judge_enabled()) — il caso "questo
+    -- giudice ha finito il budget, escludilo ovunque subito", complementare
+    -- a "questa run non provarla per ora". run_campaign() seleziona solo
+    -- celle con ENTRAMBI = 1: una cella esclusa da uno qualunque dei due non
+    -- viene mai scelta. Non toccano celle già 'done'/'error', e non
+    -- interrompono una cella già 'running' (finisce comunque). Default 1 per
+    -- entrambe: comportamento identico a prima di queste colonne.
     enabled                 INTEGER NOT NULL DEFAULT 1,
+    judge_enabled           INTEGER NOT NULL DEFAULT 1,
     n_done                  INTEGER DEFAULT 0,
     n_failed                INTEGER DEFAULT 0,
     error                   TEXT,

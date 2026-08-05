@@ -668,6 +668,45 @@ def campaign_set_run_enabled(pid: int, campaign_id: int, run_id: int):
     return jsonify({"ok": True, "n_cells_updated": updated})
 
 
+@bp.post("/campaign/<int:campaign_id>/judges/enabled")
+def campaign_set_judge_enabled(pid: int, campaign_id: int):
+    """
+    Body: {"judge_model": str, "provider_kind": str, "enabled": bool} — un
+    giudice disattivato non viene MAI selezionato da run_campaign() su
+    NESSUNA run, qualunque sia lo stato delle sue celle. POST (non PUT su
+    path) perché judge_model può contenere '/' (es.
+    'tripolskypetr/gemma4-uncensored-aggressive:latest'), che romperebbe un
+    segmento di URL.
+
+    Dimensione GIUDICE, complementare a .../runs/<run_id>/enabled
+    (dimensione RUN) — vedi judge_campaign.py::set_judge_enabled per tutte
+    le eventualità gestite. Applicabile anche a campagna in esecuzione:
+    prende effetto dalla prossima selezione.
+    """
+    data = request.json or {}
+    judge_model = (data.get("judge_model") or "").strip()
+    provider_kind = (data.get("provider_kind") or "").strip()
+    if not judge_model or not provider_kind:
+        return jsonify({"error": "judge_model e provider_kind sono obbligatori"}), 400
+    if "enabled" not in data:
+        return jsonify({"error": "enabled è obbligatorio"}), 400
+    enabled = bool(data["enabled"])
+    with get_db() as conn:
+        campaign = conn.execute(
+            "SELECT id FROM judge_campaigns WHERE id = ? AND project_id = ?", (campaign_id, pid)
+        ).fetchone()
+        if campaign is None:
+            return jsonify({"error": "Campaign not found"}), 404
+        updated = judge_campaign.set_judge_enabled(conn, campaign_id, judge_model, provider_kind, enabled)
+    if updated == 0:
+        return jsonify({"error": "Nessuna cella trovata per questo giudice in questa campagna"}), 404
+    logger.info(
+        "Campagna %d: giudice %s (%s) %s (%d celle)",
+        campaign_id, judge_model, provider_kind, "abilitato" if enabled else "disabilitato", updated,
+    )
+    return jsonify({"ok": True, "n_cells_updated": updated})
+
+
 # ── Statistica L1-L4 (Cap. 4 §4.9-4.10) ─────────────────────────────────────
 
 @bp.get("/campaign/<int:campaign_id>/stats")
