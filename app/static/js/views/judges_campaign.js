@@ -381,6 +381,7 @@ async function openCampaignDetail(campaignId) {
       <div class="text-muted" id="jc-camp-progress-text" style="font-size:12px;margin-bottom:12px"></div>
       <div id="jc-camp-cells"></div>
     </div>
+    <div id="jc-campaign-priorities" style="margin-top:16px"></div>
     <div id="jc-campaign-repetitions" style="margin-top:16px"></div>
     <div id="jc-campaign-stats" style="margin-top:16px"></div>
   `;
@@ -447,9 +448,66 @@ function _patchCampaignDetail(pid, campaignId, campaign) {
   const progressKey = `${p.n_cells_done}:${p.n_cells_error}:${campaign.status}`;
   if (progressKey !== _campaignLastProgressKey) {
     _campaignLastProgressKey = progressKey;
+    _renderRunPriorities(pid, campaignId);
     _renderRepetitionDiagnostics(pid, campaignId);
     _renderCampaignStats(pid, campaignId, campaign);
   }
+}
+
+// ── Priorità di esecuzione manuale ──────────────────────────────────────────
+// Un giudice senza budget non blocca più l'intera campagna (le sue celle
+// vengono saltate per il giro corrente — services/judge_campaign.py::
+// run_campaign), ma questa resta utile per dire esplicitamente "questa run
+// prima delle altre", indipendentemente dal rate limiting.
+
+async function _renderRunPriorities(pid, campaignId) {
+  const el = document.getElementById("jc-campaign-priorities");
+  if (!el) return;
+  let rows = [];
+  try {
+    rows = await API.campaignRunPriorities(pid, campaignId);
+  } catch (e) {
+    el.innerHTML = "";
+    return;
+  }
+  if (!rows.length) { el.innerHTML = ""; return; }
+
+  const allDefault = rows.every(r => r.priority === 0);
+  el.innerHTML = `
+    <div class="card">
+      <div class="panel-header">
+        <span class="panel-title">Priorità di esecuzione</span>
+        <span class="text-muted" style="font-size:11px">valori più bassi eseguono prima</span>
+      </div>
+      ${allDefault ? `<div class="text-muted" style="font-size:11px;margin-bottom:8px">Nessun override: l'ordine segue quello di creazione (run, poi giudice).</div>` : ""}
+      <div class="results-table-wrap">
+        <table class="data-table">
+          <thead><tr><th>Run</th><th>Celle in coda</th><th>Priorità</th><th></th></tr></thead>
+          <tbody>
+            ${rows.map(r => `
+              <tr>
+                <td>${esc(r.run_name)}<div class="text-muted text-mono" style="font-size:11px">${esc(r.rag_model || "—")}</div></td>
+                <td class="text-mono">${r.n_pending}/${r.n_cells} in coda</td>
+                <td class="text-mono">${r.priority}</td>
+                <td class="btn-row" style="justify-content:flex-end">
+                  <button class="btn-secondary btn-sm" onclick="_bumpRunPriority(${campaignId}, ${r.run_id}, ${r.priority - 1})" title="Anticipa questa run">▲</button>
+                  <button class="btn-secondary btn-sm" onclick="_bumpRunPriority(${campaignId}, ${r.run_id}, ${r.priority + 1})" title="Posticipa questa run">▼</button>
+                  ${r.priority !== 0 ? `<button class="btn-secondary btn-sm" onclick="_bumpRunPriority(${campaignId}, ${r.run_id}, 0)" title="Riporta a priorità normale">↺</button>` : ""}
+                </td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+async function _bumpRunPriority(campaignId, runId, newPriority) {
+  try {
+    await API.campaignSetRunPriority(_campaignState.pid, campaignId, runId, newPriority);
+    await _renderRunPriorities(_campaignState.pid, campaignId);
+  } catch (e) { toast(e.message, "error"); }
 }
 
 function _renderCampaignActions(campaign) {

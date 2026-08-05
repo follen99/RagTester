@@ -152,6 +152,10 @@ const API = {
   campaignAddJudges: (pid, cid, body) => API.post(`/api/projects/${pid}/judges/campaign/${cid}/judges`, body),
   // Ripulitura di una cella bloccata su punteggio -1 (es. giudice 'thinking' pre-fix)
   purgeCampaignCell: (pid, cid, cellId) => API.post(`/api/projects/${pid}/judges/campaign/${cid}/cells/${cellId}/purge`, { confirm: true }),
+  // Priorità di esecuzione manuale per run (agosto 2026): valori più bassi eseguono prima
+  campaignRunPriorities: (pid, cid) => API.get(`/api/projects/${pid}/judges/campaign/${cid}/run-priorities`),
+  campaignSetRunPriority: (pid, cid, runId, priority) =>
+    API.put(`/api/projects/${pid}/judges/campaign/${cid}/runs/${runId}/priority`, { priority }),
   campaignStats: (pid, cid, metric, repetition) =>
     API.get(`/api/projects/${pid}/judges/campaign/${cid}/stats?metric=${encodeURIComponent(metric)}&repetition=${repetition}`),
   campaignNoiseFloor: (pid, cid, judgeModel, metric) =>

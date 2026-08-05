@@ -784,7 +784,10 @@ function _renderRateLimitsSection(rows) {
             <tbody>
               ${g.rows.map(r => `
                 <tr>
-                  <td class="col-mono"><span class="truncate" style="display:block;max-width:200px" title="${esc(r.model)}">${esc(r.model)}</span></td>
+                  <td class="col-mono">
+                    <span class="truncate" style="display:block;max-width:200px" title="${esc(r.model)}">${esc(r.model)}</span>
+                    ${r.cooldown_seconds > 0 ? `<span class="text-muted" style="font-size:10px;color:var(--yellow)" title="Respinto per quota: escluso dalla rotazione ancora per un po', non fino a mezzanotte">⏸ raffreddamento ${r.cooldown_seconds}s</span>` : ""}
+                  </td>
                   <td style="font-size:12px;white-space:nowrap">${_formatRateLimits(r)}</td>
                   <td class="text-mono" style="font-size:11px;white-space:nowrap">${r.usage.requests}${(r.effective_rpd ?? r.rpd) > 0 ? `/${r.effective_rpd ?? r.rpd}` : ""} req</td>
                   <td><button class="btn-secondary btn-sm" onclick="openRateLimitsModal('${esc(r.scope_key)}')" title="Configura rate limits">⚙</button></td>
@@ -826,7 +829,9 @@ async function openRateLimitsModal(scopeKey) {
       ].filter(Boolean).join(" · ") || "nessun limite"}.
       <div style="margin-top:6px">
         ${(row.per_key_usage || []).map(k => `
-          <div>${esc(k.label || "(senza etichetta)")}: ${k.requests} richieste · ${(k.tokens || 0).toLocaleString()} token</div>
+          <div>${esc(k.label || "(senza etichetta)")}: ${k.requests} richieste · ${(k.tokens || 0).toLocaleString()} token
+            ${k.cooldown_seconds > 0 ? `<span style="color:var(--yellow)">— in raffreddamento ${k.cooldown_seconds}s</span>` : ""}
+          </div>
         `).join("")}
       </div>
     </div>
