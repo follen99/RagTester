@@ -652,6 +652,129 @@ def get_campaign(conn: sqlite3.Connection, campaign_id: int) -> dict | None:
     return campaign
 
 
+# ── CRUD sulla campagna ─────────────────────────────────────────────────────
+
+def rename_campaign(conn: sqlite3.Connection, campaign_id: int, name: str) -> bool:
+    """Cambia il nome, e nient'altro: il disegno (substrato, celle, giudici) è
+    congelato per costruzione e non ha una forma modificabile a posteriori."""
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("Il nome non può essere vuoto")
+    cur = conn.execute(
+        "UPDATE judge_campaigns SET name = ? WHERE id = ?", (name[:200], campaign_id)
+    )
+    return cur.rowcount > 0
+
+
+def deletion_preview(conn: sqlite3.Connection, campaign_id: int) -> dict:
+    """
+    Cosa comporta eliminare la campagna, PRIMA di eliminarla.
+
+    Le `evaluation_versions` prodotte dalle celle non sono figlie della
+    campagna: sono valutazioni delle run, e la FK è `ON DELETE SET NULL`.
+    Eliminando la campagna sopravvivono, ma senza più nessuna cella che le
+    attribuisca a un disegno sperimentale — cioè diventano esattamente quel
+    tipo di versione che contamina gli export project-wide (vedi
+    judge_agreement.list_campaign_judges). Da qui le due strade, entrambe
+    esplicite: tenerle come valutazioni sciolte, o cancellarle con la campagna.
+    """
+    campaign = conn.execute(
+        "SELECT * FROM judge_campaigns WHERE id = ?", (campaign_id,)
+    ).fetchone()
+    if campaign is None:
+        raise ValueError("Campagna non trovata")
+
+    cells = conn.execute(
+        "SELECT status, evaluation_version_id AS vid FROM judge_campaign_cells WHERE campaign_id = ?",
+        (campaign_id,),
+    ).fetchall()
+    version_ids = [c["vid"] for c in cells if c["vid"] is not None]
+
+    n_evaluations = 0
+    baseline_versions = []
+    if version_ids:
+        placeholders = ",".join("?" for _ in version_ids)
+        n_evaluations = conn.execute(
+            f"SELECT COUNT(*) FROM evaluations WHERE evaluation_version_id IN ({placeholders})",
+            version_ids,
+        ).fetchone()[0]
+        baseline_versions = [
+            r["id"] for r in conn.execute(
+                f"SELECT id FROM evaluation_versions WHERE id IN ({placeholders}) AND is_baseline = 1",
+                version_ids,
+            )
+        ]
+
+    blockers = []
+    if campaign["status"] == "running":
+        blockers.append("La campagna è in esecuzione: interrompila prima di eliminarla.")
+    if any(c["status"] == "running" for c in cells):
+        blockers.append("Una cella è ancora in esecuzione: attendi o interrompi la campagna.")
+
+    return {
+        "campaign_id": campaign_id,
+        "name": campaign["name"],
+        "status": campaign["status"],
+        "n_cells": len(cells),
+        "n_items": conn.execute(
+            "SELECT COUNT(*) FROM judge_campaign_items WHERE campaign_id = ?", (campaign_id,)
+        ).fetchone()[0],
+        "n_versions": len(version_ids),
+        "n_evaluations": n_evaluations,
+        # Una baseline è l'ancora dell'export legacy (exporter.export_run_json):
+        # cancellarla cambierebbe l'output di una API pubblica, quindi non si fa
+        # nemmeno con purge_evaluations.
+        "baseline_versions": baseline_versions,
+        "blockers": blockers,
+    }
+
+
+def delete_campaign(
+    conn: sqlite3.Connection, campaign_id: int, purge_evaluations: bool = False
+) -> dict:
+    """
+    Elimina la campagna. Celle e substrato spariscono per CASCADE.
+
+    `purge_evaluations=True` cancella anche le `evaluation_versions` create
+    dalle celle (e con esse, per CASCADE, i punteggi): è irreversibile e va
+    scelto esplicitamente. Le versioni marcate `is_baseline` sono comunque
+    risparmiate — sono ciò che legge l'export legacy, che deve restare
+    byte-per-byte identico ai dati storici.
+    """
+    preview = deletion_preview(conn, campaign_id)
+    if preview["blockers"]:
+        raise ValueError("; ".join(preview["blockers"]))
+
+    n_versions_deleted = 0
+    if purge_evaluations:
+        version_ids = [
+            r["evaluation_version_id"] for r in conn.execute(
+                """SELECT evaluation_version_id FROM judge_campaign_cells
+                   WHERE campaign_id = ? AND evaluation_version_id IS NOT NULL""",
+                (campaign_id,),
+            )
+        ]
+        if version_ids:
+            placeholders = ",".join("?" for _ in version_ids)
+            n_versions_deleted = conn.execute(
+                f"DELETE FROM evaluation_versions WHERE id IN ({placeholders}) AND is_baseline = 0",
+                version_ids,
+            ).rowcount
+
+    conn.execute("DELETE FROM judge_campaigns WHERE id = ?", (campaign_id,))
+    logger.info(
+        "Campagna %d eliminata: %d celle, %d versioni cancellate (%d valutazioni coinvolte)",
+        campaign_id, preview["n_cells"], n_versions_deleted, preview["n_evaluations"],
+    )
+    return {
+        "deleted": True,
+        "campaign_id": campaign_id,
+        "n_cells": preview["n_cells"],
+        "n_versions_deleted": n_versions_deleted,
+        "n_versions_kept": preview["n_versions"] - n_versions_deleted,
+    }
+
+
 # ── Priorità di esecuzione manuale ──────────────────────────────────────────
 # Un giudice senza budget non blocca più l'intera campagna (run_campaign salta
 # le sue celle per il giro corrente), ma resta comunque utile poter dire

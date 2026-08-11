@@ -136,61 +136,109 @@ def self_consistency(pid: int):
 
 
 # ── Export (§7.5) — analisi di accordo fatta fuori dal tool ────────────────
-# Body comune: {"run_ids": [...], "judge_models": [...]?} — run_ids per lo
-# scores-csv (per-run), judge_models opzionale per limitare le coppie negli
-# altri tre (default: tutte le coppie di giudici del progetto).
+# Body comune: {"run_ids": [...], "judge_models": [...]?, "campaign_id": N?} —
+# run_ids per lo scores-csv (per-run), judge_models opzionale per limitare le
+# coppie negli altri tre (default: tutte le coppie di giudici del progetto).
+#
+# `campaign_id` restringe l'export alle celle di quella campagna: senza,
+# l'export è project-wide e include baseline storiche, valutazioni manuali e
+# campagne precedenti sulle stesse run, con la ripetizione dedotta dall'ordine
+# cronologico invece che dal disegno. Per analizzare una campagna va passato
+# sempre — vedi judge_agreement.list_campaign_judges.
+
+def _campaign_id_for_project(data: dict, pid: int) -> tuple[int | None, tuple | None]:
+    """Estrae e valida campaign_id dal body: deve appartenere a questo progetto."""
+    raw = data.get("campaign_id")
+    if raw in (None, ""):
+        return None, None
+    try:
+        campaign_id = int(raw)
+    except (TypeError, ValueError):
+        return None, (jsonify({"error": "campaign_id non valido"}), 400)
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT id FROM judge_campaigns WHERE id = ? AND project_id = ?", (campaign_id, pid)
+        ).fetchone()
+    if row is None:
+        return None, (jsonify({"error": "Campagna non trovata in questo progetto"}), 404)
+    return campaign_id, None
+
+
+def _export_suffix(campaign_id: int | None, pid: int) -> str:
+    return f"campaign_{campaign_id}" if campaign_id is not None else str(pid)
+
 
 @bp.post("/export-scores-csv")
 def export_scores_csv(pid: int):
     data = request.json or {}
+    campaign_id, err = _campaign_id_for_project(data, pid)
+    if err:
+        return err
     run_ids = data.get("run_ids") or []
     if not run_ids:
         return jsonify({"error": "Seleziona almeno una run"}), 400
 
-    csv_data = export_judge_scores_csv(run_ids)
+    csv_data = export_judge_scores_csv(run_ids, campaign_id)
+    name = f"judge_scores_{_export_suffix(campaign_id, pid)}.csv"
     return Response(
         csv_data, mimetype="text/csv",
-        headers={"Content-Disposition": f"attachment; filename=judge_scores_{pid}.csv"},
+        headers={"Content-Disposition": f"attachment; filename={name}"},
     )
 
 
 @bp.post("/export-agreement-csv")
 def export_agreement_csv_route(pid: int):
     data = request.json or {}
+    campaign_id, err = _campaign_id_for_project(data, pid)
+    if err:
+        return err
     judge_models = data.get("judge_models") or None
-    csv_data = export_judge_agreement_csv(pid, judge_models)
+    csv_data = export_judge_agreement_csv(pid, judge_models, campaign_id)
+    name = f"judge_agreement_{_export_suffix(campaign_id, pid)}.csv"
     return Response(
         csv_data, mimetype="text/csv",
-        headers={"Content-Disposition": f"attachment; filename=judge_agreement_{pid}.csv"},
+        headers={"Content-Disposition": f"attachment; filename={name}"},
     )
 
 
 @bp.post("/export-reliability-csv")
 def export_reliability_csv_route(pid: int):
-    csv_data = export_judge_reliability_csv(pid)
+    campaign_id, err = _campaign_id_for_project(request.json or {}, pid)
+    if err:
+        return err
+    csv_data = export_judge_reliability_csv(pid, campaign_id)
+    name = f"judge_reliability_{_export_suffix(campaign_id, pid)}.csv"
     return Response(
         csv_data, mimetype="text/csv",
-        headers={"Content-Disposition": f"attachment; filename=judge_reliability_{pid}.csv"},
+        headers={"Content-Disposition": f"attachment; filename={name}"},
     )
 
 
 @bp.post("/export-stability-csv")
 def export_stability_csv_route(pid: int):
-    csv_data = export_judge_stability_csv(pid)
+    campaign_id, err = _campaign_id_for_project(request.json or {}, pid)
+    if err:
+        return err
+    csv_data = export_judge_stability_csv(pid, campaign_id)
+    name = f"judge_stability_{_export_suffix(campaign_id, pid)}.csv"
     return Response(
         csv_data, mimetype="text/csv",
-        headers={"Content-Disposition": f"attachment; filename=judge_stability_{pid}.csv"},
+        headers={"Content-Disposition": f"attachment; filename={name}"},
     )
 
 
 @bp.post("/export-digest-md")
 def export_digest_md_route(pid: int):
     data = request.json or {}
+    campaign_id, err = _campaign_id_for_project(data, pid)
+    if err:
+        return err
     judge_models = data.get("judge_models") or None
-    md = export_judge_digest_md(pid, judge_models)
+    md = export_judge_digest_md(pid, judge_models, campaign_id)
+    name = f"judge_digest_{_export_suffix(campaign_id, pid)}.md"
     return Response(
         md, mimetype="text/markdown",
-        headers={"Content-Disposition": f"attachment; filename=judge_digest_{pid}.md"},
+        headers={"Content-Disposition": f"attachment; filename={name}"},
     )
 
 
@@ -273,6 +321,56 @@ def get_campaign_route(pid: int, campaign_id: int):
     if campaign is None or campaign["project_id"] != pid:
         return jsonify({"error": "Campaign not found"}), 404
     return jsonify(campaign)
+
+
+@bp.put("/campaign/<int:campaign_id>")
+def rename_campaign_route(pid: int, campaign_id: int):
+    """Body: {"name": "..."} — l'unico campo modificabile: il disegno è congelato."""
+    data = request.json or {}
+    with get_db() as conn:
+        campaign = conn.execute(
+            "SELECT id FROM judge_campaigns WHERE id = ? AND project_id = ?", (campaign_id, pid)
+        ).fetchone()
+        if campaign is None:
+            return jsonify({"error": "Campaign not found"}), 404
+        try:
+            judge_campaign.rename_campaign(conn, campaign_id, data.get("name"))
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify(judge_campaign.get_campaign(conn, campaign_id))
+
+
+@bp.get("/campaign/<int:campaign_id>/deletion-preview")
+def campaign_deletion_preview(pid: int, campaign_id: int):
+    """Cosa verrebbe cancellato, prima di cancellarlo: celle, substrato, versioni e punteggi."""
+    with get_db() as conn:
+        campaign = conn.execute(
+            "SELECT id FROM judge_campaigns WHERE id = ? AND project_id = ?", (campaign_id, pid)
+        ).fetchone()
+        if campaign is None:
+            return jsonify({"error": "Campaign not found"}), 404
+        return jsonify(judge_campaign.deletion_preview(conn, campaign_id))
+
+
+@bp.delete("/campaign/<int:campaign_id>")
+def delete_campaign_route(pid: int, campaign_id: int):
+    """
+    Query: ?purge_evaluations=1 per cancellare anche le valutazioni prodotte
+    dalla campagna. Senza, restano come versioni sciolte sulle run — visibili
+    negli export project-wide ma non più attribuibili a un disegno.
+    """
+    purge = (request.args.get("purge_evaluations") or "").lower() in ("1", "true", "yes")
+    with get_db() as conn:
+        campaign = conn.execute(
+            "SELECT id FROM judge_campaigns WHERE id = ? AND project_id = ?", (campaign_id, pid)
+        ).fetchone()
+        if campaign is None:
+            return jsonify({"error": "Campaign not found"}), 404
+        try:
+            result = judge_campaign.delete_campaign(conn, campaign_id, purge)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 409
+    return jsonify(result)
 
 
 @bp.post("/campaign/<int:campaign_id>/start")

@@ -234,26 +234,20 @@ def top_disagreements(
     return top
 
 
-def list_project_judges(conn: sqlite3.Connection, project_id: int) -> list[dict]:
+def _build_judges(
+    conn: sqlite3.Connection,
+    rows: list,
+    eligible_by_run: dict[int, int] | None = None,
+) -> list[dict]:
     """
-    Identità-giudice distinte (provider_kind + judge_model) usate nel progetto,
-    ciascuna con l'elenco delle run/versioni in cui è stata applicata e
-    l'affidabilità operativa aggregata su tutte. Condivisa fra la rotta
-    GET /judges/ e gli export (judge_export.py), per non duplicare la logica
-    di raggruppamento.
-    """
-    rows = conn.execute(
-        """SELECT ev.id as version_id, ev.run_id, ev.label, ev.judge_model,
-                  ev.provider_kind, ev.judge_temperature, ev.prompt_hash,
-                  ev.is_baseline, ev.status, ev.created_at,
-                  r.name as run_name, r.rag_model
-           FROM evaluation_versions ev
-           JOIN runs r ON r.id = ev.run_id
-           WHERE r.project_id = ?
-           ORDER BY ev.judge_model, ev.run_id, ev.created_at, ev.id""",
-        (project_id,),
-    ).fetchall()
+    Raggruppa righe (una per evaluation_versions) in identità-giudice
+    (provider_kind + judge_model). Se una riga porta già `repetition` quella
+    vale; altrimenti le ripetizioni vengono numerate per ordine cronologico.
 
+    `eligible_by_run` sovrascrive il denominatore della copertura: serve alle
+    campagne, dove gli item eleggibili sono quelli del substrato congelato e
+    non la selezione corrente nella vista Run.
+    """
     judges: dict[tuple, dict] = {}
     # Più valutazioni dello stesso giudice sulla STESSA run sono ripetizioni
     # (test-retest): numerarle è ciò che permette di misurare quanto un giudice
@@ -271,6 +265,7 @@ def list_project_judges(conn: sqlite3.Connection, project_id: int) -> list[dict]
             }
         rep_key = (row["provider_kind"], row["judge_model"], row["run_id"])
         repetition_counter[rep_key] = repetition_counter.get(rep_key, 0) + 1
+        repetition = row["repetition"] if "repetition" in row.keys() else None
         judges[key]["applications"].append({
             "run_id": row["run_id"],
             "run_name": row["run_name"],
@@ -280,16 +275,99 @@ def list_project_judges(conn: sqlite3.Connection, project_id: int) -> list[dict]
             "is_baseline": bool(row["is_baseline"]),
             "status": row["status"],
             "created_at": row["created_at"],
-            "repetition": repetition_counter[rep_key],
+            "repetition": repetition if repetition is not None else repetition_counter[rep_key],
         })
 
     for judge in judges.values():
-        version_ids = [a["version_id"] for a in judge["applications"]]
-        judge["reliability"] = aggregate_reliability(conn, version_ids)
+        judge["reliability"] = aggregate_reliability(
+            conn,
+            [(a["version_id"], a["run_id"]) for a in judge["applications"]],
+            eligible_by_run,
+        )
         judge["max_repetitions"] = max((a["repetition"] for a in judge["applications"]), default=0)
         judge["n_runs"] = len({a["run_id"] for a in judge["applications"]})
 
     return list(judges.values())
+
+
+def list_project_judges(conn: sqlite3.Connection, project_id: int) -> list[dict]:
+    """
+    Identità-giudice distinte (provider_kind + judge_model) usate nel progetto,
+    ciascuna con l'elenco delle run/versioni in cui è stata applicata e
+    l'affidabilità operativa aggregata su tutte. Condivisa fra la rotta
+    GET /judges/ e gli export (judge_export.py), per non duplicare la logica
+    di raggruppamento.
+
+    Attenzione: raccoglie TUTTE le versioni del progetto, comprese baseline
+    storiche, valutazioni manuali e campagne precedenti. Per l'analisi di UNA
+    campagna usare list_campaign_judges, che è l'unico scoping in cui
+    `repetition` corrisponde alla ripetizione del disegno sperimentale.
+    """
+    rows = conn.execute(
+        """SELECT ev.id as version_id, ev.run_id, ev.label, ev.judge_model,
+                  ev.provider_kind, ev.judge_temperature, ev.prompt_hash,
+                  ev.is_baseline, ev.status, ev.created_at,
+                  r.name as run_name, r.rag_model
+           FROM evaluation_versions ev
+           JOIN runs r ON r.id = ev.run_id
+           WHERE r.project_id = ?
+           ORDER BY ev.judge_model, ev.run_id, ev.created_at, ev.id""",
+        (project_id,),
+    ).fetchall()
+    return _build_judges(conn, rows)
+
+
+def campaign_eligible_by_run(conn: sqlite3.Connection, campaign_id: int) -> dict[int, int]:
+    """run_id -> numero di item del substrato CONGELATO (judge_campaign_items).
+
+    È il denominatore corretto della copertura L1 di una campagna: quello di
+    version_reliability segue la selezione corrente nella vista Run, che può
+    cambiare dopo la chiusura della campagna e falsificarne i numeri a posteriori.
+    """
+    return {
+        r["run_id"]: r["n"]
+        for r in conn.execute(
+            "SELECT run_id, COUNT(*) AS n FROM judge_campaign_items WHERE campaign_id = ? GROUP BY run_id",
+            (campaign_id,),
+        ).fetchall()
+    }
+
+
+def list_campaign_judges(conn: sqlite3.Connection, campaign_id: int) -> list[dict]:
+    """
+    Come list_project_judges ma ristretto alle celle completate di UNA campagna:
+    esclude le versioni estranee al disegno (baseline storiche, valutazioni
+    manuali, campagne precedenti) e usa la `repetition` vera della cella al
+    posto dell'ordine cronologico delle versioni.
+
+    Senza questo scoping l'accordo fra giudici finisce per confrontare una
+    ripetizione di campagna di un giudice con una valutazione fuori campagna di
+    un altro, e la stabilità test-retest conta come ripetizione una versione che
+    non lo è — gonfiando σ_agg, cioè il pavimento di rumore da cui discende ε.
+    """
+    rows = conn.execute(
+        """SELECT ev.id as version_id, c.run_id, ev.label, c.judge_model,
+                  c.provider_kind, ev.judge_temperature, ev.prompt_hash,
+                  ev.is_baseline, ev.status, ev.created_at,
+                  r.name as run_name, r.rag_model, c.repetition
+           FROM judge_campaign_cells c
+           JOIN evaluation_versions ev ON ev.id = c.evaluation_version_id
+           JOIN runs r ON r.id = c.run_id
+           WHERE c.campaign_id = ? AND c.status = 'done'
+             AND c.evaluation_version_id IS NOT NULL
+           ORDER BY c.judge_model, c.run_id, c.repetition""",
+        (campaign_id,),
+    ).fetchall()
+    return _build_judges(conn, rows, campaign_eligible_by_run(conn, campaign_id))
+
+
+def list_judges(
+    conn: sqlite3.Connection, project_id: int, campaign_id: int | None = None
+) -> list[dict]:
+    """Scoping unico per gli export: campagna se indicata, altrimenti progetto."""
+    if campaign_id is not None:
+        return list_campaign_judges(conn, campaign_id)
+    return list_project_judges(conn, project_id)
 
 
 def _first_repetition_by_run(judge: dict) -> dict[int, int]:
@@ -329,7 +407,8 @@ def pairs_for_judge_models(
 
 
 def compute_self_consistency(
-    conn: sqlite3.Connection, project_id: int, judge_model: str, provider_kind: str | None = None
+    conn: sqlite3.Connection, project_id: int, judge_model: str,
+    provider_kind: str | None = None, campaign_id: int | None = None,
 ) -> dict:
     """
     Stabilità test-retest di UN giudice: quanto varia rivalutando gli stessi
@@ -339,8 +418,13 @@ def compute_self_consistency(
     con MAE 12, quasi tutto lo scarto è rumore, non differenza di giudizio.
 
     Richiede almeno 2 valutazioni dello stesso giudice sulla stessa run.
+
+    Con `campaign_id` conta come ripetizioni SOLO le celle di quella campagna:
+    fuori scoping una valutazione manuale o di una campagna precedente entra
+    nel calcolo come se fosse una ripetizione, e σ_agg — da cui discende ε per
+    il TOST — ne risulta gonfiato.
     """
-    judges = list_project_judges(conn, project_id)
+    judges = list_judges(conn, project_id, campaign_id)
     judge = next(
         (j for j in judges
          if j["judge_model"] == judge_model
@@ -474,12 +558,19 @@ def compute_self_consistency(
     }
 
 
-def version_reliability(conn: sqlite3.Connection, version_id: int) -> dict:
+def version_reliability(
+    conn: sqlite3.Connection, version_id: int, n_eligible: int | None = None
+) -> dict:
     """
     Affidabilità operativa di UNA evaluation_versions: un giudice che non
     produce un giudizio valido non è utilizzabile a prescindere da quanto
     concordi quando ci riesce — metà della risposta a "l'SLM può fare da
     giudice?" (l'altra metà è l'accordo, sopra).
+
+    `n_eligible` esplicito (dal substrato congelato di una campagna) ha la
+    precedenza sul conteggio live delle righe selezionate: quest'ultimo
+    cambierebbe la copertura di una campagna già chiusa se qualcuno tocca le
+    spunte nella vista Run.
     """
     version = conn.execute(
         "SELECT * FROM evaluation_versions WHERE id = ?", (version_id,)
@@ -488,10 +579,11 @@ def version_reliability(conn: sqlite3.Connection, version_id: int) -> dict:
         return {}
 
     run_id = version["run_id"]
-    n_eligible = conn.execute(
-        "SELECT COUNT(*) FROM run_results WHERE run_id = ? AND is_selected = 1 AND status = 'success'",
-        (run_id,),
-    ).fetchone()[0]
+    if n_eligible is None:
+        n_eligible = conn.execute(
+            "SELECT COUNT(*) FROM run_results WHERE run_id = ? AND is_selected = 1 AND status = 'success'",
+            (run_id,),
+        ).fetchone()[0]
 
     row = conn.execute(
         """SELECT COUNT(*) as n_scored,
@@ -516,9 +608,21 @@ def version_reliability(conn: sqlite3.Connection, version_id: int) -> dict:
     }
 
 
-def aggregate_reliability(conn: sqlite3.Connection, version_ids: list[int]) -> dict:
-    """Somma l'affidabilità di un giudice su più run (più versioni della stessa identità)."""
-    per_version = [version_reliability(conn, vid) for vid in version_ids]
+def aggregate_reliability(
+    conn: sqlite3.Connection,
+    versions: list[tuple[int, int]] | list[int],
+    eligible_by_run: dict[int, int] | None = None,
+) -> dict:
+    """
+    Somma l'affidabilità di un giudice su più run (più versioni della stessa
+    identità). `versions` è una lista di (version_id, run_id) — o di soli
+    version_id, per i chiamanti che non hanno il denominatore di campagna.
+    """
+    per_version = []
+    for v in versions:
+        version_id, run_id = v if isinstance(v, tuple) else (v, None)
+        n_eligible = (eligible_by_run or {}).get(run_id) if run_id is not None else None
+        per_version.append(version_reliability(conn, version_id, n_eligible))
     per_version = [v for v in per_version if v]
     if not per_version:
         return {}

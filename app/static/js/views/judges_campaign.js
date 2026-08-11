@@ -65,12 +65,135 @@ function _renderCampaignList(campaigns) {
               <td>${esc(c.name)}</td>
               <td><span id="jc-camp-list-badge-${c.id}">${_campaignStatusBadge(c.status)}</span></td>
               <td class="text-mono">${esc((c.created_at || "").replace("T", " ").replace("Z", ""))}</td>
-              <td><button class="btn-secondary btn-sm" onclick="openCampaignDetail(${c.id})">Apri</button></td>
+              <td class="btn-row">
+                <button class="btn-secondary btn-sm" onclick="openCampaignDetail(${c.id})">Apri</button>
+                <button class="btn-secondary btn-sm" onclick="openRenameCampaignModal(${c.id})">Rinomina</button>
+                <button class="btn-danger btn-sm" onclick="openDeleteCampaignModal(${c.id})">Elimina</button>
+              </td>
             </tr>`).join("")}
         </tbody>
       </table>
     </div>
   `;
+}
+
+// ── Rinomina ed eliminazione ─────────────────────────────────────────────
+// Il disegno di una campagna (substrato, celle, giudici) è congelato per
+// costruzione: l'unico campo modificabile è il nome. Tutto il resto si
+// cambia solo creando una campagna nuova.
+
+function openRenameCampaignModal(campaignId) {
+  const campaign = (_campaignState.campaigns || []).find(c => c.id === campaignId);
+  openModal(`
+    <div class="modal-title">Rinomina campagna #${campaignId}</div>
+    <div class="form-group">
+      <label>Nome</label>
+      <input type="text" id="jc-rename-input" class="form-control"
+             value="${esc(campaign ? campaign.name : "")}" maxlength="200">
+    </div>
+    <div class="btn-row" style="margin-top:12px">
+      <button class="btn-primary" onclick="confirmRenameCampaign(${campaignId})">Salva</button>
+      <button class="btn-secondary" onclick="closeModal()">Annulla</button>
+    </div>
+  `);
+  const input = document.getElementById("jc-rename-input");
+  input.focus();
+  input.select();
+  input.addEventListener("keydown", e => {
+    if (e.key === "Enter") confirmRenameCampaign(campaignId);
+  });
+}
+
+async function confirmRenameCampaign(campaignId) {
+  const name = document.getElementById("jc-rename-input").value.trim();
+  if (!name) { toast("Il nome non può essere vuoto", "warning"); return; }
+  try {
+    await API.renameCampaign(_campaignState.pid, campaignId, name);
+    closeModal();
+    toast("Campagna rinominata", "success");
+    await renderCampaignSection(_campaignState.pid);
+  } catch (e) { toast(e.message, "error"); }
+}
+
+async function openDeleteCampaignModal(campaignId) {
+  openModal(`<div class="modal-title">Elimina campagna</div><div class="spinner"></div>`);
+  let pre;
+  try {
+    pre = await API.campaignDeletionPreview(_campaignState.pid, campaignId);
+  } catch (e) {
+    openModal(`
+      <div class="modal-title">Elimina campagna</div>
+      <div class="empty-state">Errore: ${esc(e.message)}</div>
+      <div class="btn-row" style="margin-top:12px"><button class="btn-secondary" onclick="closeModal()">Chiudi</button></div>
+    `);
+    return;
+  }
+
+  if (pre.blockers.length) {
+    openModal(`
+      <div class="modal-title">Elimina campagna</div>
+      <div class="empty-state" style="border-color:var(--red);color:var(--red)">
+        ${pre.blockers.map(b => esc(b)).join("<br>")}
+      </div>
+      <div class="btn-row" style="margin-top:12px"><button class="btn-secondary" onclick="closeModal()">Chiudi</button></div>
+    `);
+    return;
+  }
+
+  // Le valutazioni NON sono figlie della campagna: sopravvivono all'eliminazione
+  // a meno che non si chieda esplicitamente il contrario. Vanno mostrate come
+  // scelta, perché sono l'unico dato non riproducibile senza rifare i calcoli.
+  const baselineNote = pre.baseline_versions.length
+    ? `<div class="text-muted" style="font-size:12px;margin-top:6px">
+         ${pre.baseline_versions.length} versione/i marcata/e come baseline non verrà cancellata in nessun caso:
+         è ciò che legge l'export legacy delle run.
+       </div>`
+    : "";
+
+  openModal(`
+    <div class="modal-title">Elimina «${esc(pre.name)}» (#${pre.campaign_id})</div>
+    <div class="text-muted" style="font-size:12px;margin-bottom:10px">
+      Verranno eliminati <b>${pre.n_cells}</b> celle e il substrato congelato di
+      <b>${pre.n_items}</b> item. Il disegno sperimentale non è ricostruibile dopo.
+    </div>
+    <div class="card" style="padding:10px;margin-bottom:10px">
+      <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer">
+        <input type="checkbox" id="jc-delete-purge" style="margin-top:3px">
+        <span>
+          <b>Cancella anche le ${pre.n_evaluations} valutazioni</b>
+          (${pre.n_versions} versioni di giudizio prodotte dalla campagna).
+          <span class="text-muted" style="font-size:12px">
+            Senza la spunta restano sulle run come valutazioni sciolte: continueranno a
+            comparire negli export a livello di progetto, ma senza più una campagna
+            che le attribuisca a un disegno.
+          </span>
+        </span>
+      </label>
+      ${baselineNote}
+    </div>
+    <div class="text-muted" style="font-size:12px;margin-bottom:10px;color:var(--red)">
+      Azione irreversibile.
+    </div>
+    <div class="btn-row" style="margin-top:12px">
+      <button class="btn-danger" onclick="confirmDeleteCampaign(${pre.campaign_id})">Elimina</button>
+      <button class="btn-secondary" onclick="closeModal()">Annulla</button>
+    </div>
+  `);
+}
+
+async function confirmDeleteCampaign(campaignId) {
+  const purge = document.getElementById("jc-delete-purge").checked;
+  try {
+    const res = await API.deleteCampaign(_campaignState.pid, campaignId, purge);
+    closeModal();
+    toast(
+      res.n_versions_deleted
+        ? `Campagna eliminata — ${res.n_versions_deleted} versioni di giudizio cancellate`
+        : `Campagna eliminata — ${res.n_versions_kept} versioni di giudizio conservate sulle run`,
+      "success",
+    );
+    await renderJudgesTab(_campaignState.pid);
+  } catch (e) { toast(e.message, "error"); }
 }
 
 // ── Creazione campagna ───────────────────────────────────────────────────
@@ -574,6 +697,10 @@ function _renderCampaignActions(campaign) {
           : "")}
     ${campaign.status !== "running"
       ? `<button class="btn-secondary btn-sm" onclick="openSubstrateModal(${campaign.id})" title="Aggiungi al substrato congelato gli item selezionati dopo la creazione della campagna">Substrato…</button>`
+      : ""}
+    <button class="btn-secondary btn-sm" onclick="openRenameCampaignModal(${campaign.id})">Rinomina</button>
+    ${campaign.status !== "running"
+      ? `<button class="btn-danger btn-sm" onclick="openDeleteCampaignModal(${campaign.id})">Elimina</button>`
       : ""}
     <button class="btn-secondary btn-sm" onclick="closeCampaignDetail()">Chiudi</button>
   `;

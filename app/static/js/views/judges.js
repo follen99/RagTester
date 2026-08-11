@@ -44,6 +44,18 @@ async function renderJudgesTab(pid) {
         α di Krippendorff e κ pesato restano fuori dal tool (scelte metodologiche non banali):
         questi export sono il formato per calcolarli con pandas/scipy/krippendorff fuori dall'app.
       </div>
+      <div class="btn-row" style="margin-bottom:10px;align-items:center">
+        <label class="text-muted" style="font-size:11px">AMBITO</label>
+        <select id="jc-export-scope" class="form-control" style="width:auto">
+          <option value="">Tutto il progetto</option>
+        </select>
+      </div>
+      <div class="text-muted" style="font-size:12px;margin-bottom:12px" id="jc-export-scope-hint">
+        Sull'intero progetto entrano anche baseline storiche, valutazioni manuali e campagne
+        precedenti, e la ripetizione è dedotta dall'ordine cronologico delle versioni.
+        Per analizzare una campagna selezionala qui: le ripetizioni diventano quelle del
+        disegno e il digest guadagna la sezione L1-L4.
+      </div>
       <div class="btn-row">
         <button class="btn-secondary btn-sm" onclick="exportJudgeScoresCsv()">Punteggi per item (.csv)</button>
         <button class="btn-secondary btn-sm" onclick="exportJudgeAgreementCsv()">Accordo fra coppie (.csv)</button>
@@ -111,6 +123,26 @@ async function renderJudgesTab(pid) {
   await _onJudgePairChange();
   await _renderStabilitySection(pid, judges);
   await renderCampaignSection(pid); // views/judges_campaign.js
+  _fillExportScopeSelect();
+}
+
+// Le campagne sono caricate da renderCampaignSection: il selettore di ambito
+// va popolato dopo, non nell'innerHTML iniziale.
+function _fillExportScopeSelect() {
+  const sel = document.getElementById("jc-export-scope");
+  if (!sel || typeof _campaignState === "undefined") return;
+  (_campaignState.campaigns || []).forEach(c => {
+    const opt = document.createElement("option");
+    opt.value = String(c.id);
+    opt.textContent = `Campagna #${c.id} — ${c.name}`;
+    sel.appendChild(opt);
+  });
+}
+
+function _exportScope() {
+  const sel = document.getElementById("jc-export-scope");
+  const campaign_id = sel && sel.value ? Number(sel.value) : null;
+  return { campaign_id, suffix: campaign_id ? `campaign_${campaign_id}` : String(_judgesViewState.pid) };
 }
 
 function _renderJudgeReliabilityTable(judges) {
@@ -357,42 +389,55 @@ function _allJudgedRunIds() {
 
 async function exportJudgeScoresCsv() {
   const pid = _judgesViewState.pid;
+  const { campaign_id, suffix } = _exportScope();
   const run_ids = _allJudgedRunIds();
   if (!run_ids.length) { toast("Nessuna run valutata da esportare", "warning"); return; }
   try {
-    await downloadJudgeExport(pid, "export-scores-csv", { run_ids }, `judge_scores_${pid}.csv`, "text/csv");
+    await downloadJudgeExport(pid, "export-scores-csv", { run_ids, campaign_id },
+      `judge_scores_${suffix}.csv`, "text/csv");
     toast("Punteggi per item esportati", "success");
   } catch (e) { toast(e.message, "error"); }
 }
 
 async function exportJudgeAgreementCsv() {
   const pid = _judgesViewState.pid;
+  const { campaign_id, suffix } = _exportScope();
   try {
-    await downloadJudgeExport(pid, "export-agreement-csv", {}, `judge_agreement_${pid}.csv`, "text/csv");
+    await downloadJudgeExport(pid, "export-agreement-csv", { campaign_id },
+      `judge_agreement_${suffix}.csv`, "text/csv");
     toast("Accordo fra coppie esportato", "success");
   } catch (e) { toast(e.message, "error"); }
 }
 
 async function exportJudgeReliabilityCsv() {
   const pid = _judgesViewState.pid;
+  const { campaign_id, suffix } = _exportScope();
   try {
-    await downloadJudgeExport(pid, "export-reliability-csv", {}, `judge_reliability_${pid}.csv`, "text/csv");
+    await downloadJudgeExport(pid, "export-reliability-csv", { campaign_id },
+      `judge_reliability_${suffix}.csv`, "text/csv");
     toast("Affidabilità esportata", "success");
   } catch (e) { toast(e.message, "error"); }
 }
 
 async function exportJudgeStabilityCsv() {
   const pid = _judgesViewState.pid;
+  const { campaign_id, suffix } = _exportScope();
   try {
-    await downloadJudgeExport(pid, "export-stability-csv", {}, `judge_stability_${pid}.csv`, "text/csv");
+    await downloadJudgeExport(pid, "export-stability-csv", { campaign_id },
+      `judge_stability_${suffix}.csv`, "text/csv");
     toast("Stabilità test-retest esportata", "success");
   } catch (e) { toast(e.message, "error"); }
 }
 
 async function exportJudgeDigestMd() {
   const pid = _judgesViewState.pid;
+  const { campaign_id, suffix } = _exportScope();
   try {
-    await downloadJudgeExport(pid, "export-digest-md", {}, `judge_digest_${pid}.md`, "text/markdown");
+    // Con campaign_id il digest calcola anche L1-L4 (bootstrap incluso): qualche
+    // secondo di attesa, il toast lo dichiara invece di lasciare il pulsante muto.
+    if (campaign_id) toast("Digest con statistica L1-L4 in preparazione…", "info");
+    await downloadJudgeExport(pid, "export-digest-md", { campaign_id },
+      `judge_digest_${suffix}.md`, "text/markdown");
     toast("Digest esportato", "success");
   } catch (e) { toast(e.message, "error"); }
 }
