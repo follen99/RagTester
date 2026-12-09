@@ -163,3 +163,9 @@ Model 	Correctness	Context Rel.	Faithfulness	Answer Rel. 	Avg Quality 	Avg Laten
 | # | Query | qwen3.5:0.8b-q8_0 (Quality · Lat · Tps) | tripolskypetr/gemma4-uncens… (Quality · Lat · Tps) |
 |---|---|---|---|
 
+
+## Licenza
+
+Copyright (C) 2026 Giuliano Ranauro. Distribuito con licenza [GNU AGPL v3.0](LICENSE): chi
+modifica il codice e lo distribuisce, o lo offre come servizio in rete, deve rilasciare il codice
+modificato con la stessa licenza.
